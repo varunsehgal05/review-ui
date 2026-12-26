@@ -151,7 +151,7 @@ export function ExploreClient({ reports, userEmail }: ExploreClientProps) {
               return (
                 <article
                   key={rep.slug}
-                  className="rounded-[16px] border border-[#cbd0de] bg-[#fffefa] overflow-hidden flex flex-col shadow-xs hover:shadow-md transition-shadow"
+                  className="card-lift animate-fade-rise rounded-[16px] border border-[#cbd0de] bg-[#fffefa] overflow-hidden flex flex-col shadow-xs hover:shadow-md"
                 >
                   <div className="relative aspect-[16/10] bg-[#eef1f8] border-b border-[#d4d8e4] overflow-hidden">
                     <img

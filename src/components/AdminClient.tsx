@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { signOut } from "next-auth/react";
 import { BrandMark } from "@/components/BrandMark";
+import { ButtonSpinner } from "@/components/Spinner";
 import type { CloudStackStatus } from "@/lib/cloud-status";
 import type {
   ReportData,
@@ -642,9 +643,10 @@ export function AdminClient({
               <button
                 type="submit"
                 disabled={launching}
-                className="w-full rounded-full bg-[#141b33] text-[#f5d565] px-4 py-2.5 text-[13px] font-medium hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-60"
+                className="btn-interactive inline-flex items-center justify-center gap-1.5 w-full rounded-full bg-[#141b33] text-[#f5d565] px-4 py-2.5 text-[13px] font-medium hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-60"
               >
-                {launching ? "…" : "Run"}
+                {launching && <ButtonSpinner className="w-3.5 h-3.5" />}
+                <span>{launching ? "…" : "Run"}</span>
               </button>
             </div>
           </form>
@@ -771,9 +773,10 @@ export function AdminClient({
                             onClick={() =>
                               void handleRequestAction(req.id, { action: "rerun" })
                             }
-                            className="rounded-full border border-[#cbd0de] px-3 py-1.5 text-[12px] text-[#141b33] hover:bg-[#eef1f8] cursor-pointer disabled:opacity-50"
+                            className="btn-interactive inline-flex items-center gap-1.5 rounded-full border border-[#cbd0de] px-3 py-1.5 text-[12px] text-[#141b33] hover:bg-[#eef1f8] cursor-pointer disabled:opacity-50"
                           >
-                            Re-run ↻
+                            {isBusy && <ButtonSpinner className="w-3 h-3" />}
+                            <span>{isBusy ? "Working…" : "Re-run ↻"}</span>
                           </button>
                           {req.status !== "Declined" && (
                             <button
@@ -1310,9 +1313,10 @@ export function AdminClient({
                 <button
                   type="submit"
                   disabled={savingStudio}
-                  className="rounded-full bg-[#141b33] text-[#f5d565] px-6 py-2.5 text-[13px] font-medium hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-60"
+                  className="btn-interactive inline-flex items-center gap-2 rounded-full bg-[#141b33] text-[#f5d565] px-6 py-2.5 text-[13px] font-medium hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-60"
                 >
-                  {savingStudio ? "Saving..." : "Save & publish"}
+                  {savingStudio && <ButtonSpinner className="w-3.5 h-3.5" />}
+                  <span>{savingStudio ? "Saving..." : "Save & publish"}</span>
                 </button>
               </div>
             </div>

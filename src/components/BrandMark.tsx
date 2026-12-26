@@ -81,24 +81,26 @@ export function LensIllustration() {
       <line x1="300" y1="60" x2="300" y2="480" stroke="#c2cbe0" strokeWidth="1" />
       <line x1="60" y1="270" x2="540" y2="270" stroke="#c2cbe0" strokeWidth="1" />
 
-      {rings.map((i) => {
-        const r = 205 - i * 11;
-        const stroke =
-          i % 4 === 0 ? "#f5d565" : i % 2 === 0 ? "#394982" : "#7e8cb5";
-        return (
-          <circle
-            key={i}
-            cx="300"
-            cy="270"
-            r={Math.max(r, 24)}
-            fill="none"
-            stroke={stroke}
-            strokeWidth={i === 0 ? 2.2 : 1.2}
-            opacity={0.8 - i * 0.03}
-            strokeDasharray={i % 3 === 0 ? "18 8" : undefined}
-          />
-        );
-      })}
+      <g className="animate-orbit-slow">
+        {rings.map((i) => {
+          const r = 205 - i * 11;
+          const stroke =
+            i % 4 === 0 ? "#f5d565" : i % 2 === 0 ? "#394982" : "#7e8cb5";
+          return (
+            <circle
+              key={i}
+              cx="300"
+              cy="270"
+              r={Math.max(r, 24)}
+              fill="none"
+              stroke={stroke}
+              strokeWidth={i === 0 ? 2.2 : 1.2}
+              opacity={0.8 - i * 0.03}
+              strokeDasharray={i % 3 === 0 ? "18 8" : undefined}
+            />
+          );
+        })}
+      </g>
 
       {/* Overlapping dual-lens arcs */}
       <circle

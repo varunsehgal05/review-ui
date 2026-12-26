@@ -46,7 +46,7 @@ export function LandingPage() {
       {/* Hero */}
       <main className="flex-1">
         <section className="wrap-landing py-14 lg:py-20 grid grid-cols-1 lg:grid-cols-2 gap-12 items-center">
-          <div className="space-y-7">
+          <div className="space-y-7 animate-fade-rise">
             <div className="inline-flex items-center gap-2.5 font-eyebrow text-[#394982]">
               <span
                 className="inline-block w-[9px] h-[9px] rounded-full bg-[#e36d43]"
@@ -94,7 +94,7 @@ export function LandingPage() {
             </div>
           </div>
 
-          <div className="flex justify-center lg:justify-end">
+          <div className="flex justify-center lg:justify-end animate-fade-rise-delay-1">
             <LensIllustration />
           </div>
         </section>

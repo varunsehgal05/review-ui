@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { signIn, signOut } from "next-auth/react";
 import { BrandMark } from "@/components/BrandMark";
+import { ButtonSpinner } from "@/components/Spinner";
 import {
   signInWithFirebaseGoogle,
   signOutFirebaseClient,
@@ -722,9 +723,10 @@ export function SubmitClient({
                 <button
                   type="submit"
                   disabled={authBusy}
-                  className="w-full rounded-full bg-[#141b33] px-6 py-3 text-[15px] font-medium text-[#faf9f4] hover:bg-[#1f2a4d] transition-colors cursor-pointer disabled:opacity-60"
+                  className="btn-interactive inline-flex items-center justify-center gap-2 w-full rounded-full bg-[#141b33] px-6 py-3 text-[15px] font-medium text-[#faf9f4] hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-60"
                 >
-                  {authBusy ? "Preparing link..." : "Send sign-in link"}
+                  {authBusy && <ButtonSpinner className="w-4 h-4 text-[#f5d565]" />}
+                  <span>{authBusy ? "Preparing link..." : "Send sign-in link"}</span>
                 </button>
               </form>
             ) : (
@@ -808,13 +810,16 @@ export function SubmitClient({
                 <button
                   type="submit"
                   disabled={authBusy}
-                  className="w-full rounded-full bg-[#141b33] px-6 py-3 text-[15px] font-medium text-[#faf9f4] hover:bg-[#1f2a4d] transition-colors cursor-pointer disabled:opacity-60"
+                  className="btn-interactive inline-flex items-center justify-center gap-2 w-full rounded-full bg-[#141b33] px-6 py-3 text-[15px] font-medium text-[#faf9f4] hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-60"
                 >
-                  {authBusy
-                    ? "Signing in..."
-                    : authTab === "register"
-                      ? "Create account & continue"
-                      : "Sign in"}
+                  {authBusy && <ButtonSpinner className="w-4 h-4 text-[#f5d565]" />}
+                  <span>
+                    {authBusy
+                      ? "Signing in..."
+                      : authTab === "register"
+                        ? "Create account & continue"
+                        : "Sign in"}
+                  </span>
                 </button>
               </form>
             )}
@@ -848,26 +853,30 @@ export function SubmitClient({
                     type="button"
                     disabled={authBusy}
                     onClick={() => handleGoogleSignIn()}
-                    className="w-full inline-flex items-center justify-center gap-2.5 rounded-full border border-[#141b33] bg-[#fffefa] px-5 py-3 text-[14px] font-medium text-[#141b33] hover:bg-[#eef1f8] transition-colors cursor-pointer disabled:opacity-60"
+                    className="btn-interactive w-full inline-flex items-center justify-center gap-2.5 rounded-full border border-[#141b33] bg-[#fffefa] px-5 py-3 text-[14px] font-medium text-[#141b33] hover:bg-[#eef1f8] cursor-pointer disabled:opacity-60"
                   >
-                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                      <path
-                        fill="#4285F4"
-                        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
-                      />
-                      <path
-                        fill="#34A853"
-                        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
-                      />
-                      <path
-                        fill="#FBBC05"
-                        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
-                      />
-                      <path
-                        fill="#EA4335"
-                        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
-                      />
-                    </svg>
+                    {authBusy ? (
+                      <ButtonSpinner className="w-4 h-4 text-[#141b33]" />
+                    ) : (
+                      <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                        <path
+                          fill="#4285F4"
+                          d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                        />
+                        <path
+                          fill="#EA4335"
+                          d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                        />
+                      </svg>
+                    )}
                     <span>{authBusy ? "Connecting Google..." : "Continue with Google"}</span>
                   </button>
                 ) : (
@@ -953,13 +962,17 @@ export function SubmitClient({
                   <div
                     role="status"
                     aria-live="polite"
-                    className="rounded-[14px] border border-[#394982] bg-[#e8ecf5] p-5 space-y-4"
+                    className="animate-fade-rise rounded-[14px] border border-[#394982] bg-[#e8ecf5] p-5 space-y-4 overflow-hidden"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-eyebrow text-[#394982]">
-                        LIVE AUDIT · {activeJob.status}
+                      <span className="inline-flex items-center gap-2 font-eyebrow text-[#394982]">
+                        <ButtonSpinner className="w-3.5 h-3.5 text-[#394982]" />
+                        <span>LIVE AUDIT · {activeJob.status}</span>
                       </span>
                       <span className="inline-block w-2.5 h-2.5 rounded-full bg-[#e36d43] animate-pulse" />
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-[#d4d8e4] overflow-hidden">
+                      <div className="h-full w-2/5 rounded-full bg-[#141b33] animate-progress-sweep" />
                     </div>
                     <div className="font-editorial text-[22px] text-[#141b33] break-all">
                       {activeJob.url}
@@ -1049,9 +1062,10 @@ export function SubmitClient({
                                     type="button"
                                     disabled={deletingReviewId === req.id}
                                     onClick={() => void handleDeleteReview(req.id)}
-                                    className="rounded-full bg-[#963c29] text-[#faf9f4] px-3 py-1.5 text-[11px] font-medium cursor-pointer disabled:opacity-60"
+                                    className="inline-flex items-center gap-1.5 rounded-full bg-[#963c29] text-[#faf9f4] px-3 py-1.5 text-[11px] font-medium cursor-pointer disabled:opacity-60"
                                   >
-                                    {deletingReviewId === req.id ? "Deleting…" : "Confirm"}
+                                    {deletingReviewId === req.id && <ButtonSpinner className="w-3 h-3" />}
+                                    <span>{deletingReviewId === req.id ? "Deleting…" : "Confirm"}</span>
                                   </button>
                                   <button
                                     type="button"
@@ -1147,9 +1161,10 @@ export function SubmitClient({
                               type="button"
                               disabled={monitorActionId === m.id || Boolean(activeJob)}
                               onClick={() => void handleRunMonitorNow(m.id)}
-                              className="rounded-full bg-[#141b33] text-[#f5d565] px-2.5 py-1 hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-50"
+                              className="btn-interactive inline-flex items-center gap-1.5 rounded-full bg-[#141b33] text-[#f5d565] px-2.5 py-1 hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-50"
                             >
-                              {monitorActionId === m.id ? "…" : "Run now"}
+                              {monitorActionId === m.id && <ButtonSpinner className="w-3 h-3" />}
+                              <span>{monitorActionId === m.id ? "Running…" : "Run now"}</span>
                             </button>
                             <button
                               type="button"
@@ -1191,9 +1206,10 @@ export function SubmitClient({
                       type="button"
                       disabled={keyBusy}
                       onClick={() => void handleCreateApiKey()}
-                      className="rounded-full border border-[#141b33] px-3 py-1 font-mono-meta text-[11px] hover:bg-[#eef1f8] cursor-pointer"
+                      className="btn-interactive inline-flex items-center gap-1.5 rounded-full border border-[#141b33] px-3 py-1 font-mono-meta text-[11px] hover:bg-[#eef1f8] cursor-pointer disabled:opacity-60"
                     >
-                      {keyBusy ? "…" : "+ New key"}
+                      {keyBusy && <ButtonSpinner className="w-3 h-3" />}
+                      <span>{keyBusy ? "Creating…" : "+ New key"}</span>
                     </button>
                   </div>
 
@@ -1496,24 +1512,30 @@ export function SubmitClient({
                         disabled={monitorBusy}
                         onClick={() => void handleAddMonitor()}
                         title="Save this URL to run automated regression checks"
-                        className="rounded-full border border-[#141b33] bg-[#eef1f8] px-4 py-2 text-[13px] font-medium text-[#141b33] hover:bg-[#dfe6f5] transition-colors cursor-pointer disabled:opacity-60"
+                        className="btn-interactive inline-flex items-center gap-1.5 rounded-full border border-[#141b33] bg-[#eef1f8] px-4 py-2 text-[13px] font-medium text-[#141b33] hover:bg-[#dfe6f5] cursor-pointer disabled:opacity-60"
                       >
-                        {monitorBusy ? "Saving..." : "+ Watch URL"}
+                        {monitorBusy && <ButtonSpinner className="w-3.5 h-3.5" />}
+                        <span>{monitorBusy ? "Saving..." : "+ Watch URL"}</span>
                       </button>
                     </div>
                     <button
                       type="submit"
                       disabled={submitting || Boolean(activeJob)}
-                      className="inline-flex items-center gap-2 rounded-full bg-[#141b33] px-7 py-3.5 text-[15px] font-medium text-[#faf9f4] hover:bg-[#1f2a4d] transition-colors cursor-pointer disabled:opacity-60"
+                      className="btn-interactive inline-flex items-center gap-2 rounded-full bg-[#141b33] px-7 py-3.5 text-[15px] font-medium text-[#faf9f4] hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-75"
                     >
+                      {(submitting || activeJob) && (
+                        <ButtonSpinner className="w-4 h-4 text-[#f5d565]" />
+                      )}
                       <span>
                         {submitting || activeJob
                           ? "Analyzing live site..."
                           : "Submit request"}
                       </span>
-                      <span className="text-[#f5d565]" aria-hidden="true">
-                        →
-                      </span>
+                      {!(submitting || activeJob) && (
+                        <span className="text-[#f5d565]" aria-hidden="true">
+                          →
+                        </span>
+                      )}
                     </button>
                   </div>
                 </form>

@@ -13,6 +13,7 @@ import type {
   ReportVisibility,
 } from "@/types/review";
 import { BrandMark } from "@/components/BrandMark";
+import { ButtonSpinner } from "@/components/Spinner";
 import { TopographicWaves } from "@/components/TopographicWaves";
 
 interface ReportViewProps {
@@ -639,9 +640,10 @@ export function ReportView({
                               type="button"
                               disabled={deletingReport}
                               onClick={() => void handleDeleteCurrentReport()}
-                              className="rounded-full bg-[#963c29] text-[#faf9f4] px-3 py-1 text-[11px] font-medium cursor-pointer disabled:opacity-60"
+                              className="inline-flex items-center gap-1.5 rounded-full bg-[#963c29] text-[#faf9f4] px-3 py-1 text-[11px] font-medium cursor-pointer disabled:opacity-60"
                             >
-                              {deletingReport ? "Deleting…" : "Confirm"}
+                              {deletingReport && <ButtonSpinner className="w-3 h-3" />}
+                              <span>{deletingReport ? "Deleting…" : "Confirm"}</span>
                             </button>
                             <button
                               type="button"
@@ -883,7 +885,7 @@ export function ReportView({
                     title={pin.label}
                     onClick={() => jumpToNote(pin.noteIndex ?? pin.number - 1)}
                     style={{ left: `${pin.x}%`, top: `${pin.y}%` }}
-                    className="no-print group absolute -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-[#f5d565]/95 text-[#141b33] font-mono-meta text-[12px] font-bold shadow-[0_0_0_4px_rgba(255,255,255,0.65)] hover:bg-white hover:ring-3 hover:ring-[#ea734b] hover:scale-110 transition-all cursor-pointer flex items-center justify-center"
+                    className="no-print animate-pin-pulse group absolute -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-[#f5d565]/95 text-[#141b33] font-mono-meta text-[12px] font-bold hover:bg-white hover:ring-3 hover:ring-[#ea734b] hover:scale-110 transition-all cursor-pointer flex items-center justify-center"
                   >
                     {pin.number}
                   </button>
@@ -1525,9 +1527,10 @@ export function ReportView({
                                     !(commentInput[note.index] || "").trim()
                                   }
                                   onClick={() => void handleAddComment(note.index)}
-                                  className="rounded-full bg-[#141b33] text-[#f5d565] px-4 py-1.5 text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                                  className="btn-interactive inline-flex items-center gap-1.5 rounded-full bg-[#141b33] text-[#f5d565] px-4 py-1.5 text-[12px] font-medium cursor-pointer disabled:opacity-50"
                                 >
-                                  Post
+                                  {commentBusy && <ButtonSpinner className="w-3 h-3" />}
+                                  <span>{commentBusy ? "Posting…" : "Post"}</span>
                                 </button>
                               </div>
                             ) : (
@@ -1984,11 +1987,23 @@ export function ReportView({
                 <button
                   type="submit"
                   disabled={aiBusy || !aiQuestion.trim()}
-                  className="rounded-full bg-[#141b33] text-[#f5d565] px-6 py-2.5 text-[13px] font-medium hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-50 shrink-0"
+                  className="btn-interactive inline-flex items-center justify-center gap-2 rounded-full bg-[#141b33] text-[#f5d565] px-6 py-2.5 text-[13px] font-medium hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-50 shrink-0"
                 >
-                  {aiBusy ? "Thinking..." : "Ask Web AI ↗"}
+                  {aiBusy && <ButtonSpinner className="w-3.5 h-3.5" />}
+                  <span>{aiBusy ? "Thinking..." : "Ask Web AI ↗"}</span>
                 </button>
               </form>
+
+              {aiBusy && (
+                <div className="animate-fade-rise rounded-[12px] border border-[#cbd0de] bg-[#fffefa] p-5 space-y-2.5">
+                  <div className="flex items-center gap-2 font-mono-meta text-[11px] text-[#394982]">
+                    <ButtonSpinner className="w-3.5 h-3.5" />
+                    <span>Analyzing your report telemetry…</span>
+                  </div>
+                  <div className="h-3 w-5/6 rounded-full bg-[#eef1f8] animate-pulse" />
+                  <div className="h-3 w-2/3 rounded-full bg-[#eef1f8] animate-pulse" />
+                </div>
+              )}
 
               {aiAskError && (
                 <div className="rounded-[10px] border border-[#e6beb7] bg-[#fce8e6] px-4 py-2.5 text-[13px] text-[#963c29]">
@@ -2333,9 +2348,10 @@ export function ReportView({
               <button
                 type="submit"
                 disabled={shareBusy || !inviteEmail.trim()}
-                className="rounded-full bg-[#141b33] text-[#f5d565] px-5 py-2.5 text-[13px] font-medium hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-50"
+                className="btn-interactive inline-flex items-center gap-1.5 rounded-full bg-[#141b33] text-[#f5d565] px-5 py-2.5 text-[13px] font-medium hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-50"
               >
-                Invite
+                {shareBusy && <ButtonSpinner className="w-3.5 h-3.5" />}
+                <span>{shareBusy ? "Saving…" : "Invite"}</span>
               </button>
             </div>
             {sharedWith.length > 0 && (
