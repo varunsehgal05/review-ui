@@ -278,10 +278,8 @@ async function launchBrowser(): Promise<Browser> {
   const req = createRequire(import.meta.url);
   if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
     const { chromium } = req("playwright-core") as typeof import("playwright-core");
-    const chromiumPkg = req("@sparticuz/chromium") as {
-      default?: typeof import("@sparticuz/chromium").default;
-    } & Partial<typeof import("@sparticuz/chromium").default>;
-    const sparticuz = (chromiumPkg.default ?? chromiumPkg) as typeof import("@sparticuz/chromium").default;
+    const chromiumPkg = await import("@sparticuz/chromium");
+    const sparticuz = chromiumPkg.default ?? chromiumPkg;
     const executablePath = await sparticuz.executablePath();
     return chromium.launch({
       args: sparticuz.args,
