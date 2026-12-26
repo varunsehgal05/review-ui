@@ -88,6 +88,57 @@ export interface AuditArtifacts {
   aiDiscovery: AiDiscoverySignals;
 }
 
+const ANTI_BOT_SOCIAL_HOSTS = [
+  "linkedin.com",
+  "licdn.com",
+  "twitter.com",
+  "x.com",
+  "instagram.com",
+  "facebook.com",
+  "fb.com",
+  "threads.net",
+  "tiktok.com",
+  "medium.com",
+  "substack.com",
+  "dribbble.com",
+  "behance.net",
+  "glassdoor.com",
+  "reddit.com",
+  "upwork.com",
+  "fiverr.com",
+  "figma.com",
+  "canva.com",
+  "openai.com",
+];
+
+export function isBrokenExternalResponse(
+  linkUrl: string,
+  status: number,
+  cfMitigated?: string | null
+): boolean {
+  if (status < 400) return false;
+  // 999 (LinkedIn/WAF bot block) and 429 (rate limit) mean the endpoint exists behind bot protection
+  if (status === 999 || status === 429) return false;
+  if (cfMitigated && cfMitigated.toLowerCase().includes("challenge")) return false;
+
+  if (status === 401 || status === 403 || status === 406) {
+    try {
+      const host = new URL(linkUrl).hostname.toLowerCase();
+      if (
+        ANTI_BOT_SOCIAL_HOSTS.some(
+          (domain) => host === domain || host.endsWith(`.${domain}`)
+        )
+      ) {
+        return false;
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  return true;
+}
+
 export function validateTargetUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
   if (!trimmed) {
@@ -607,7 +658,7 @@ export async function runPlaywrightAudit(
           });
         }
       }
-      if (status >= 400 && !reqUrl.includes("favicon") && failedRequests.length < 8) {
+      if (status >= 400 && status !== 999 && !reqUrl.includes("favicon") && failedRequests.length < 8) {
         failedRequests.push({
           url: reqUrl.slice(0, 120),
           status,
@@ -1060,19 +1111,32 @@ export async function runPlaywrightAudit(
       Promise.all(
         extraAudit.uniqueHrefs.map(async (linkUrl) => {
           try {
+            const reqHeaders = {
+              "User-Agent":
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+              Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            };
             let res = await fetch(linkUrl, {
               method: "HEAD",
-              signal: AbortSignal.timeout(3000),
+              headers: reqHeaders,
+              signal: AbortSignal.timeout(3500),
               redirect: "follow",
             });
             if (res.status === 405 || res.status === 403) {
               res = await fetch(linkUrl, {
                 method: "GET",
-                signal: AbortSignal.timeout(3000),
+                headers: reqHeaders,
+                signal: AbortSignal.timeout(3500),
                 redirect: "follow",
               });
             }
-            if (res.status >= 400) {
+            if (
+              isBrokenExternalResponse(
+                linkUrl,
+                res.status,
+                res.headers.get("cf-mitigated")
+              )
+            ) {
               brokenLinks.push({ url: linkUrl, status: res.status });
             }
           } catch {

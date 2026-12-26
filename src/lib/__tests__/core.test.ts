@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   analyzeHtmlTextSignals,
   buildFactsForCategory,
+  isBrokenExternalResponse,
   validateTargetUrl,
 } from "@/lib/auditor";
 import { isAdminEmail } from "@/lib/admin";
@@ -120,5 +121,17 @@ describe("SiteScope core helpers", () => {
     expect(saasFacts.find((f) => f.label === "Product name")?.evidence).toBe("Acme Cloud");
     expect(saasFacts.find((f) => f.label === "Structured / Agent files")?.found).toBe(true);
     expect(saasFacts.find((f) => f.label === "Structured / Agent files")?.evidence).toBe("/llms.txt available");
+  });
+
+  it("ignores anti-bot 999/403/429 responses on LinkedIn and social hosts while catching 404/500", () => {
+    expect(isBrokenExternalResponse("https://www.linkedin.com/in/varunsehgal", 999)).toBe(false);
+    expect(isBrokenExternalResponse("https://x.com/varun", 403)).toBe(false);
+    expect(isBrokenExternalResponse("https://dribbble.com/varun", 403)).toBe(false);
+    expect(isBrokenExternalResponse("https://example.com/api", 429)).toBe(false);
+    expect(isBrokenExternalResponse("https://example.com/protected", 403, "challenge")).toBe(false);
+
+    expect(isBrokenExternalResponse("https://example.com/missing-page", 404)).toBe(true);
+    expect(isBrokenExternalResponse("https://example.com/boom", 500)).toBe(true);
+    expect(isBrokenExternalResponse("https://www.linkedin.com/in/varunsehgal", 200)).toBe(false);
   });
 });

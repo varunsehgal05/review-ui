@@ -8,6 +8,44 @@ app.use(express.json({ limit: "2mb" }));
 const PORT = Number(process.env.PORT || 10000);
 const WORKER_SECRET = process.env.RENDER_WORKER_SECRET?.trim() || "";
 
+const ANTI_BOT_SOCIAL_HOSTS = [
+  "linkedin.com",
+  "licdn.com",
+  "twitter.com",
+  "x.com",
+  "instagram.com",
+  "facebook.com",
+  "fb.com",
+  "threads.net",
+  "tiktok.com",
+  "medium.com",
+  "substack.com",
+  "dribbble.com",
+  "behance.net",
+  "glassdoor.com",
+  "reddit.com",
+  "upwork.com",
+  "fiverr.com",
+  "figma.com",
+  "canva.com",
+  "openai.com",
+];
+
+function isBrokenExternalResponse(linkUrl, status, cfMitigated) {
+  if (status < 400) return false;
+  if (status === 999 || status === 429) return false;
+  if (cfMitigated && cfMitigated.toLowerCase().includes("challenge")) return false;
+  if (status === 401 || status === 403 || status === 406) {
+    try {
+      const host = new URL(linkUrl).hostname.toLowerCase();
+      if (ANTI_BOT_SOCIAL_HOSTS.some((d) => host === d || host.endsWith(`.${d}`))) {
+        return false;
+      }
+    } catch {}
+  }
+  return true;
+}
+
 function validateTargetUrl(rawUrl) {
   const trimmed = String(rawUrl || "").trim();
   if (!trimmed) throw new Error("Missing URL.");
@@ -438,7 +476,7 @@ app.post("/audit", async (req, res) => {
           oversizedImages.push({ url: reqUrl.slice(0, 120), kb: Math.round(len / 1024) });
         }
       }
-      if (status >= 400 && !reqUrl.includes("favicon") && failedRequests.length < 8) {
+      if (status >= 400 && status !== 999 && !reqUrl.includes("favicon") && failedRequests.length < 8) {
         failedRequests.push({ url: reqUrl.slice(0, 120), status, resourceType });
       }
     });
@@ -675,11 +713,28 @@ app.post("/audit", async (req, res) => {
       Promise.all(
         extraAudit.uniqueHrefs.map(async (linkUrl) => {
           try {
-            let lr = await fetch(linkUrl, { method: "HEAD", signal: AbortSignal.timeout(3000), redirect: "follow" });
+            const reqHeaders = {
+              "User-Agent":
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+              Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            };
+            let lr = await fetch(linkUrl, {
+              method: "HEAD",
+              headers: reqHeaders,
+              signal: AbortSignal.timeout(3500),
+              redirect: "follow",
+            });
             if (lr.status === 405 || lr.status === 403) {
-              lr = await fetch(linkUrl, { method: "GET", signal: AbortSignal.timeout(3000), redirect: "follow" });
+              lr = await fetch(linkUrl, {
+                method: "GET",
+                headers: reqHeaders,
+                signal: AbortSignal.timeout(3500),
+                redirect: "follow",
+              });
             }
-            if (lr.status >= 400) brokenLinks.push({ url: linkUrl, status: lr.status });
+            if (isBrokenExternalResponse(linkUrl, lr.status, lr.headers.get("cf-mitigated"))) {
+              brokenLinks.push({ url: linkUrl, status: lr.status });
+            }
           } catch {}
         })
       ),
