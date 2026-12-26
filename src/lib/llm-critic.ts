@@ -4,6 +4,7 @@ import type { AuditArtifacts } from "@/lib/auditor";
 import type {
   DesignNote,
   GradeLevel,
+  OverallScores,
   PinPoint,
   ReportData,
   RubricTaskRow,
@@ -36,6 +37,40 @@ interface LlmCritiqueShape {
   planTasks: Array<{ label: string; tag: string }>;
 }
 
+const RUBRIC_BY_CATEGORY: Record<SiteCategory, string[]> = {
+  portfolio: ["First look", "Focus", "Find work", "Evidence", "Follow-up"],
+  saas: ["Value proposition", "Product clarity", "Pricing & plan", "Trust & proof", "Conversion CTA"],
+  landing: ["Hero hook", "Scannability", "Social proof", "Offer clarity", "Next step CTA"],
+  webapp: ["Entry & onboarding", "Navigation", "Task focus", "Feedback & states", "Accessibility"],
+  other: ["First look", "Clarity & hierarchy", "Navigation", "Evidence & proof", "Follow-up"],
+};
+
+export function computeOverallScores(
+  tasks: RubricTaskRow[],
+  aiLoadedScore: number
+): OverallScores {
+  const desktopScore = tasks.reduce((sum, t) => sum + (t.desktopGrade ?? 0), 0);
+  const mobileScore = tasks.reduce((sum, t) => sum + (t.mobileGrade ?? 0), 0);
+  const combinedPct =
+    ((desktopScore / 10) * 0.45 +
+      (mobileScore / 10) * 0.35 +
+      (aiLoadedScore / 9) * 0.2) *
+    100;
+
+  let grade: "A" | "B" | "C" | "D" = "C";
+  if (combinedPct >= 82) grade = "A";
+  else if (combinedPct >= 65) grade = "B";
+  else if (combinedPct >= 45) grade = "C";
+  else grade = "D";
+
+  return {
+    desktopScore,
+    mobileScore,
+    aiScore: aiLoadedScore,
+    grade,
+  };
+}
+
 function splitSiteName(siteTitle: string): { first: string; last: string } {
   const words = siteTitle.trim().split(/\s+/).filter(Boolean);
   if (words.length <= 1) {
@@ -58,185 +93,220 @@ function buildHeuristicCritique(
   targetRole: string,
   focusQuestion: string
 ): LlmCritiqueShape {
-  const { renderedSignals, rawSignals, modes, axeDesktopViolations, horizontalOverflowMobile } =
-    artifacts;
+  const {
+    renderedSignals,
+    rawSignals,
+    modes,
+    axeDesktopViolations,
+    axeMobileViolations,
+    horizontalOverflowMobile,
+    webVitals,
+    seoOg,
+    linkHealth,
+    uxSignals,
+    navLabels,
+  } = artifacts;
+
   const rawScore = modes.raw.score;
   const renderedScore = modes.rendered.score;
   const interactiveScore = modes.interactive.score;
   const isSpaHeavy = rawScore + 2 <= renderedScore;
   const topViolation = artifacts.axeSummary[0];
+  const rubricTasks = RUBRIC_BY_CATEGORY[category] ?? RUBRIC_BY_CATEGORY.other;
+  const ctaPreview = uxSignals.aboveFoldCtaLabels.slice(0, 2).join('", "');
 
   const lead = isSpaHeavy
     ? `What if ${artifacts.siteTitle} answered visitors before scripts finished?`
-    : renderedSignals.hasMetricsOrNumbers
-      ? `Clear story, sharper hierarchy could elevate the first 10 seconds.`
-      : `What if the proof and next step led the first screen?`;
+    : uxSignals.aboveFoldCtaCount === 0
+      ? `Clear intent, yet the first screen needs a clear primary action.`
+      : renderedSignals.hasMetricsOrNumbers
+        ? `Strong proof signals — sharper visual hierarchy will lift first-visit speed.`
+        : `What if measurable proof and next steps led the first screen?`;
 
   const intro = focusQuestion
-    ? `Reviewed for "${focusQuestion}". ${artifacts.siteTitle} loaded in ${(artifacts.loadTimeMs / 1000).toFixed(1)}s and exposed ${renderedScore}/9 core signals once hydrated${rawScore < renderedScore ? `, compared to ${rawScore}/9 in initial HTML` : ""}.`
-    : `${artifacts.siteTitle} (${targetRole || category}) reached interactive state in ${(artifacts.loadTimeMs / 1000).toFixed(1)}s with ${axeDesktopViolations} automated desktop accessibility findings.`;
+    ? `Reviewed for "${focusQuestion}". ${artifacts.siteTitle} reached LCP in ${webVitals.lcpMs}ms, surfaced ${uxSignals.aboveFoldCtaCount} above-the-fold actions${ctaPreview ? ` ("${ctaPreview}")` : ""}, and exposed ${renderedScore}/9 core signals (${rawScore}/9 in raw HTML).`
+    : `${artifacts.siteTitle} (${targetRole || category}) reached LCP in ${webVitals.lcpMs}ms (CLS ${webVitals.cls}), scored ${renderedScore}/9 for AI readability, and logged ${axeDesktopViolations} desktop / ${axeMobileViolations} mobile axe-core findings.`;
 
   const glance = [
     {
       focus: "First visit",
-      human: artifacts.prefersReducedMotionSafe
-        ? `Hero settles in ${(artifacts.loadTimeMs / 1000).toFixed(1)}s with "${renderedSignals.h1 || renderedSignals.title || "page heading"}" visible.`
-        : "Continuous motion keeps running above the fold even with reduced-motion preference active.",
+      human:
+        uxSignals.h1BodyRatio >= 1.6 && renderedSignals.h1
+          ? `H1 ("${renderedSignals.h1.slice(0, 42)}") leads at ${uxSignals.h1FontSizePx}px (${uxSignals.h1BodyRatio}× body) with ${webVitals.lcpMs}ms LCP.`
+          : `Weak heading scale (${uxSignals.h1BodyRatio || 1}× body) slows immediate visual orientation on arrival.`,
       ai:
         rawScore <= 3
           ? `Initial HTML exposes only ${rawScore}/9 signals; most content depends on client JavaScript.`
-          : `Initial HTML already exposes ${rawScore}/9 key signals for crawlers and previews.`,
+          : `Initial HTML exposes ${rawScore}/9 key signals${seoOg.ogImage ? " plus OpenGraph card metadata." : ", though og:image is missing."}`,
     },
     {
-      focus: "Finding work",
+      focus: "Navigation & links",
       human:
-        renderedSignals.directProjectLinks >= 3
-          ? `${renderedSignals.directProjectLinks} navigable links appear on the surface.`
-          : "Primary links are sparse or tucked inside interactive drawers rather than clear cards.",
+        navLabels.length >= 2
+          ? `Top navigation exposes ${navLabels.slice(0, 4).join(", ")}; ${uxSignals.aboveFoldCtaCount} actions visible above the fold.`
+          : "Minimal top navigation — visitors rely on scrolling or secondary interactions to explore.",
       ai:
-        renderedScore < interactiveScore
-          ? `Interactive clicks unlocked ${interactiveScore - renderedScore} extra facts missing on initial load.`
-          : "Key headings and links are reachable without extra scripted clicks.",
+        linkHealth.brokenLinks.length > 0
+          ? `Detected ${linkHealth.brokenLinks.length} broken link(s) out of ${linkHealth.totalChecked} sampled URLs.`
+          : `${renderedSignals.directProjectLinks} direct links discovered (${linkHealth.totalChecked} sampled, 0 broken).`,
     },
     {
       focus: "Action & proof",
       human: renderedSignals.hasMetricsOrNumbers
-        ? "Concrete outcomes or metrics appear in the copy."
-        : "Visitors have to infer impact because measurable outcomes are missing above the fold.",
+        ? "Concrete outcomes or metrics appear in the copy to support claims."
+        : "Visitors must infer impact because measurable proof or numbers are absent above the fold.",
       ai: renderedSignals.hasContact
-        ? "Contact/action entry points are discoverable in rendered markup."
-        : "No clear mailto or direct contact route was detected in the rendered HTML.",
+        ? `Contact/action path is discoverable; ${linkHealth.missingAltImages} of ${linkHealth.totalImages} images miss alt text.`
+        : "No direct mailto or contact route detected in rendered markup.",
     },
   ];
 
   const tasks: LlmCritiqueShape["tasks"] = [
     {
-      task: "First look",
-      desktopGrade: renderedSignals.h1 ? 2 : 1,
+      task: rubricTasks[0],
+      desktopGrade: renderedSignals.h1 && uxSignals.h1BodyRatio >= 1.5 ? 2 : 1,
       desktopNote: renderedSignals.h1
-        ? `Primary heading "${renderedSignals.h1.slice(0, 48)}" establishes intent quickly.`
-        : "No clear <h1> headline anchors the top viewport on initial arrival.",
+        ? `H1 "${renderedSignals.h1.slice(0, 44)}" renders at ${uxSignals.h1FontSizePx}px with ${webVitals.lcpMs}ms LCP.`
+        : "Missing clear <h1> headline in the opening desktop viewport.",
       mobileGrade: horizontalOverflowMobile ? 1 : 2,
       mobileNote: horizontalOverflowMobile
-        ? "Horizontal overflow detected at 390px width; trim wide fixed elements."
-        : "Content stacks cleanly within the 390px mobile viewport without overflow.",
+        ? "Horizontal overflow detected at 390px width; constrain wide containers."
+        : "Stacks cleanly inside 390px mobile viewport without horizontal overflow.",
     },
     {
-      task: "Focus",
-      desktopGrade: artifacts.prefersReducedMotionSafe ? 2 : 1,
-      desktopNote: artifacts.prefersReducedMotionSafe
-        ? "Motion remains calm under prefers-reduced-motion."
-        : "Active infinite animations continue running even when reduced motion is requested.",
-      mobileGrade: 2,
-      mobileNote: "Vertical mobile pacing keeps primary messaging grouped near the top.",
+      task: rubricTasks[1],
+      desktopGrade: artifacts.prefersReducedMotionSafe && webVitals.cls <= 0.1 ? 2 : 1,
+      desktopNote: !artifacts.prefersReducedMotionSafe
+        ? "Continuous animations continue running even under prefers-reduced-motion: reduce."
+        : webVitals.cls > 0.1
+          ? `Layout shift (CLS ${webVitals.cls}) disrupts reading stability.`
+          : `Calm motion and low layout shift (CLS ${webVitals.cls}) keep attention steady.`,
+      mobileGrade: uxSignals.hasViewportMeta ? 2 : 0,
+      mobileNote: uxSignals.hasViewportMeta
+        ? "Responsive viewport meta is configured cleanly for touch screens."
+        : "Missing <meta name='viewport'> tag on mobile.",
     },
     {
-      task: "Find work",
-      desktopGrade: renderedSignals.directProjectLinks >= 4 ? 2 : 1,
+      task: rubricTasks[2],
+      desktopGrade:
+        renderedSignals.directProjectLinks >= 3 && linkHealth.brokenLinks.length === 0
+          ? 2
+          : 1,
       desktopNote:
-        renderedSignals.directProjectLinks >= 4
-          ? `${renderedSignals.directProjectLinks} direct links guide visitors to deeper pages.`
-          : "Few direct <a href> routes exist on the landing surface; surface key destinations directly.",
+        linkHealth.brokenLinks.length > 0
+          ? `Broken link detected (${linkHealth.brokenLinks[0].url} → HTTP ${linkHealth.brokenLinks[0].status}).`
+          : `${renderedSignals.directProjectLinks} direct <a href> routes guide visitors deeper.`,
       mobileGrade: renderedSignals.directProjectLinks >= 3 ? 2 : 1,
-      mobileNote: "Mobile navigation exposes main sections after scrolling down the page.",
+      mobileNote: "Primary navigation remains reachable across scrolled mobile sections.",
     },
     {
-      task: "Evidence",
+      task: rubricTasks[3],
       desktopGrade: renderedSignals.hasMetricsOrNumbers ? 2 : 1,
       desktopNote: renderedSignals.hasMetricsOrNumbers
-        ? "Quantified proof or outcome language reinforces credibility."
-        : "Add 1–2 measurable results or before/after proof points near your headline.",
+        ? "Quantified proof or metric language supports credibility."
+        : "Add 1–2 measurable outcomes or before/after proof points near your headline.",
       mobileGrade: renderedSignals.hasMetricsOrNumbers ? 2 : 1,
-      mobileNote: "Scannable proof blocks hold up well on narrower screens when kept concise.",
+      mobileNote: "Concise proof cards remain readable on narrow screens.",
     },
     {
-      task: "Follow-up",
-      desktopGrade: renderedSignals.hasContact && axeDesktopViolations <= 2 ? 2 : 1,
-      desktopNote: renderedSignals.hasContact
-        ? `Contact path is present (${axeDesktopViolations} axe-core findings to clean up).`
-        : "Expose a direct contact or primary CTA link in both header and footer.",
-      mobileGrade: artifacts.axeMobileViolations <= 2 ? 2 : 1,
-      mobileNote: `${artifacts.axeMobileViolations} mobile accessibility findings detected via axe-core.`,
+      task: rubricTasks[4],
+      desktopGrade:
+        uxSignals.aboveFoldCtaCount >= 1 && axeDesktopViolations <= 2 ? 2 : 1,
+      desktopNote:
+        uxSignals.aboveFoldCtaCount >= 1
+          ? `Above-fold CTA${ctaPreview ? ` ("${ctaPreview}")` : ""} is present (${axeDesktopViolations} desktop axe findings).`
+          : "No clear primary action button/link detected in the top 850px.",
+      mobileGrade: axeMobileViolations <= 2 ? 2 : 1,
+      mobileNote: `${axeMobileViolations} mobile accessibility findings detected via axe-core.`,
     },
   ];
 
   const notes: LlmCritiqueShape["notes"] = [
     {
-      title: "First-impression clarity",
+      title: `${rubricTasks[0]} & typographic scale`,
       body: renderedSignals.h1
-        ? `The H1 ("${renderedSignals.h1.slice(0, 60)}") frames the page, while ${rawSignals.textLength < 200 ? "initial HTML sends very little text before hydration." : "key supporting context sits below the fold."}`
-        : "The landing viewport lacks a single unmistakable <h1> statement telling visitors what this site is and who it serves.",
+        ? `Your H1 ("${renderedSignals.h1.slice(0, 56)}") renders at ${uxSignals.h1FontSizePx}px vs ${uxSignals.bodyFontSizePx}px body (${uxSignals.h1BodyRatio}× scale), reaching LCP in ${webVitals.lcpMs}ms.`
+        : "No top-level <h1> anchors the opening viewport, forcing visitors to scan body copy to understand what this site offers.",
       recommendation:
-        "Pair a crisp 1-line value proposition with a direct primary CTA and one concrete proof point inside the top 720px.",
+        uxSignals.h1BodyRatio < 1.8
+          ? "Increase H1 contrast/scale to at least 2× body text and pair it with a 1-line subtitle above the fold."
+          : "Keep the strong heading scale and ensure raw HTML ships the same headline before hydration.",
       pinX: 28,
-      pinY: 34,
-      pinLabel: "Lead with clear <h1> value proposition",
+      pinY: 32,
+      pinLabel: "H1 scale & opening clarity",
     },
     {
-      title: "Visual hierarchy & CTA focus",
-      body: `Found ${renderedSignals.headings.length} headings and ${renderedSignals.linkCount} total links on the rendered page. Keeping the primary call-to-action visually dominant helps scanners act within 5 seconds.`,
+      title: "Above-the-fold CTA & navigation",
+      body:
+        uxSignals.aboveFoldCtaCount > 0
+          ? `Found ${uxSignals.aboveFoldCtaCount} interactive controls above 850px${ctaPreview ? ` (e.g. "${ctaPreview}")` : ""}. Making one primary action unmistakably dominant prevents choice paralysis.`
+          : "No primary CTA button or link appeared in the opening 850px viewport.",
       recommendation:
-        "Give your primary CTA button highest contrast and trim competing secondary links in the top header.",
-      pinX: 72,
-      pinY: 20,
-      pinLabel: "Tighten top-bar & CTA contrast",
+        "Highlight a single high-contrast primary action button above the fold and keep top nav concise.",
+      pinX: 70,
+      pinY: 22,
+      pinLabel: "Primary CTA & header hierarchy",
     },
     {
-      title: "Keyboard & accessibility",
-      body: `Tabbing reached ${artifacts.keyboardSummary.tabStops} interactive controls (${artifacts.keyboardSummary.focusVisibleCount} with visible focus rings). Automated axe-core detected ${axeDesktopViolations} desktop issues${topViolation ? ` led by "${topViolation.id}"` : ""}.`,
+      title: "Keyboard & WCAG accessibility",
+      body: `Tabbing reached ${artifacts.keyboardSummary.tabStops} controls (${artifacts.keyboardSummary.focusVisibleCount} with visible focus styles). Axe-core reported ${axeDesktopViolations} desktop and ${axeMobileViolations} mobile violations${topViolation ? `, led by "${topViolation.id}"` : ""}.`,
       recommendation: topViolation
-        ? `Resolve "${topViolation.id}" (${topViolation.description}) and ensure every interactive element shows a clear :focus-visible outline.`
-        : "Add explicit :focus-visible styles and verify Escape closes any open modal or drawer.",
+        ? `Fix "${topViolation.id}" (${topViolation.description}) and audit all ${linkHealth.missingAltImages} images missing alt attributes.`
+        : "Ensure every button/link displays a clear :focus-visible outline and Escape closes open overlays.",
       pinX: 22,
       pinY: 54,
-      pinLabel: "Ensure visible keyboard focus & WCAG fixes",
+      pinLabel: "Keyboard focus & axe-core fixes",
     },
     {
-      title: "AI readability & HTML links",
-      body: `Initial HTML scored ${rawScore}/9 vs ${interactiveScore}/9 in an interactive browser. ${rawScore < renderedScore ? "Crawlers and link-preview bots without JS miss key sections." : "Server-rendered content is already well structured."}`,
+      title: "AI readability & OpenGraph metadata",
+      body: `Initial HTML scored ${rawScore}/9 vs ${interactiveScore}/9 interactive. ${!seoOg.ogImage || !seoOg.ogDescription ? "OpenGraph tags (og:image / og:description) are incomplete for social/AI previews." : "OpenGraph title, description, and image are present."}`,
       recommendation:
-        "Server-render key titles, descriptions, and real <a href> URLs for every featured section or case study.",
+        "Server-render key summary copy and <a href> links in raw HTML, and include complete og:title, og:description, and og:image tags.",
       pinX: 50,
       pinY: 66,
-      pinLabel: "Expose key links & summaries in raw HTML",
+      pinLabel: "Raw HTML & OG preview completeness",
     },
     {
-      title: "Evidence & next step",
-      body: renderedSignals.hasMetricsOrNumbers
-        ? "Metrics appear in the copy, though surfacing the single strongest outcome earlier will raise conversion for time-pressed visitors."
-        : "Visitors looking for proof have to dig for numbers, outcomes, or concrete examples before deciding to reach out.",
+      title: "Performance, stability & link health",
+      body: `Measured TTFB ${webVitals.ttfbMs}ms, FCP ${webVitals.fcpMs}ms, LCP ${webVitals.lcpMs}ms, and CLS ${webVitals.cls}. Sampled ${linkHealth.totalChecked} links (${linkHealth.brokenLinks.length} broken).`,
       recommendation:
-        "Add a concise outcome/metric strip and a direct contact or try-it action right below your featured work.",
+        linkHealth.brokenLinks.length > 0
+          ? `Repair broken URL ${linkHealth.brokenLinks[0].url} (HTTP ${linkHealth.brokenLinks[0].status}) and preload the hero LCP element.`
+          : webVitals.lcpMs > 2500
+            ? "Optimize hero assets and fonts to bring LCP under 2,500ms."
+            : "Maintain sub-2.5s LCP and add automated weekly checks to prevent regressions.",
       pinX: 64,
       pinY: 44,
-      pinLabel: "Highlight measurable proof & primary action",
+      pinLabel: "Web Vitals & link health",
     },
   ];
 
   const promptText = `Before editing
-- Inspect the entry route for ${artifacts.normalizedUrl} (${category}, target: ${targetRole || "general visitor"}).
-- Keep the current visual brand while sharpening first-visit clarity, accessibility, and HTML discoverability.
+- Inspect ${artifacts.normalizedUrl} (${category}, audience: ${targetRole || "general visitor"}).
+- Observed telemetry: LCP ${webVitals.lcpMs}ms, CLS ${webVitals.cls}, AI readability ${rawScore}/9 raw HTML -> ${interactiveScore}/9 interactive, ${axeDesktopViolations} desktop / ${axeMobileViolations} mobile axe-core issues.
 
-1. Strengthen the opening viewport
-- Ensure one clear <h1> summarizes what you offer and why it matters above the fold.
-- Respect prefers-reduced-motion: reduce and ensure any intro/loader can be skipped immediately.
+1. Sharpen opening hierarchy & CTA
+- Ensure a clear <h1> (currently: "${renderedSignals.h1 || "missing"}") at >=2× body size and a high-contrast primary CTA above 850px.
+- Respect prefers-reduced-motion: reduce and allow instant dismissal of any entry overlay.
 
-2. Fix accessibility & keyboard findings (${axeDesktopViolations} desktop axe-core issues)
+2. Fix accessibility & semantic HTML (${axeDesktopViolations} desktop / ${axeMobileViolations} mobile axe findings)
 ${
   artifacts.axeSummary.length > 0
     ? artifacts.axeSummary
         .map((v) => `- Fix "${v.id}" (${v.impact}, ${v.nodes} node(s)): ${v.description}`)
         .join("\n")
-    : "- Ensure all interactive buttons/links have accessible names and visible :focus-visible outlines."
+    : "- Verify accessible button/link labels and visible :focus-visible outlines."
 }
-- Verify Escape closes open drawers/modals and restores focus.
+${linkHealth.missingAltImages > 0 ? `- Add descriptive alt attributes to ${linkHealth.missingAltImages} image(s) missing alt.` : ""}
+${!uxSignals.hasLangAttr ? `- Add lang="en" (or appropriate language) on <html>.` : ""}
 
-3. Improve AI & crawler readability (${rawScore}/9 raw HTML -> ${interactiveScore}/9 interactive)
-- Server-render the primary heading, summary, featured items, and direct <a href> links in the initial HTML response.
-- Include concrete metrics/outcomes and a clear contact/CTA link in the initial markup.
+3. Improve AI & social share readability
+- Server-render featured items, outcomes, and direct <a href> links in initial HTML.
+${!seoOg.ogImage || !seoOg.ogDescription ? "- Add complete <meta property=\"og:title\">, <meta property=\"og:description\">, and <meta property=\"og:image\"> tags." : ""}
+${linkHealth.brokenLinks.length > 0 ? `- Fix broken links: ${linkHealth.brokenLinks.map((b) => `${b.url} (${b.status})`).join(", ")}` : ""}
 
 Acceptance
-- Re-test at 1440×900 and 390×844 with zero horizontal overflow and zero critical axe-core violations.`;
+- Re-verify at 1440×900 and 390×844 with zero horizontal overflow, LCP < 2500ms, and zero critical axe-core violations.`;
 
   return {
     lead,
@@ -249,16 +319,24 @@ Acceptance
     ],
     arrivalHeading: "The first 30 seconds",
     arrivalSummary: artifacts.hasSkipOrOverlay
-      ? `Detected an entry overlay ("${artifacts.skipButtonText}") at arrival; settled desktop view loaded in ${(artifacts.loadTimeMs / 1000).toFixed(1)}s.`
-      : `Page settled on Desktop (1440×900) in ${(artifacts.loadTimeMs / 1000).toFixed(1)}s${artifacts.prefersReducedMotionSafe ? " with calm motion." : " with active continuous animations."}`,
+      ? `Entry overlay ("${artifacts.skipButtonText}") detected; Desktop LCP reached ${webVitals.lcpMs}ms (${(artifacts.loadTimeMs / 1000).toFixed(1)}s full load).`
+      : `Desktop (1440×900) reached LCP in ${webVitals.lcpMs}ms with CLS ${webVitals.cls}${artifacts.prefersReducedMotionSafe ? " and calm motion." : " while continuous animations kept running."}`,
     tasks,
     notes,
     promptText,
     planTasks: [
-      { label: "Sharpen the above-the-fold headline & proof", tag: "HUMAN · CLARITY" },
-      { label: "Server-render featured links in initial HTML", tag: "HUMAN + AI · DISCOVERY" },
+      { label: notes[0].recommendation.slice(0, 68), tag: "HUMAN · CLARITY" },
       {
-        label: topViolation ? `Fix ${topViolation.id} & keyboard focus` : "Verify keyboard focus & Escape handling",
+        label:
+          !seoOg.ogImage || rawScore < renderedScore
+            ? "Expose summary links in HTML & add OG image"
+            : "Verify structured headings & direct URLs",
+        tag: "HUMAN + AI · DISCOVERY",
+      },
+      {
+        label: topViolation
+          ? `Fix ${topViolation.id} & keyboard focus`
+          : "Verify keyboard focus & Escape handling",
         tag: "HUMAN · ACCESSIBILITY",
       },
     ],
@@ -271,22 +349,27 @@ function buildSystemPrompt(
   targetRole: string,
   focusQuestion: string
 ): string {
-  return `You are an expert UX researcher and web accessibility/AI-readability critic writing a crisp editorial review in the exact tone of SiteScope (direct, observant, constructive, concise).
+  const rubricTasks = RUBRIC_BY_CATEGORY[category] ?? RUBRIC_BY_CATEGORY.other;
+  return `You are an expert UX researcher, accessibility engineer, and AI-readability critic writing a sharp, evidence-backed review for SiteScope.
 
 Target URL: ${artifacts.normalizedUrl}
 Category: ${category}
 Target audience / role: ${targetRole || "General visitors"}
-Focus question from requester: ${focusQuestion || "General UX and AI readability audit"}
+Focus question from requester: ${focusQuestion || "General UX, performance, and AI readability audit"}
 
-Measured telemetry:
-- Load time: ${artifacts.loadTimeMs}ms
-- Skip/overlay button detected: ${artifacts.hasSkipOrOverlay ? artifacts.skipButtonText : "No"}
-- Reduced-motion safe: ${artifacts.prefersReducedMotionSafe}
-- Mobile 390px horizontal overflow: ${artifacts.horizontalOverflowMobile}
-- Keyboard Tab stops reached: ${artifacts.keyboardSummary.tabStops} (visible focus: ${artifacts.keyboardSummary.focusVisibleCount})
+Measured telemetry (CITE REAL NUMBERS & TEXT FROM THIS TELEMETRY):
+- Web Vitals: TTFB=${artifacts.webVitals.ttfbMs}ms, FCP=${artifacts.webVitals.fcpMs}ms, LCP=${artifacts.webVitals.lcpMs}ms, CLS=${artifacts.webVitals.cls}
+- Typography & Layout: H1=${artifacts.uxSignals.h1FontSizePx}px, Body=${artifacts.uxSignals.bodyFontSizePx}px (Ratio ${artifacts.uxSignals.h1BodyRatio}x), Mobile overflow=${artifacts.horizontalOverflowMobile}
+- Above-the-fold CTAs (<850px): ${artifacts.uxSignals.aboveFoldCtaCount} (${JSON.stringify(artifacts.uxSignals.aboveFoldCtaLabels)})
+- Navigation links: ${JSON.stringify(artifacts.navLabels)}
+- Skip/overlay detected: ${artifacts.hasSkipOrOverlay ? artifacts.skipButtonText : "No"} | Reduced-motion safe: ${artifacts.prefersReducedMotionSafe}
+- Keyboard Tab stops: ${artifacts.keyboardSummary.tabStops} (visible focus: ${artifacts.keyboardSummary.focusVisibleCount})
 - Axe-core violations: Desktop=${artifacts.axeDesktopViolations}, Mobile=${artifacts.axeMobileViolations}
-- Top axe findings: ${JSON.stringify(artifacts.axeSummary)}
-- 4-mode AI readability scores: raw=${artifacts.modes.raw.score}/9, nojs=${artifacts.modes.nojs.score}/9, rendered=${artifacts.modes.rendered.score}/9, interactive=${artifacts.modes.interactive.score}/9
+- Desktop axe findings: ${JSON.stringify(artifacts.axeSummary)}
+- Mobile axe findings: ${JSON.stringify(artifacts.mobileAxeSummary)}
+- SEO / OG tags: title="${artifacts.seoOg.title}", ogTitle="${artifacts.seoOg.ogTitle}", hasOgImage=${Boolean(artifacts.seoOg.ogImage)}, twitterCard="${artifacts.seoOg.twitterCard}"
+- Link health: checked=${artifacts.linkHealth.totalChecked}, broken=${JSON.stringify(artifacts.linkHealth.brokenLinks)}, missingAlt=${artifacts.linkHealth.missingAltImages}/${artifacts.linkHealth.totalImages}
+- 4-mode AI readability: raw=${artifacts.modes.raw.score}/9, nojs=${artifacts.modes.nojs.score}/9, rendered=${artifacts.modes.rendered.score}/9, interactive=${artifacts.modes.interactive.score}/9
 - Rendered H1: ${artifacts.renderedSignals.h1}
 - Rendered headings: ${JSON.stringify(artifacts.renderedSignals.headings.slice(0, 8))}
 - Rendered text excerpt: ${artifacts.renderedSignals.textSample.slice(0, 1200)}
@@ -294,10 +377,10 @@ Measured telemetry:
 Inspect the attached screenshots (Desktop home, Desktop interactive/scrolled view, Mobile view) and return ONLY valid JSON matching this schema:
 {
   "lead": "Short punchy editorial thesis question or statement (<14 words)",
-  "intro": "2 concise sentences referencing something specific seen on this site.",
+  "intro": "2 concise sentences referencing specific observed elements, LCP/metrics, or copy from this site.",
   "glance": [
     { "focus": "First visit", "human": "...", "ai": "..." },
-    { "focus": "Finding work", "human": "...", "ai": "..." },
+    { "focus": "Navigation & links", "human": "...", "ai": "..." },
     { "focus": "Action & proof", "human": "...", "ai": "..." }
   ],
   "heroPins": [
@@ -306,13 +389,13 @@ Inspect the attached screenshots (Desktop home, Desktop interactive/scrolled vie
     { "number": 3, "x": 24, "y": 48, "label": "Note 3 — ...", "noteIndex": 2 }
   ],
   "arrivalHeading": "The first 30 seconds",
-  "arrivalSummary": "1-2 sentences describing how the desktop and mobile arrival behaved.",
+  "arrivalSummary": "1-2 sentences describing arrival speed (LCP), motion control, and mobile transition.",
   "tasks": [
-    { "task": "First look", "desktopGrade": 0|1|2, "desktopNote": "...", "mobileGrade": 0|1|2, "mobileNote": "..." },
-    { "task": "Focus", "desktopGrade": 0|1|2, "desktopNote": "...", "mobileGrade": 0|1|2, "mobileNote": "..." },
-    { "task": "Find work", "desktopGrade": 0|1|2, "desktopNote": "...", "mobileGrade": 0|1|2, "mobileNote": "..." },
-    { "task": "Evidence", "desktopGrade": 0|1|2, "desktopNote": "...", "mobileGrade": 0|1|2, "mobileNote": "..." },
-    { "task": "Follow-up", "desktopGrade": 0|1|2, "desktopNote": "...", "mobileGrade": 0|1|2, "mobileNote": "..." }
+    { "task": "${rubricTasks[0]}", "desktopGrade": 0|1|2, "desktopNote": "...", "mobileGrade": 0|1|2, "mobileNote": "..." },
+    { "task": "${rubricTasks[1]}", "desktopGrade": 0|1|2, "desktopNote": "...", "mobileGrade": 0|1|2, "mobileNote": "..." },
+    { "task": "${rubricTasks[2]}", "desktopGrade": 0|1|2, "desktopNote": "...", "mobileGrade": 0|1|2, "mobileNote": "..." },
+    { "task": "${rubricTasks[3]}", "desktopGrade": 0|1|2, "desktopNote": "...", "mobileGrade": 0|1|2, "mobileNote": "..." },
+    { "task": "${rubricTasks[4]}", "desktopGrade": 0|1|2, "desktopNote": "...", "mobileGrade": 0|1|2, "mobileNote": "..." }
   ],
   "notes": [
     { "title": "...", "body": "...", "recommendation": "...", "pinX": 42, "pinY": 55, "pinLabel": "..." },
@@ -321,23 +404,28 @@ Inspect the attached screenshots (Desktop home, Desktop interactive/scrolled vie
     { "title": "...", "body": "...", "recommendation": "...", "pinX": 52, "pinY": 40, "pinLabel": "..." },
     { "title": "...", "body": "...", "recommendation": "...", "pinX": 35, "pinY": 30, "pinLabel": "..." }
   ],
-  "promptText": "Actionable coding-agent implementation brief with sections: Before editing, 1..., 2..., 3..., Acceptance and delivery",
+  "promptText": "Actionable coding-agent implementation brief referencing real selectors, axe-core rules, OG tags, and Web Vitals.",
   "planTasks": [
     { "label": "Short action 1", "tag": "HUMAN · ..." },
     { "label": "Short action 2", "tag": "HUMAN + AI · ..." },
     { "label": "Short action 3", "tag": "HUMAN · ..." }
   ]
 }
-Pin x/y coordinates must be percentages (10..90) pointing to real regions on the attached screenshots.`;
+Pin x/y coordinates must be percentages (10..90) pointing to real regions on the attached screenshots. Keep heroPins[i] aligned 1:1 with notes[i].`;
 }
 
 function parseJsonResponse(raw: string): LlmCritiqueShape | null {
   try {
-    const cleaned = raw
+    let cleaned = raw
       .replace(/^```json\s*/i, "")
       .replace(/^```\s*/i, "")
       .replace(/```$/i, "")
       .trim();
+    const firstBrace = cleaned.indexOf("{");
+    const lastBrace = cleaned.lastIndexOf("}");
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      cleaned = cleaned.slice(firstBrace, lastBrace + 1);
+    }
     const parsed = JSON.parse(cleaned) as Partial<LlmCritiqueShape>;
     if (!parsed.lead || !Array.isArray(parsed.notes) || parsed.notes.length < 5) {
       return null;
@@ -360,20 +448,37 @@ export async function generateReportFromAudit(params: {
   artifacts: AuditArtifacts;
   imageUrls: Record<string, string>;
 }): Promise<ReportData> {
-  const { id, slug, ownerEmail, category, targetRole, focusQuestion, version, previousReportSlug, artifacts, imageUrls } = params;
+  const {
+    id,
+    slug,
+    ownerEmail,
+    category,
+    targetRole,
+    focusQuestion,
+    version,
+    previousReportSlug,
+    artifacts,
+    imageUrls,
+  } = params;
 
   let critique: LlmCritiqueShape | null = null;
   let analysisEngine: "gemini" | "openai" | "heuristic" = "heuristic";
+  let llmNote: string | undefined;
 
+  const geminiKey = process.env.GEMINI_API_KEY?.trim();
+  const openaiKey = process.env.OPENAI_API_KEY?.trim();
   const prompt = buildSystemPrompt(artifacts, category, targetRole, focusQuestion);
   const heroB64 = artifacts.images.desktop10?.toString("base64");
   const projB64 = artifacts.images.desktopproject?.toString("base64");
   const mobB64 = artifacts.images.mobile3?.toString("base64");
 
-  if (process.env.GEMINI_API_KEY && heroB64) {
+  if (geminiKey && heroB64) {
     try {
-      const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
-      const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [
+      const ai = new GoogleGenAI({ apiKey: geminiKey });
+      const parts: Array<{
+        text?: string;
+        inlineData?: { mimeType: string; data: string };
+      }> = [
         { text: prompt },
         { inlineData: { mimeType: "image/jpeg", data: heroB64 } },
       ];
@@ -390,15 +495,17 @@ export async function generateReportFromAudit(params: {
       if (parsed) {
         critique = parsed;
         analysisEngine = "gemini";
+      } else {
+        llmNote = "Gemini returned invalid JSON; used fallback.";
       }
-    } catch {
-      // fall through to OpenAI or heuristic
+    } catch (err) {
+      llmNote = `Gemini error: ${err instanceof Error ? err.message.slice(0, 120) : "unknown"}`;
     }
   }
 
-  if (!critique && process.env.OPENAI_API_KEY && heroB64) {
+  if (!critique && openaiKey && heroB64) {
     try {
-      const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+      const openai = new OpenAI({ apiKey: openaiKey });
       const content: OpenAI.Chat.Completions.ChatCompletionContentPart[] = [
         { type: "text", text: prompt },
         {
@@ -428,9 +535,11 @@ export async function generateReportFromAudit(params: {
       if (parsed) {
         critique = parsed;
         analysisEngine = "openai";
+      } else {
+        llmNote = `${llmNote ? llmNote + " | " : ""}OpenAI returned invalid JSON`;
       }
-    } catch {
-      // fall back to heuristic
+    } catch (err) {
+      llmNote = `${llmNote ? llmNote + " | " : ""}OpenAI error: ${err instanceof Error ? err.message.slice(0, 120) : "unknown"}`;
     }
   }
 
@@ -485,13 +594,20 @@ export async function generateReportFromAudit(params: {
     };
   });
 
-  const normalizedTasks: RubricTaskRow[] = critique.tasks.slice(0, 5).map((t) => ({
-    task: t.task,
-    desktopGrade: [0, 1, 2].includes(Number(t.desktopGrade)) ? (Number(t.desktopGrade) as GradeLevel) : 1,
+  const expectedTasks = RUBRIC_BY_CATEGORY[category] ?? RUBRIC_BY_CATEGORY.other;
+  const normalizedTasks: RubricTaskRow[] = critique.tasks.slice(0, 5).map((t, idx) => ({
+    task: t.task || expectedTasks[idx] || `Check ${idx + 1}`,
+    desktopGrade: [0, 1, 2].includes(Number(t.desktopGrade))
+      ? (Number(t.desktopGrade) as GradeLevel)
+      : 1,
     desktopNote: t.desktopNote,
-    mobileGrade: [0, 1, 2].includes(Number(t.mobileGrade)) ? (Number(t.mobileGrade) as GradeLevel) : 1,
+    mobileGrade: [0, 1, 2].includes(Number(t.mobileGrade))
+      ? (Number(t.mobileGrade) as GradeLevel)
+      : 1,
     mobileNote: t.mobileNote,
   }));
+
+  const scores = computeOverallScores(normalizedTasks, artifacts.modes.rendered.score);
 
   return {
     id,
@@ -543,7 +659,7 @@ export async function generateReportFromAudit(params: {
               label: "10s",
               time: "00:10",
               title: "Settled hero viewport",
-              caption: `Hero state (${(artifacts.loadTimeMs / 1000).toFixed(1)}s load) under prefers-reduced-motion: reduce.`,
+              caption: `Hero state (${(artifacts.loadTimeMs / 1000).toFixed(1)}s load, LCP ${artifacts.webVitals.lcpMs}ms) under prefers-reduced-motion: reduce.`,
               image: imageUrls.desktop10,
             },
             {
@@ -615,7 +731,7 @@ export async function generateReportFromAudit(params: {
     review: {
       eyebrow: "02 / HUMAN REVIEW",
       heading: "How the visit went",
-      rubricSubtitle: "Automated + UX heuristic · Pilot 0.2",
+      rubricSubtitle: `${category.toUpperCase()} rubric · SiteScope 0.3`,
       tasks: normalizedTasks,
       keyboardNote:
         artifacts.keyboardSummary.workedLabels.length > 0
@@ -631,7 +747,7 @@ export async function generateReportFromAudit(params: {
         "Compare what an automated reader extracts from Initial HTML, Scripts disabled, the Loaded page, and an Interactive browser.",
       defaultMode: "rendered",
       modes: artifacts.modes,
-      coverageNote: `Automated extraction across 4 retrieval depths · ${artifacts.modes.raw.score}/9 in initial HTML vs ${artifacts.modes.interactive.score}/9 after interactive crawl · ${artifacts.axeDesktopViolations} desktop axe-core issues.`,
+      coverageNote: `Automated extraction across 4 retrieval depths · ${artifacts.modes.raw.score}/9 in initial HTML vs ${artifacts.modes.interactive.score}/9 after interactive crawl · ${artifacts.axeDesktopViolations} desktop / ${artifacts.axeMobileViolations} mobile axe-core issues.`,
     },
     prompt: {
       eyebrow: "04 / OPTIONAL",
@@ -652,11 +768,15 @@ export async function generateReportFromAudit(params: {
       axeDesktopViolations: artifacts.axeDesktopViolations,
       axeMobileViolations: artifacts.axeMobileViolations,
       axeSummary: artifacts.axeSummary,
+      mobileAxeSummary: artifacts.mobileAxeSummary,
       analysisEngine,
+      llmNote,
       loadTimeMs: artifacts.loadTimeMs,
       webVitals: artifacts.webVitals,
       seoOg: artifacts.seoOg,
       linkHealth: artifacts.linkHealth,
+      uxSignals: artifacts.uxSignals,
+      scores,
     },
   };
 }

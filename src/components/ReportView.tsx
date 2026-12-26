@@ -142,6 +142,28 @@ export function ReportView({
   // Export menu
   const [exportOpen, setExportOpen] = useState(false);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!exportOpen) return;
+    const onPointer = (e: MouseEvent) => {
+      if (
+        exportMenuRef.current &&
+        !exportMenuRef.current.contains(e.target as Node)
+      ) {
+        setExportOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setExportOpen(false);
+    };
+    document.addEventListener("mousedown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [exportOpen]);
 
   const [agentMode, setAgentMode] = useState<AgentModeKey>(report.agents.defaultMode);
   const [promptOpen, setPromptOpen] = useState<boolean>(false);
@@ -442,7 +464,7 @@ export function ReportView({
             )}
 
             {/* Export Dropdown */}
-            <div className="relative">
+            <div className="relative" ref={exportMenuRef}>
               <button
                 type="button"
                 onClick={() => setExportOpen((v) => !v)}
@@ -525,6 +547,27 @@ export function ReportView({
                 {report.siteNameFirst}{" "}
                 <em className="italic text-[#394982]">{report.siteNameLast}</em>
               </h1>
+
+              {/* Overall Scorecard Strip */}
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <span className="rounded-full bg-[#141b33] text-[#f5d565] px-3 py-0.5 font-mono-meta text-[11px] font-semibold">
+                  GRADE {report.diagnostics.scores?.grade ?? "B"}
+                </span>
+                <span className="rounded-full bg-[#eef1f8] border border-[#cbd0de] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#141b33]">
+                  Desktop {report.diagnostics.scores?.desktopScore ?? sumRubric(report, "desktop")}/10
+                </span>
+                <span className="rounded-full bg-[#eef1f8] border border-[#cbd0de] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#141b33]">
+                  Mobile {report.diagnostics.scores?.mobileScore ?? sumRubric(report, "mobile")}/10
+                </span>
+                <span className="rounded-full bg-[#eef1f8] border border-[#cbd0de] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#141b33]">
+                  AI {report.diagnostics.scores?.aiScore ?? report.agents.modes.rendered.score}/9
+                </span>
+                {vitals && (
+                  <span className="rounded-full bg-[#eef1f8] border border-[#cbd0de] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#4a5572]">
+                    LCP {vitals.lcpMs}ms
+                  </span>
+                )}
+              </div>
 
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <a
@@ -971,7 +1014,7 @@ export function ReportView({
                           aria-label={pin.label}
                           title={pin.label}
                           style={{ left: `${pin.x}%`, top: `${pin.y}%` }}
-                          className="no-print absolute -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white text-[#141b33] ring-3 ring-[#ea734b] font-mono-meta text-[13px] font-bold shadow-md flex items-center justify-center"
+                          className="absolute -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white text-[#141b33] ring-3 ring-[#ea734b] font-mono-meta text-[13px] font-bold shadow-md flex items-center justify-center"
                         >
                           {pin.number}
                         </button>
@@ -1525,6 +1568,9 @@ export function ReportView({
       {/* Share Dialog */}
       <dialog
         ref={shareDialogRef}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) shareDialogRef.current?.close();
+        }}
         className="backdrop:bg-[#0c1021]/75 bg-transparent max-w-[520px] w-[92vw] m-auto p-0 rounded-[16px]"
       >
         <div className="bg-[#faf9f4] text-[#141b33] border border-[#cbd0de] rounded-[16px] p-6 sm:p-7 space-y-6 shadow-xl">
@@ -1691,6 +1737,9 @@ export function ReportView({
 
       <dialog
         ref={dialogRef}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) dialogRef.current?.close();
+        }}
         className="backdrop:bg-[#0c1021]/85 bg-transparent max-w-[96vw] max-h-[92vh] m-auto p-0 rounded-[12px] overflow-visible"
       >
         <div className="relative bg-[#141b33] p-3 sm:p-4 rounded-[12px] border border-[#3a4773] space-y-3">
@@ -1706,11 +1755,23 @@ export function ReportView({
               Close ×
             </button>
           </div>
-          <img
-            src={activeNote.image}
-            alt={activeNote.figureLabel}
-            className="max-w-[92vw] max-h-[82vh] w-auto h-auto rounded-[6px] object-contain"
-          />
+          <div className="relative inline-block">
+            <img
+              src={activeNote.image}
+              alt={activeNote.figureLabel}
+              className="max-w-[92vw] max-h-[82vh] w-auto h-auto rounded-[6px] object-contain block"
+            />
+            {activeNote.pins.map((pin) => (
+              <span
+                key={pin.number}
+                title={pin.label}
+                style={{ left: `${pin.x}%`, top: `${pin.y}%` }}
+                className="absolute -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white text-[#141b33] ring-3 ring-[#ea734b] font-mono-meta text-[13px] font-bold shadow-md flex items-center justify-center pointer-events-none"
+              >
+                {pin.number}
+              </span>
+            ))}
+          </div>
         </div>
       </dialog>
     </div>

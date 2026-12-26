@@ -1,7 +1,28 @@
 import { NextResponse } from "next/server";
 import { createUserAccount } from "@/lib/storage";
 
+const regAttempts = new Map<string, number[]>();
+
+function checkIpLimit(ip: string): boolean {
+  const now = Date.now();
+  const windowMs = 60 * 60 * 1000;
+  const recent = (regAttempts.get(ip) ?? []).filter((t) => now - t < windowMs);
+  if (recent.length >= 15) return false;
+  recent.push(now);
+  regAttempts.set(ip, recent);
+  return true;
+}
+
 export async function POST(request: Request) {
+  const ip =
+    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
+  if (!checkIpLimit(ip)) {
+    return NextResponse.json(
+      { error: "Too many sign-up attempts from this IP. Please try again later." },
+      { status: 429 }
+    );
+  }
+
   try {
     const body = (await request.json()) as {
       name?: string;

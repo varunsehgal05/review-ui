@@ -3,7 +3,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { neon } from "@neondatabase/serverless";
 import { Redis } from "@upstash/redis";
-import { put } from "@vercel/blob";
+import { del, list, put } from "@vercel/blob";
 import type {
   NoteComment,
   ReportData,
@@ -925,12 +925,47 @@ export async function deleteRequestById(id: string): Promise<void> {
 
 export async function deleteReportBySlug(slug: string): Promise<void> {
   const safeSlug = sanitizeId(slug);
+  const existing = await getReportBySlug(safeSlug);
+
+  if (existing && hasBlobToken) {
+    try {
+      const { blobs } = await list({ prefix: `sitescope/${sanitizeId(existing.id)}/` });
+      if (blobs.length > 0) {
+        await del(blobs.map((b) => b.url));
+      }
+    } catch {
+      // non-fatal cleanup failure
+    }
+  }
+
   const sql = await ensureSchema();
   if (sql) {
+    await sql`DELETE FROM sitescope_comments WHERE report_slug = ${safeSlug}`;
     await sql`DELETE FROM sitescope_reports WHERE slug = ${safeSlug}`;
     return;
   }
+  await fs.unlink(path.join(COMMENTS_DIR, `${safeSlug}.json`)).catch(() => {});
   await fs.unlink(path.join(REPORTS_DIR, `${safeSlug}.json`)).catch(() => {});
+}
+
+export async function countRecentRequestsByEmail(
+  email: string,
+  windowMinutes = 60
+): Promise<number> {
+  const normalized = email.trim().toLowerCase();
+  const sql = await ensureSchema();
+  if (sql) {
+    const cutoff = new Date(Date.now() - windowMinutes * 60 * 1000).toISOString();
+    const rows = (await sql`
+      SELECT COUNT(*)::int AS cnt
+      FROM sitescope_requests
+      WHERE owner_email = ${normalized} AND created_at >= ${cutoff}::timestamptz
+    `) as Array<{ cnt: number }>;
+    return rows[0]?.cnt ?? 0;
+  }
+  const all = await listRequestsByEmail(normalized);
+  const cutoffMs = Date.now() - windowMinutes * 60 * 1000;
+  return all.filter((r) => new Date(r.createdAt).getTime() >= cutoffMs).length;
 }
 
 /* ---------------- Note Comments & Resolution ---------------- */

@@ -1,8 +1,10 @@
 import { after, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
+import { isAdminEmail } from "@/lib/admin";
 import { validateTargetUrl } from "@/lib/auditor";
 import { runReviewPipeline } from "@/lib/pipeline";
 import {
+  countRecentRequestsByEmail,
   generateId,
   getReportBySlug,
   listReportsByEmail,
@@ -37,6 +39,16 @@ export async function POST(request: Request) {
   const email = session?.user?.email;
   if (!email) {
     return NextResponse.json({ error: "Sign in required." }, { status: 401 });
+  }
+
+  if (!isAdminEmail(email)) {
+    const recentCount = await countRecentRequestsByEmail(email, 60);
+    if (recentCount >= 12) {
+      return NextResponse.json(
+        { error: "Rate limit reached (max 12 reviews per hour). Please wait a bit before running another audit." },
+        { status: 429 }
+      );
+    }
   }
 
   try {

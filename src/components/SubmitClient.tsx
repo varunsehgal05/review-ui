@@ -17,6 +17,7 @@ interface SubmitClientProps {
   userName?: string | null;
   isAdmin?: boolean;
   hasGoogleAuth: boolean;
+  allowDemoAuth?: boolean;
   magicTokenFromUrl?: string;
   callbackUrl?: string;
   initialRequests: ReviewRequestRecord[];
@@ -42,6 +43,7 @@ export function SubmitClient({
   userName,
   isAdmin = false,
   hasGoogleAuth,
+  allowDemoAuth = false,
   magicTokenFromUrl,
   callbackUrl,
   initialRequests,
@@ -572,65 +574,69 @@ export function SubmitClient({
               </div>
             )}
 
-            <div className="relative flex items-center py-1">
-              <div className="flex-grow border-t border-[#d4d8e4]" />
-              <span className="mx-3 font-mono-meta text-[11px] uppercase tracking-wider text-[#4a5572]">
-                or quick continue
-              </span>
-              <div className="flex-grow border-t border-[#d4d8e4]" />
-            </div>
-
-            {hasGoogleAuth ? (
-              <button
-                type="button"
-                disabled={authBusy}
-                onClick={() => handleGoogleSignIn()}
-                className="w-full rounded-full border border-[#141b33] bg-[#fffefa] px-5 py-3 text-[14px] font-medium text-[#141b33] hover:bg-[#eef1f8] transition-colors cursor-pointer disabled:opacity-60"
-              >
-                Continue with Google
-              </button>
-            ) : (
-              <div className="space-y-2.5">
-                <button
-                  type="button"
-                  disabled={authBusy}
-                  onClick={() => handleGoogleSignIn()}
-                  className="w-full rounded-full border border-[#141b33] bg-[#fffefa] px-5 py-2.5 text-[14px] font-medium text-[#141b33] hover:bg-[#eef1f8] transition-colors cursor-pointer disabled:opacity-60"
-                >
-                  Quick sign in as {quickEmail}
-                </button>
-
-                <div className="text-center">
-                  <button
-                    type="button"
-                    onClick={() => setShowQuickPicker((v) => !v)}
-                    className="font-mono-meta text-[11px] text-[#4a5572] underline underline-offset-4 hover:text-[#141b33] cursor-pointer"
-                  >
-                    {showQuickPicker
-                      ? "Hide custom test email"
-                      : "Or enter another quick test email"}
-                  </button>
+            {(hasGoogleAuth || allowDemoAuth) && (
+              <>
+                <div className="relative flex items-center py-1">
+                  <div className="flex-grow border-t border-[#d4d8e4]" />
+                  <span className="mx-3 font-mono-meta text-[11px] uppercase tracking-wider text-[#4a5572]">
+                    or quick continue
+                  </span>
+                  <div className="flex-grow border-t border-[#d4d8e4]" />
                 </div>
 
-                {showQuickPicker && (
-                  <div className="flex gap-2">
-                    <input
-                      type="email"
-                      value={quickEmail}
-                      onChange={(e) => setQuickEmail(e.target.value)}
-                      placeholder="friend@sitescope.local"
-                      className="flex-1 rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-3 py-2 text-[13px]"
-                    />
+                {hasGoogleAuth ? (
+                  <button
+                    type="button"
+                    disabled={authBusy}
+                    onClick={() => handleGoogleSignIn()}
+                    className="w-full rounded-full border border-[#141b33] bg-[#fffefa] px-5 py-3 text-[14px] font-medium text-[#141b33] hover:bg-[#eef1f8] transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    Continue with Google
+                  </button>
+                ) : (
+                  <div className="space-y-2.5">
                     <button
                       type="button"
-                      onClick={() => handleGoogleSignIn(quickEmail)}
-                      className="rounded-full bg-[#394982] text-[#faf9f4] px-4 py-2 text-[12px] font-medium cursor-pointer"
+                      disabled={authBusy}
+                      onClick={() => handleGoogleSignIn()}
+                      className="w-full rounded-full border border-[#141b33] bg-[#fffefa] px-5 py-2.5 text-[14px] font-medium text-[#141b33] hover:bg-[#eef1f8] transition-colors cursor-pointer disabled:opacity-60"
                     >
-                      Go
+                      Quick sign in as {quickEmail}
                     </button>
+
+                    <div className="text-center">
+                      <button
+                        type="button"
+                        onClick={() => setShowQuickPicker((v) => !v)}
+                        className="font-mono-meta text-[11px] text-[#4a5572] underline underline-offset-4 hover:text-[#141b33] cursor-pointer"
+                      >
+                        {showQuickPicker
+                          ? "Hide custom test email"
+                          : "Or enter another quick test email"}
+                      </button>
+                    </div>
+
+                    {showQuickPicker && (
+                      <div className="flex gap-2">
+                        <input
+                          type="email"
+                          value={quickEmail}
+                          onChange={(e) => setQuickEmail(e.target.value)}
+                          placeholder="friend@sitescope.local"
+                          className="flex-1 rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-3 py-2 text-[13px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleGoogleSignIn(quickEmail)}
+                          className="rounded-full bg-[#394982] text-[#faf9f4] px-4 py-2 text-[12px] font-medium cursor-pointer"
+                        >
+                          Go
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
-              </div>
+              </>
             )}
           </div>
         ) : (

@@ -13,6 +13,10 @@ export const hasGoogleAuth = Boolean(
 
 export const hasEmailSmtp = Boolean(process.env.EMAIL_SERVER);
 
+export const allowDemoAuth =
+  process.env.ALLOW_DEMO_AUTH === "true" ||
+  process.env.NODE_ENV !== "production";
+
 const providers = [
   ...(hasGoogleAuth
     ? [
@@ -59,7 +63,7 @@ const providers = [
     async authorize(credentials) {
       if (!credentials) return null;
 
-      if (credentials.mode === "demo-google" && !hasGoogleAuth) {
+      if (credentials.mode === "demo-google" && !hasGoogleAuth && allowDemoAuth) {
         const email =
           typeof credentials.demoEmail === "string" &&
           credentials.demoEmail.includes("@")

@@ -406,6 +406,12 @@ Acceptance and delivery
       missingAltImages: 1,
       totalImages: 8,
     },
+    scores: {
+      desktopScore: 7,
+      mobileScore: 8,
+      aiScore: 3,
+      grade: "B",
+    },
   },
 };
 

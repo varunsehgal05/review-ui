@@ -723,6 +723,12 @@ export function AdminClient({
                         <span className="font-editorial text-[20px] text-[#141b33]">
                           {rep.siteTitle}
                         </span>
+                        {rep.diagnostics.scores && (
+                          <span className="rounded-full bg-[#141b33] text-[#f5d565] px-2.5 py-0.5 font-mono-meta text-[11px] font-semibold">
+                            Grade {rep.diagnostics.scores.grade} · D{" "}
+                            {rep.diagnostics.scores.desktopScore}/10
+                          </span>
+                        )}
                         <span className="rounded-full bg-[#e8ecf5] px-2.5 py-0.5 font-mono-meta text-[11px] uppercase text-[#394982]">
                           {rep.visibility ?? "private"}
                         </span>
@@ -997,20 +1003,39 @@ export function AdminClient({
 
             {/* Axe Diagnostics Drawer */}
             <div className="rounded-[12px] border border-[#cbd0de] bg-[#e8ecf5] p-4 space-y-2">
-              <div className="font-eyebrow text-[#394982]">
-                AXE-CORE DIAGNOSTICS ({editingReport.diagnostics.axeDesktopViolations}{" "}
-                desktop · {editingReport.diagnostics.axeMobileViolations} mobile)
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-eyebrow text-[#394982]">
+                  AXE-CORE DIAGNOSTICS ({editingReport.diagnostics.axeDesktopViolations}{" "}
+                  desktop · {editingReport.diagnostics.axeMobileViolations} mobile)
+                </div>
+                <span className="font-mono-meta text-[11px] text-[#4a5572]">
+                  Engine: {editingReport.diagnostics.analysisEngine}
+                </span>
               </div>
+              {editingReport.diagnostics.llmNote && (
+                <p className="font-mono-meta text-[11px] text-[#8a5612]">
+                  LLM note: {editingReport.diagnostics.llmNote}
+                </p>
+              )}
               {editingReport.diagnostics.axeSummary.length === 0 ? (
                 <p className="text-[13px] text-[#4a5572]">
-                  No automated axe-core violations recorded.
+                  No automated desktop axe-core violations recorded.
                 </p>
               ) : (
                 <ul className="space-y-1 text-[13px] text-[#141b33]">
                   {editingReport.diagnostics.axeSummary.map((v) => (
-                    <li key={v.id}>
+                    <li key={`d-${v.id}`}>
                       <code className="font-mono-meta text-[12px] font-semibold">
-                        {v.id}
+                        [Desktop] {v.id}
+                      </code>{" "}
+                      ({v.impact}, {v.nodes} node{v.nodes === 1 ? "" : "s"}):{" "}
+                      {v.description}
+                    </li>
+                  ))}
+                  {(editingReport.diagnostics.mobileAxeSummary ?? []).map((v) => (
+                    <li key={`m-${v.id}`}>
+                      <code className="font-mono-meta text-[12px] font-semibold">
+                        [Mobile] {v.id}
                       </code>{" "}
                       ({v.impact}, {v.nodes} node{v.nodes === 1 ? "" : "s"}):{" "}
                       {v.description}

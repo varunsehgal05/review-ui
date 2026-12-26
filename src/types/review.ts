@@ -99,6 +99,22 @@ export interface SeoOgMetadata {
   canonicalUrl: string;
 }
 
+export interface UxQualitySignals {
+  h1FontSizePx: number;
+  bodyFontSizePx: number;
+  h1BodyRatio: number;
+  aboveFoldCtaCount: number;
+  aboveFoldCtaLabels: string[];
+  hasLangAttr: boolean;
+  hasViewportMeta: boolean;
+}
+
+export interface OverallScores {
+  desktopScore: number; // 0..10
+  mobileScore: number; // 0..10
+  aiScore: number; // 0..9
+  grade: "A" | "B" | "C" | "D";
+}
 export interface LinkHealthMetrics {
   totalChecked: number;
   brokenLinks: Array<{ url: string; status: number }>;
@@ -203,11 +219,15 @@ export interface ReportData {
     axeDesktopViolations: number;
     axeMobileViolations: number;
     axeSummary: AxeViolationSummary[];
+    mobileAxeSummary?: AxeViolationSummary[];
     analysisEngine: "gemini" | "openai" | "heuristic" | "sample";
+    llmNote?: string;
     loadTimeMs: number;
     webVitals?: WebVitalsMetrics;
     seoOg?: SeoOgMetadata;
     linkHealth?: LinkHealthMetrics;
+    uxSignals?: UxQualitySignals;
+    scores?: OverallScores;
   };
 }
 

@@ -9,6 +9,7 @@ import type {
   LinkHealthMetrics,
   SeoOgMetadata,
   SiteCategory,
+  UxQualitySignals,
   WebVitalsMetrics,
 } from "@/types/review";
 
@@ -53,9 +54,12 @@ export interface AuditArtifacts {
   axeDesktopViolations: number;
   axeMobileViolations: number;
   axeSummary: AxeViolationSummary[];
+  mobileAxeSummary: AxeViolationSummary[];
   webVitals: WebVitalsMetrics;
   seoOg: SeoOgMetadata;
   linkHealth: LinkHealthMetrics;
+  uxSignals: UxQualitySignals;
+  navLabels: string[];
 }
 
 export function validateTargetUrl(rawUrl: string): string {
@@ -339,6 +343,35 @@ export async function runPlaywrightAudit(
     });
     const page = await desktopContext.newPage();
 
+    // Inject PerformanceObserver before navigation so LCP and CLS are accurately recorded
+    await page.addInitScript(() => {
+      const w = window as unknown as { __ssLcp?: number; __ssCls?: number };
+      w.__ssLcp = 0;
+      w.__ssCls = 0;
+      try {
+        new PerformanceObserver((list) => {
+          const entries = list.getEntries();
+          const last = entries[entries.length - 1];
+          if (last) w.__ssLcp = Math.round(last.startTime);
+        }).observe({ type: "largest-contentful-paint", buffered: true });
+      } catch {
+        // ignore
+      }
+      try {
+        new PerformanceObserver((list) => {
+          for (const entry of list.getEntries() as Array<
+            PerformanceEntry & { value?: number; hadRecentInput?: boolean }
+          >) {
+            if (!entry.hadRecentInput && typeof entry.value === "number") {
+              w.__ssCls = (w.__ssCls ?? 0) + entry.value;
+            }
+          }
+        }).observe({ type: "layout-shift", buffered: true });
+      } catch {
+        // ignore
+      }
+    });
+
     const startTime = Date.now();
     await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
 
@@ -484,8 +517,9 @@ export async function runPlaywrightAudit(
       images.desktopcase = images.desktop30;
     }
 
-    // Collect Web Vitals, SEO/OG metadata, and image alt / link candidates
+    // Collect Web Vitals, SEO/OG metadata, UX signals, and image alt / link candidates
     const extraAudit = await page.evaluate((baseUrl) => {
+      const w = window as unknown as { __ssLcp?: number; __ssCls?: number };
       const nav = performance.getEntriesByType("navigation")[0] as
         | PerformanceNavigationTiming
         | undefined;
@@ -495,24 +529,8 @@ export async function runPlaywrightAudit(
       const paints = performance.getEntriesByType("paint");
       const fcpEntry = paints.find((p) => p.name === "first-contentful-paint");
       const fcpMs = fcpEntry ? Math.round(fcpEntry.startTime) : 0;
-
-      const lcpEntries = performance.getEntriesByType(
-        "largest-contentful-paint"
-      ) as PerformanceEntry[];
-      const lastLcp = lcpEntries[lcpEntries.length - 1];
-      const lcpMs = lastLcp ? Math.round(lastLcp.startTime) : fcpMs;
-
-      let cls = 0;
-      try {
-        const shifts = performance.getEntriesByType("layout-shift") as Array<
-          PerformanceEntry & { value?: number; hadRecentInput?: boolean }
-        >;
-        for (const s of shifts) {
-          if (!s.hadRecentInput && typeof s.value === "number") cls += s.value;
-        }
-      } catch {
-        cls = 0;
-      }
+      const lcpMs = w.__ssLcp && w.__ssLcp > 0 ? w.__ssLcp : fcpMs;
+      const cls = w.__ssCls ? Math.round(w.__ssCls * 1000) / 1000 : 0;
 
       const meta = (selector: string) =>
         document.querySelector(selector)?.getAttribute("content")?.trim() || "";
@@ -550,17 +568,60 @@ export async function runPlaywrightAudit(
         .filter((h) => h.startsWith("http://") || h.startsWith("https://"));
       const uniqueHrefs = Array.from(new Set(hrefs)).slice(0, 8);
 
+      // UX quality metrics (typography ratio, above-fold CTAs, lang/viewport)
+      const h1El = document.querySelector("h1");
+      const h1FontSizePx = h1El
+        ? Math.round(parseFloat(window.getComputedStyle(h1El).fontSize) || 0)
+        : 0;
+      const bodyFontSizePx = Math.round(
+        parseFloat(window.getComputedStyle(document.body).fontSize) || 16
+      );
+      const h1BodyRatio =
+        bodyFontSizePx > 0
+          ? Math.round((h1FontSizePx / bodyFontSizePx) * 100) / 100
+          : 0;
+
+      const interactiveEls = Array.from(
+        document.querySelectorAll("a, button")
+      ) as HTMLElement[];
+      const aboveFoldCtaLabels = interactiveEls
+        .filter((el) => {
+          const r = el.getBoundingClientRect();
+          const txt = (el.innerText || el.getAttribute("aria-label") || "").trim();
+          return r.width > 20 && r.height > 16 && r.top >= 0 && r.top < 850 && txt.length > 1;
+        })
+        .map((el) =>
+          (el.innerText || el.getAttribute("aria-label") || "")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 32)
+        )
+        .filter(Boolean);
+
+      const navLabels = Array.from(document.querySelectorAll("header a, nav a"))
+        .map((a) => (a.textContent || "").replace(/\s+/g, " ").trim())
+        .filter(Boolean)
+        .slice(0, 8);
+
+      const hasLangAttr = Boolean(document.documentElement.getAttribute("lang")?.trim());
+      const hasViewportMeta = Boolean(document.querySelector('meta[name="viewport"]'));
+
       return {
-        webVitals: {
-          ttfbMs,
-          fcpMs,
-          lcpMs,
-          cls: Math.round(cls * 1000) / 1000,
-        },
+        webVitals: { ttfbMs, fcpMs, lcpMs, cls },
         seoOg,
         totalImages: imgs.length,
         missingAltImages,
         uniqueHrefs,
+        uxSignals: {
+          h1FontSizePx,
+          bodyFontSizePx,
+          h1BodyRatio,
+          aboveFoldCtaCount: aboveFoldCtaLabels.length,
+          aboveFoldCtaLabels: Array.from(new Set(aboveFoldCtaLabels)).slice(0, 6),
+          hasLangAttr,
+          hasViewportMeta,
+        },
+        navLabels,
       };
     }, normalizedUrl);
 
@@ -646,9 +707,18 @@ export async function runPlaywrightAudit(
     images.mobilecase = await mobilePage.screenshot({ type: "jpeg", quality: 82 });
 
     let axeMobileViolations = 0;
+    const mobileAxeSummary: AxeViolationSummary[] = [];
     try {
       const axeMobile = await new AxeBuilder({ page: mobilePage }).analyze();
       axeMobileViolations = axeMobile.violations.length;
+      for (const v of axeMobile.violations.slice(0, 6)) {
+        mobileAxeSummary.push({
+          id: v.id,
+          impact: v.impact || "moderate",
+          description: v.help,
+          nodes: v.nodes.length,
+        });
+      }
     } catch {
       // ignore
     }
@@ -724,12 +794,15 @@ export async function runPlaywrightAudit(
       axeDesktopViolations,
       axeMobileViolations,
       axeSummary,
+      mobileAxeSummary,
       webVitals: {
         ...extraAudit.webVitals,
         lcpMs: extraAudit.webVitals.lcpMs || loadTimeMs,
       },
       seoOg: extraAudit.seoOg,
       linkHealth,
+      uxSignals: extraAudit.uxSignals,
+      navLabels: extraAudit.navLabels,
     };
   } finally {
     await browser.close();

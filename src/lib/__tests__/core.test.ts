@@ -1,0 +1,57 @@
+import { describe, expect, it } from "vitest";
+import { validateTargetUrl } from "@/lib/auditor";
+import { isAdminEmail } from "@/lib/admin";
+import { computeOverallScores } from "@/lib/llm-critic";
+import { slugifyReportName } from "@/lib/storage";
+import type { RubricTaskRow } from "@/types/review";
+
+describe("SiteScope core helpers", () => {
+  it("validates and normalizes target URLs safely", () => {
+    expect(validateTargetUrl("example.com")).toBe("https://example.com/");
+    expect(validateTargetUrl("http://localhost:3000/app")).toBe(
+      "http://localhost:3000/app"
+    );
+    expect(() => validateTargetUrl("")).toThrow();
+    expect(() => validateTargetUrl("javascript:alert(1)")).toThrow();
+    expect(() => validateTargetUrl("https://user:pass@example.com")).toThrow();
+  });
+
+  it("builds deterministic versioned report slugs", () => {
+    const v1 = slugifyReportName("https://www.example.com/work", 1);
+    const v2 = slugifyReportName("https://www.example.com/work", 2);
+    expect(v1.startsWith("review-example-com-work-")).toBe(true);
+    expect(v2.startsWith("review-example-com-work-v2-")).toBe(true);
+  });
+
+  it("recognizes admin emails case-insensitively", () => {
+    expect(isAdminEmail("VARUN@SITESCOPE.LOCAL")).toBe(true);
+    expect(isAdminEmail("stranger@example.com")).toBe(false);
+    expect(isAdminEmail(null)).toBe(false);
+  });
+
+  it("computes UX and AI overall grade accurately", () => {
+    const strong: RubricTaskRow[] = Array.from({ length: 5 }, (_, i) => ({
+      task: `Task ${i + 1}`,
+      desktopGrade: 2,
+      desktopNote: "Clear",
+      mobileGrade: 2,
+      mobileNote: "Clear",
+    }));
+    const scoreA = computeOverallScores(strong, 9);
+    expect(scoreA.desktopScore).toBe(10);
+    expect(scoreA.mobileScore).toBe(10);
+    expect(scoreA.grade).toBe("A");
+
+    const weak: RubricTaskRow[] = Array.from({ length: 5 }, (_, i) => ({
+      task: `Task ${i + 1}`,
+      desktopGrade: 0,
+      desktopNote: "Missing",
+      mobileGrade: 1,
+      mobileNote: "Friction",
+    }));
+    const scoreD = computeOverallScores(weak, 2);
+    expect(scoreD.desktopScore).toBe(0);
+    expect(scoreD.mobileScore).toBe(5);
+    expect(scoreD.grade).toBe("D");
+  });
+});
