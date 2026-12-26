@@ -1,0 +1,987 @@
+"use client";
+
+import React, { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { signOut } from "next-auth/react";
+import type { AgentModeKey, GradeLevel, ReportData } from "@/types/review";
+import { TopographicWaves } from "@/components/TopographicWaves";
+
+interface ReportViewProps {
+  report: ReportData;
+  userEmail: string | null;
+}
+
+const SECTIONS = [
+  { id: "overview", label: "Overview" },
+  { id: "arrival", label: "First visit" },
+  { id: "review", label: "Human UX" },
+  { id: "agents", label: "AI access" },
+  { id: "plan", label: "Next steps" },
+] as const;
+
+function GradeBadge({ grade }: { grade: GradeLevel | null }) {
+  if (grade === 0) {
+    return <span className="font-semibold text-[#963c29]">Missing</span>;
+  }
+  if (grade === 1) {
+    return <span className="font-semibold text-[#8a5612]">Friction</span>;
+  }
+  if (grade === 2) {
+    return <span className="font-semibold text-[#245c4b]">Clear</span>;
+  }
+  return <span className="font-semibold text-[#4a5572]">Unverified</span>;
+}
+
+export function ReportView({ report, userEmail }: ReportViewProps) {
+  const [activeSection, setActiveSection] = useState<string>("overview");
+
+  const [deviceKey, setDeviceKey] = useState<"desktop" | "skip" | "mobile">("desktop");
+  const currentDevice = report.arrival.devices[deviceKey];
+  const [stepIndex, setStepIndex] = useState<number>(
+    report.arrival.devices.desktop.defaultIndex ?? 0
+  );
+
+  const [activeNoteIndex, setActiveNoteIndex] = useState<number>(0);
+  const [stageMode, setStageMode] = useState<"screenshot" | "live">("screenshot");
+  const [iframeFailedHint, setIframeFailedHint] = useState(false);
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const noteButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const [agentMode, setAgentMode] = useState<AgentModeKey>(report.agents.defaultMode);
+  const [promptOpen, setPromptOpen] = useState<boolean>(false);
+  const [copiedPrompt, setCopiedPrompt] = useState<boolean>(false);
+
+  const storageKey = `sitescope:${report.id}:v2`;
+  const [checkedTasks, setCheckedTasks] = useState<boolean[]>(() =>
+    report.plan.tasks.map(() => false)
+  );
+
+  useEffect(() => {
+    try {
+      const saved =
+        window.localStorage.getItem(storageKey) ??
+        window.localStorage.getItem(`folio-lens:${report.id}:v2`);
+      if (saved) {
+        const parsed = JSON.parse(saved) as unknown;
+        if (Array.isArray(parsed)) {
+          setCheckedTasks(report.plan.tasks.map((_, i) => Boolean(parsed[i])));
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }, [storageKey, report.id, report.plan.tasks]);
+
+  function togglePlanTask(idx: number) {
+    setCheckedTasks((prev) => {
+      const next = prev.map((v, i) => (i === idx ? !v : v));
+      try {
+        window.localStorage.setItem(storageKey, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }
+
+  function resetPlanTasks() {
+    const empty = report.plan.tasks.map(() => false);
+    setCheckedTasks(empty);
+    try {
+      window.localStorage.setItem(storageKey, JSON.stringify(empty));
+    } catch {
+      // ignore
+    }
+  }
+
+  useEffect(() => {
+    const elements = SECTIONS.map((s) => document.getElementById(s.id)).filter(
+      Boolean
+    ) as HTMLElement[];
+
+    if (elements.length === 0) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visible = entries
+          .filter((e) => e.isIntersecting)
+          .sort((a, b) => b.intersectionRatio - a.intersectionRatio);
+        if (visible[0]?.target?.id) {
+          setActiveSection(visible[0].target.id);
+        }
+      },
+      { rootMargin: "-20% 0px -55% 0px", threshold: [0.1, 0.35, 0.6] }
+    );
+
+    elements.forEach((el) => observer.observe(el));
+    return () => observer.disconnect();
+  }, []);
+
+  function switchDevice(next: "desktop" | "skip" | "mobile") {
+    setDeviceKey(next);
+    const defIdx = report.arrival.devices[next].defaultIndex ?? 0;
+    setStepIndex(
+      Math.min(defIdx, Math.max(0, report.arrival.devices[next].steps.length - 1))
+    );
+  }
+
+  function jumpToNote(noteIdx: number) {
+    const clamped = Math.max(0, Math.min(report.review.notes.length - 1, noteIdx));
+    setActiveNoteIndex(clamped);
+    setStageMode("screenshot");
+    window.history.replaceState(null, "", "#review");
+    const reviewEl = document.getElementById("review");
+    reviewEl?.scrollIntoView({ behavior: "smooth" });
+    setTimeout(() => {
+      noteButtonRefs.current[clamped]?.focus();
+    }, 350);
+  }
+
+  async function handleCopyPrompt() {
+    try {
+      await navigator.clipboard.writeText(report.prompt.promptText);
+      setCopiedPrompt(true);
+      setTimeout(() => setCopiedPrompt(false), 2400);
+    } catch {
+      setCopiedPrompt(false);
+    }
+  }
+
+  const activeStep = currentDevice.steps[stepIndex] ?? currentDevice.steps[0];
+  const activeNote =
+    report.review.notes[activeNoteIndex] ?? report.review.notes[0];
+  const activeAgentMode = report.agents.modes[agentMode];
+  const completedCount = checkedTasks.filter(Boolean).length;
+
+  return (
+    <div className="min-h-screen bg-[#faf9f4] text-[#141b33]">
+      {/* Sticky Top Navigation */}
+      <header className="no-print sticky top-0 z-40 h-[78px] bg-[#faf9f4]/95 backdrop-blur-xs border-b border-[#d4d8e4]">
+        <div className="wrap-editorial h-full flex items-center justify-between gap-4">
+          <div className="flex items-center gap-6 lg:gap-10 min-w-0">
+            <Link
+              href="/"
+              className="text-[22px] font-semibold tracking-[-1.1px] text-[#141b33] shrink-0"
+            >
+              SiteScope
+            </Link>
+
+            <nav
+              aria-label="Report sections"
+              className="hidden md:flex items-center gap-6 text-[14px]"
+            >
+              {SECTIONS.map((sec) => {
+                const isActive = activeSection === sec.id;
+                return (
+                  <a
+                    key={sec.id}
+                    href={`#${sec.id}`}
+                    className={`py-2 border-b-2 transition-colors ${
+                      isActive
+                        ? "border-[#141b33] text-[#141b33] font-medium"
+                        : "border-transparent text-[#4a5572] hover:text-[#141b33]"
+                    }`}
+                  >
+                    {sec.label}
+                  </a>
+                );
+              })}
+            </nav>
+          </div>
+
+          <div className="flex items-center gap-4 shrink-0 text-[13px]">
+            <Link
+              href="/submit"
+              className="hidden sm:inline-block text-[#4a5572] hover:text-[#141b33] underline underline-offset-4"
+            >
+              Review another site
+            </Link>
+
+            {userEmail && (
+              <button
+                type="button"
+                onClick={() => signOut({ callbackUrl: "/submit" })}
+                className="text-[#4a5572] hover:text-[#141b33] underline underline-offset-4 cursor-pointer"
+              >
+                Sign out
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="rounded-full border border-[#141b33] px-4 py-1.5 font-medium text-[#141b33] hover:bg-[#eef1f8] transition-colors cursor-pointer"
+            >
+              Save PDF
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main>
+        {/* 0. HERO / OVERVIEW */}
+        <section
+          id="overview"
+          className="wrap-editorial py-12 lg:py-16 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start"
+        >
+          <div className="lg:col-span-5 space-y-6">
+            <div className="inline-flex items-center gap-2.5 font-eyebrow text-[#394982]">
+              <span
+                className="inline-block w-[8px] h-[8px] rounded-full bg-[#e36d43]"
+                aria-hidden="true"
+              />
+              <span>{report.hero.eyebrow}</span>
+            </div>
+
+            <div className="space-y-2">
+              <h1
+                className="editorial-h1 text-[#141b33]"
+                style={{ fontSize: "clamp(46px, 5vw, 72px)" }}
+              >
+                {report.siteNameFirst}{" "}
+                <em className="italic text-[#394982]">{report.siteNameLast}</em>
+              </h1>
+
+              <div className="flex flex-wrap items-center gap-4 pt-1">
+                <a
+                  href={report.targetUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-mono-meta text-[13px] text-[#394982] underline underline-offset-4 hover:text-[#141b33]"
+                >
+                  {report.siteHost} ↗
+                </a>
+                {report.previousReportSlug && (
+                  <Link
+                    href={`/r/${report.previousReportSlug}`}
+                    className="font-mono-meta text-[12px] rounded-full bg-[#eef1f8] px-2.5 py-0.5 text-[#394982]"
+                  >
+                    v{report.version} · View prior version
+                  </Link>
+                )}
+              </div>
+            </div>
+
+            <h2 className="editorial-h2 text-[28px] sm:text-[32px] text-[#141b33] pt-1">
+              {report.hero.lead}
+            </h2>
+
+            <p className="text-[16px] leading-[1.6] text-[#4a5572]">
+              {report.hero.intro}
+            </p>
+
+            {report.hero.reviewerNote && (
+              <blockquote className="border-l-2 border-[#394982] pl-4 text-[14px] text-[#4a5572] italic">
+                {report.hero.reviewerNote}
+              </blockquote>
+            )}
+
+            <div className="pt-2 space-y-2">
+              <div className="font-eyebrow text-[#394982]">
+                Human vs AI at a glance
+              </div>
+              <div className="border border-[#d4d8e4] rounded-[10px] overflow-hidden text-[13px]">
+                <table className="w-full border-collapse">
+                  <thead>
+                    <tr className="border-b border-[#d4d8e4] text-left font-mono-meta text-[11px] uppercase tracking-wider text-[#394982]">
+                      <th className="py-2.5 px-3 font-medium">Focus</th>
+                      <th className="py-2.5 px-3 font-medium">
+                        <a href="#review" className="hover:underline">
+                          Human ↗
+                        </a>
+                      </th>
+                      <th className="py-2.5 px-3 font-medium bg-[#eef1f8]">
+                        <a href="#agents" className="hover:underline">
+                          AI reader ↗
+                        </a>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#d4d8e4]">
+                    {report.hero.glance.map((row) => (
+                      <tr key={row.focus} className="align-top">
+                        <td className="py-2.5 px-3 font-medium text-[#141b33] whitespace-nowrap">
+                          {row.focus}
+                        </td>
+                        <td className="py-2.5 px-3 text-[#4a5572]">
+                          {row.human}
+                        </td>
+                        <td className="py-2.5 px-3 text-[#141b33] bg-[#eef1f8]">
+                          {row.ai}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="no-print flex flex-wrap items-center gap-4 pt-2">
+              <a
+                href="#arrival"
+                className="inline-flex items-center gap-2 rounded-full bg-[#141b33] text-[#faf9f4] px-6 py-3 text-[14px] font-medium hover:bg-[#1f2a4d] transition-colors"
+              >
+                <span>Explore your review</span>
+                <span className="text-[#f5d565]" aria-hidden="true">
+                  ↓
+                </span>
+              </a>
+              <button
+                type="button"
+                onClick={() => {
+                  setStageMode("live");
+                  document
+                    .getElementById("review")
+                    ?.scrollIntoView({ behavior: "smooth" });
+                }}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#9aa4bf] px-5 py-3 text-[14px] font-medium text-[#141b33] hover:bg-[#eef1f8] transition-colors cursor-pointer"
+              >
+                <span>Open interactive site preview</span>
+                <span aria-hidden="true">↗</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="lg:col-span-7 space-y-3">
+            <div
+              className="relative rounded-[16px] p-6 sm:p-10 overflow-hidden border border-[#cbd0de]"
+              style={{
+                background:
+                  "linear-gradient(145deg, #eef1f8, #d8e0f0 65%, #b8c4e0)",
+              }}
+            >
+              <TopographicWaves />
+
+              <div className="relative rounded-[10px] overflow-hidden shadow-2xl border border-[#141b33]/15 bg-[#fffefa]">
+                <img
+                  src={report.hero.heroImage}
+                  alt={`Homepage screenshot of ${report.siteTitle}`}
+                  className="w-full h-auto block object-cover"
+                />
+
+                {report.hero.pins.map((pin) => (
+                  <button
+                    key={pin.number}
+                    type="button"
+                    aria-label={pin.label}
+                    title={pin.label}
+                    onClick={() => jumpToNote(pin.noteIndex ?? pin.number - 1)}
+                    style={{ left: `${pin.x}%`, top: `${pin.y}%` }}
+                    className="no-print group absolute -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-[#f5d565] text-[#141b33] font-mono-meta text-[13px] font-bold shadow-[0_0_0_5px_rgba(255,255,255,0.65)] hover:bg-white hover:ring-3 hover:ring-[#ea734b] transition-all cursor-pointer flex items-center justify-center"
+                  >
+                    {pin.number}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 font-mono-meta text-[12px] text-[#4a5572] px-1">
+              <span>FIG. 01 / {report.siteTitle} home</span>
+              <a
+                href="#review"
+                className="text-[#141b33] underline underline-offset-4"
+              >
+                Explore annotations ↗
+              </a>
+            </div>
+          </div>
+        </section>
+
+        {/* 01 / HUMAN REVIEW · MOTION & CONTROL */}
+        <section
+          id="arrival"
+          className="print-dark-reset print-break w-full bg-[#141b33] text-[#faf9f4] py-20"
+        >
+          <div className="wrap-editorial space-y-10">
+            <div className="max-w-[700px] space-y-3">
+              <p className="font-eyebrow text-[#f5d565]">
+                {report.arrival.eyebrow}
+              </p>
+              <h2 className="editorial-h2 text-[40px] sm:text-[52px]">
+                {report.arrival.heading}
+              </h2>
+              <p className="text-[16px] leading-[1.6] text-[#cad2e6]">
+                {report.arrival.summary}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
+              <div className="lg:col-span-7 space-y-4">
+                <div
+                  className="no-print flex flex-wrap items-center gap-2"
+                  role="group"
+                  aria-label="Viewport and journey mode"
+                >
+                  {(
+                    [
+                      { key: "desktop", label: "Desktop" },
+                      { key: "skip", label: "With skip" },
+                      { key: "mobile", label: "Mobile" },
+                    ] as const
+                  ).map((item) => {
+                    const pressed = deviceKey === item.key;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        aria-pressed={pressed}
+                        onClick={() => switchDevice(item.key)}
+                        className={`rounded-full px-4 py-1.5 text-[13px] font-medium transition-colors cursor-pointer ${
+                          pressed
+                            ? "bg-[#f5d565] text-[#141b33]"
+                            : "bg-[#222c4f] text-[#faf9f4] border border-[#3a4773] hover:bg-[#2c3863]"
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="rounded-[14px] bg-[#1e2645] border border-[#333f69] p-4 sm:p-6 flex items-center justify-center aspect-[1.6] overflow-hidden">
+                  <img
+                    src={activeStep.image}
+                    alt={`${activeStep.title} (${activeStep.time})`}
+                    className="max-h-full max-w-full object-contain rounded-[6px] shadow-lg"
+                  />
+                </div>
+              </div>
+
+              <div className="lg:col-span-5 space-y-6 pt-2">
+                <div className="font-mono-meta text-[12px] text-[#c2cbe0]">
+                  {currentDevice.meta}
+                </div>
+
+                <div className="space-y-3">
+                  <div className="font-editorial text-[48px] sm:text-[58px] leading-none text-[#f5d565]">
+                    {activeStep.time}
+                  </div>
+                  <h3 className="font-editorial text-[26px] text-[#faf9f4]">
+                    {activeStep.title}
+                  </h3>
+                  <p className="text-[15px] leading-[1.65] text-[#d5dcf0]">
+                    {activeStep.caption}
+                  </p>
+                </div>
+
+                {currentDevice.steps.length > 1 && (
+                  <div className="no-print flex flex-wrap gap-2 pt-2">
+                    {currentDevice.steps.map((step, idx) => {
+                      const active = idx === stepIndex;
+                      return (
+                        <button
+                          key={step.label}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => setStepIndex(idx)}
+                          className={`rounded-full px-3.5 py-1.5 font-mono-meta text-[12px] transition-colors cursor-pointer ${
+                            active
+                              ? "bg-[#f5d565] text-[#141b33] font-semibold"
+                              : "bg-[#222c4f] text-[#d5dcf0] border border-[#3a4773] hover:border-[#f5d565]"
+                          }`}
+                        >
+                          {step.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* 02 / HUMAN REVIEW */}
+        <section id="review" className="print-break wrap-editorial py-20 space-y-16">
+          <div className="space-y-6">
+            <div className="space-y-2">
+              <p className="font-eyebrow text-[#394982]">
+                {report.review.eyebrow}
+              </p>
+              <div className="flex flex-wrap items-baseline justify-between gap-4">
+                <h2 className="editorial-h2 text-[40px] sm:text-[52px] text-[#141b33]">
+                  {report.review.heading}
+                </h2>
+                <span className="font-mono-meta text-[12px] text-[#4a5572]">
+                  {report.review.rubricSubtitle}
+                </span>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto border border-[#d4d8e4] rounded-[12px] bg-[#fffefa]">
+              <table className="w-full border-collapse text-left text-[14px]">
+                <thead>
+                  <tr className="border-b border-[#d4d8e4] font-mono-meta text-[11px] uppercase tracking-wider text-[#394982]">
+                    <th className="py-3.5 px-4 font-medium w-[150px]">Task</th>
+                    <th className="py-3.5 px-4 font-medium">Desktop</th>
+                    <th className="py-3.5 px-4 font-medium">Mobile</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#d4d8e4]">
+                  {report.review.tasks.map((row) => (
+                    <tr key={row.task} className="align-top">
+                      <td className="py-4 px-4 font-medium text-[#141b33]">
+                        {row.task}
+                      </td>
+                      <td className="py-4 px-4 space-y-1">
+                        <div>
+                          <GradeBadge grade={row.desktopGrade} />
+                        </div>
+                        <p className="text-[#4a5572]">{row.desktopNote}</p>
+                      </td>
+                      <td className="py-4 px-4 space-y-1">
+                        <div>
+                          <GradeBadge grade={row.mobileGrade} />
+                        </div>
+                        <p className="text-[#4a5572]">{row.mobileNote}</p>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <p className="font-mono-meta text-[12px] text-[#4a5572]">
+              {report.review.keyboardNote}
+            </p>
+          </div>
+
+          <div className="space-y-8 pt-6 border-t border-[#d4d8e4]">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <h3 className="editorial-h2 text-[32px] sm:text-[38px] text-[#141b33]">
+                {report.review.notesHeading}
+              </h3>
+
+              <div className="no-print inline-flex items-center rounded-full border border-[#cbd0de] bg-[#fffefa] p-1 text-[13px]">
+                <button
+                  type="button"
+                  onClick={() => setStageMode("screenshot")}
+                  className={`rounded-full px-3.5 py-1 font-medium transition-colors cursor-pointer ${
+                    stageMode === "screenshot"
+                      ? "bg-[#141b33] text-[#f5d565]"
+                      : "text-[#4a5572] hover:text-[#141b33]"
+                  }`}
+                >
+                  Annotated screenshot
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStageMode("live")}
+                  className={`rounded-full px-3.5 py-1 font-medium transition-colors cursor-pointer ${
+                    stageMode === "live"
+                      ? "bg-[#141b33] text-[#f5d565]"
+                      : "text-[#4a5572] hover:text-[#141b33]"
+                  }`}
+                >
+                  Live site preview
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
+              <div className="lg:col-span-7 space-y-3">
+                {stageMode === "screenshot" ? (
+                  <>
+                    <div className="relative rounded-[14px] border border-[#cbd0de] bg-[#fffefa] overflow-hidden shadow-sm">
+                      <img
+                        src={activeNote.image}
+                        alt={`${activeNote.figureLabel} — ${activeNote.title}`}
+                        className="w-full h-auto block object-cover"
+                      />
+
+                      {activeNote.pins.map((pin) => (
+                        <button
+                          key={pin.number}
+                          type="button"
+                          aria-label={pin.label}
+                          title={pin.label}
+                          style={{ left: `${pin.x}%`, top: `${pin.y}%` }}
+                          className="no-print absolute -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white text-[#141b33] ring-3 ring-[#ea734b] font-mono-meta text-[13px] font-bold shadow-md flex items-center justify-center"
+                        >
+                          {pin.number}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3 font-mono-meta text-[12px] text-[#4a5572]">
+                      <span>{activeNote.figureLabel}</span>
+                      <button
+                        type="button"
+                        onClick={() => dialogRef.current?.showModal()}
+                        className="no-print text-[#141b33] underline underline-offset-4 cursor-pointer"
+                      >
+                        Enlarge image ⤢
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] overflow-hidden shadow-sm">
+                    <div className="px-4 py-2.5 border-b border-[#d4d8e4] bg-[#f4f5fa] flex items-center justify-between gap-3 text-[12px] font-mono-meta">
+                      <span className="truncate text-[#4a5572]">
+                        {report.targetUrl}
+                      </span>
+                      <a
+                        href={report.targetUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="shrink-0 text-[#141b33] underline underline-offset-4"
+                      >
+                        Open in new tab ↗
+                      </a>
+                    </div>
+                    <div className="relative h-[500px] bg-[#faf9f4]">
+                      <iframe
+                        src={report.targetUrl}
+                        title={`Live interactive preview of ${report.siteTitle}`}
+                        sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+                        className="w-full h-full border-0"
+                        onError={() => setIframeFailedHint(true)}
+                      />
+                    </div>
+                    <div className="px-4 py-2.5 border-t border-[#d4d8e4] bg-[#eef1f8] text-[12px] text-[#4a5572] flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        {iframeFailedHint
+                          ? "This site blocks embedded framing via X-Frame-Options/CSP."
+                          : "If the frame looks blank, the target site restricts iframe embedding (X-Frame-Options / CSP)."}
+                      </span>
+                      <a
+                        href={report.targetUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-medium text-[#141b33] underline underline-offset-4"
+                      >
+                        Open live site directly ↗
+                      </a>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="lg:col-span-5 divide-y divide-[#d4d8e4] border-t border-b border-[#d4d8e4]">
+                {report.review.notes.map((note, idx) => {
+                  const isOpen = idx === activeNoteIndex;
+                  return (
+                    <div key={note.index} className="print-avoid-break">
+                      <button
+                        ref={(el) => {
+                          noteButtonRefs.current[idx] = el;
+                        }}
+                        type="button"
+                        aria-expanded={isOpen}
+                        onClick={() => {
+                          setActiveNoteIndex(idx);
+                          setStageMode("screenshot");
+                        }}
+                        className="w-full py-4 text-left flex items-baseline justify-between gap-4 cursor-pointer group"
+                      >
+                        <div className="flex items-baseline gap-3">
+                          <span className="font-mono-meta text-[12px] text-[#394982]">
+                            {note.index}
+                          </span>
+                          <span
+                            className={`font-editorial text-[22px] transition-colors ${
+                              isOpen
+                                ? "text-[#141b33]"
+                                : "text-[#4a5572] group-hover:text-[#141b33]"
+                            }`}
+                          >
+                            {note.title}
+                          </span>
+                        </div>
+                        <span
+                          className="no-print font-mono-meta text-[16px] text-[#4a5572]"
+                          aria-hidden="true"
+                        >
+                          {isOpen ? "−" : "+"}
+                        </span>
+                      </button>
+
+                      {isOpen && (
+                        <div className="pb-5 pl-7 space-y-3 text-[15px] leading-[1.6] text-[#4a5572]">
+                          <p>{note.body}</p>
+                          <p className="text-[#141b33]">
+                            <strong>Recommendation:</strong> {note.recommendation}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* 03 / AI READABILITY */}
+        <section
+          id="agents"
+          className="print-break w-full bg-[#e8ecf5] text-[#141b33] py-20"
+        >
+          <div className="wrap-editorial space-y-10">
+            <div className="max-w-[680px] space-y-3">
+              <p className="font-eyebrow text-[#394982]">
+                {report.agents.eyebrow}
+              </p>
+              <h2 className="editorial-h2 text-[40px] sm:text-[52px]">
+                {report.agents.heading}
+              </h2>
+              <p className="text-[16px] leading-[1.6] text-[#4a5572]">
+                {report.agents.summary}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
+              <div className="lg:col-span-5 space-y-3">
+                {(["raw", "nojs", "rendered", "interactive"] as const).map(
+                  (key) => {
+                    const m = report.agents.modes[key];
+                    const selected = agentMode === key;
+                    const pct = m.total > 0 ? (m.score / m.total) * 100 : 0;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => setAgentMode(key)}
+                        className={`w-full text-left rounded-[12px] border p-4 transition-all cursor-pointer ${
+                          selected
+                            ? "bg-[#faf9f4] border-[#141b33] shadow-sm"
+                            : "bg-[#f3f5fb] border-[#cbd0de] hover:border-[#394982]"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-3 mb-2.5">
+                          <span className="font-medium text-[15px] text-[#141b33]">
+                            {m.name}
+                          </span>
+                          <span className="font-mono-meta text-[13px] text-[#394982]">
+                            {m.score} / {m.total}
+                          </span>
+                        </div>
+                        <div className="h-2.5 w-full rounded-full bg-[#d8dfef] overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-[#141b33] transition-all duration-300"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </button>
+                    );
+                  }
+                )}
+              </div>
+
+              <div className="lg:col-span-7 rounded-[14px] border border-[#cbd0de] bg-[#faf9f4] p-6 sm:p-8 space-y-6">
+                <div className="flex items-baseline justify-between gap-4 border-b border-[#d4d8e4] pb-4">
+                  <h3 className="font-editorial text-[28px] text-[#141b33]">
+                    {activeAgentMode.name}
+                  </h3>
+                  <span className="font-mono-meta text-[13px] text-[#394982]">
+                    {activeAgentMode.score} of {activeAgentMode.total} established
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-3 text-[15px]">
+                  {activeAgentMode.facts.map((fact) => (
+                    <div
+                      key={fact.label}
+                      className="flex items-center justify-between py-1.5 border-b border-[#eceef5]"
+                    >
+                      <span className="text-[#141b33]">{fact.label}</span>
+                      {fact.found ? (
+                        <span
+                          className="font-mono-meta font-bold text-[#245c4b]"
+                          aria-label="Found"
+                        >
+                          ✓
+                        </span>
+                      ) : (
+                        <span
+                          className="font-mono-meta text-[#6d7690]"
+                          aria-label="Not established"
+                        >
+                          —
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="border-t border-[#d4d8e4] pt-5 space-y-1.5">
+                  <div className="font-eyebrow text-[#394982]">
+                    {activeAgentMode.reasonTitle}
+                  </div>
+                  <p className="text-[15px] leading-[1.6] text-[#4a5572]">
+                    {activeAgentMode.reasonBody}
+                  </p>
+                </div>
+
+                <div className="font-mono-meta text-[12px] text-[#6d7690]">
+                  ✓ Found &nbsp;&nbsp; — Not established
+                </div>
+              </div>
+            </div>
+
+            <div className="font-mono-meta text-[12px] text-[#4a5572] pt-2 border-t border-[#cbd0de] flex flex-wrap items-center justify-between gap-3">
+              <span>{report.agents.coverageNote}</span>
+              <span>
+                Diagnostics: {report.diagnostics.axeDesktopViolations} desktop /{" "}
+                {report.diagnostics.axeMobileViolations} mobile axe-core findings
+                · Engine: {report.diagnostics.analysisEngine}
+              </span>
+            </div>
+          </div>
+        </section>
+
+        {/* 04 / OPTIONAL CODING AGENT PROMPT */}
+        <section className="no-print wrap-editorial pt-16">
+          <details
+            open={promptOpen}
+            onToggle={(e) => setPromptOpen(e.currentTarget.open)}
+            className="rounded-[8px] border border-[#b9c3dc] bg-[#fffefa]"
+          >
+            <summary className="list-none cursor-pointer px-6 py-5 flex items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="font-eyebrow text-[#394982]">
+                  {report.prompt.eyebrow}
+                </div>
+                <div className="font-editorial text-[24px] text-[#141b33]">
+                  {report.prompt.summary}
+                </div>
+              </div>
+              <span
+                className="font-mono-meta text-[20px] text-[#394982] shrink-0"
+                aria-hidden="true"
+              >
+                {promptOpen ? "−" : "+"}
+              </span>
+            </summary>
+
+            <div className="px-6 pb-6 pt-2 border-t border-[#e5e8f1] space-y-4">
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={handleCopyPrompt}
+                  className="rounded-full bg-[#141b33] text-[#faf9f4] px-5 py-2 text-[13px] font-medium hover:bg-[#1f2a4d] transition-colors cursor-pointer"
+                >
+                  Copy prompt
+                </button>
+                <span
+                  role="status"
+                  className="font-mono-meta text-[12px] text-[#245c4b]"
+                >
+                  {copiedPrompt ? "Copied to clipboard" : ""}
+                </span>
+              </div>
+
+              <pre className="whitespace-pre-wrap font-mono-meta text-[13px] leading-[1.6] text-[#141b33] bg-[#faf9f4] border border-[#d4d8e4] rounded-[8px] p-5 overflow-x-auto">
+                {report.prompt.promptText}
+              </pre>
+            </div>
+          </details>
+        </section>
+
+        {/* 05 / NEXT STEPS */}
+        <section id="plan" className="wrap-editorial py-20 space-y-10">
+          <div className="space-y-2">
+            <p className="font-eyebrow text-[#394982]">
+              {report.plan.eyebrow}
+            </p>
+            <h2 className="editorial-h2 text-[40px] sm:text-[52px] text-[#141b33]">
+              {report.plan.heading}
+            </h2>
+            <p className="text-[15px] text-[#4a5572]">{report.plan.subtitle}</p>
+          </div>
+
+          <div className="divide-y divide-[#d4d8e4] border-t border-b border-[#d4d8e4]">
+            {report.plan.tasks.map((task, idx) => {
+              const checked = Boolean(checkedTasks[idx]);
+              return (
+                <label
+                  key={task.id}
+                  className="py-5 grid grid-cols-1 sm:grid-cols-2 gap-3 items-center cursor-pointer hover:bg-[#f2f4fa] px-2 transition-colors"
+                >
+                  <div className="flex items-center gap-3.5">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => togglePlanTask(idx)}
+                      className="w-5 h-5 accent-[#141b33] rounded cursor-pointer"
+                    />
+                    <span
+                      className={`text-[17px] font-medium ${
+                        checked
+                          ? "line-through text-[#6d7690]"
+                          : "text-[#141b33]"
+                      }`}
+                    >
+                      {task.label}
+                    </span>
+                  </div>
+                  <div className="sm:text-right font-mono-meta text-[11px] uppercase tracking-wider text-[#394982]">
+                    {task.tag}
+                  </div>
+                </label>
+              );
+            })}
+          </div>
+
+          <div className="no-print flex flex-wrap items-center justify-between gap-4 font-mono-meta text-[12px] text-[#4a5572]">
+            <span>
+              {completedCount} of {report.plan.tasks.length} tried
+            </span>
+            <button
+              type="button"
+              onClick={resetPlanTasks}
+              className="underline underline-offset-4 hover:text-[#141b33] cursor-pointer"
+            >
+              Clear progress
+            </button>
+          </div>
+
+          <div className="rounded-[10px] bg-[#e8ecf5] border-l-[3px] border-[#394982] p-6 flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1 max-w-[680px]">
+              <div className="font-medium text-[16px] text-[#141b33]">
+                Ready for another look?
+              </div>
+              <p className="text-[14px] text-[#4a5572]">
+                Ship your updates and run a versioned follow-up re-review of{" "}
+                {report.siteHost} to compare improvements.
+              </p>
+            </div>
+            <Link
+              href={`/submit?rereviewUrl=${encodeURIComponent(
+                report.targetUrl
+              )}&previousSlug=${encodeURIComponent(report.slug)}`}
+              className="no-print rounded-full bg-[#141b33] text-[#f5d565] px-5 py-2.5 text-[13px] font-medium hover:bg-[#1f2a4d] transition-colors shrink-0"
+            >
+              Re-review this site ↗
+            </Link>
+          </div>
+        </section>
+      </main>
+
+      <dialog
+        ref={dialogRef}
+        className="backdrop:bg-[#0c1021]/85 bg-transparent max-w-[96vw] max-h-[92vh] m-auto p-0 rounded-[12px] overflow-visible"
+      >
+        <div className="relative bg-[#141b33] p-3 sm:p-4 rounded-[12px] border border-[#3a4773] space-y-3">
+          <div className="flex items-center justify-between gap-4 text-[#faf9f4] font-mono-meta text-[12px]">
+            <span>
+              {activeNote.figureLabel} — {activeNote.title}
+            </span>
+            <button
+              type="button"
+              onClick={() => dialogRef.current?.close()}
+              className="rounded-full border border-[#3a4773] px-3 py-1 text-[#f5d565] hover:bg-[#222c4f] cursor-pointer"
+            >
+              Close ×
+            </button>
+          </div>
+          <img
+            src={activeNote.image}
+            alt={activeNote.figureLabel}
+            className="max-w-[92vw] max-h-[82vh] w-auto h-auto rounded-[6px] object-contain"
+          />
+        </div>
+      </dialog>
+    </div>
+  );
+}

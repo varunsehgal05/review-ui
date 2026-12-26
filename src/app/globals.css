@@ -1,0 +1,158 @@
+@import "tailwindcss";
+
+:root {
+  --paper: #faf9f4;
+  --paper-soft: #fffefa;
+  --ink: #141b33;
+  --ink-deep: #11172d;
+  --muted: #4a5572;
+  --gold: #f5d565;
+  --gold-bright: #f8dd7a;
+  --line: #d4d8e4;
+  --line-soft: #cbd0de;
+  --mist: #e8ecf5;
+  --mist-col: #eef1f8;
+  --mist-frame: #c2cbe0;
+  --coral: #e36d43;
+  --pin-ring: #ea734b;
+  --focus: #e36d43;
+  --accent-em: #394982;
+  --grade-0: #963c29;
+  --grade-1: #8a5612;
+  --grade-2: #245c4b;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    background-color: var(--paper);
+    color: var(--ink);
+  }
+
+  body {
+    background-color: var(--paper);
+    color: var(--ink);
+    font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+    font-size: 16px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :focus-visible {
+    outline: 3px solid var(--focus);
+    outline-offset: 2px;
+  }
+}
+
+.font-editorial {
+  font-family: Georgia, "Times New Roman", serif;
+  font-weight: 400;
+}
+
+.font-eyebrow {
+  font-family: "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+}
+
+.font-mono-meta {
+  font-family: "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+}
+
+.editorial-h1 {
+  font-family: Georgia, "Times New Roman", serif;
+  font-weight: 400;
+  line-height: 0.98;
+  letter-spacing: -0.055em;
+}
+
+.editorial-h2 {
+  font-family: Georgia, "Times New Roman", serif;
+  font-weight: 400;
+  line-height: 1.04;
+  letter-spacing: -0.045em;
+}
+
+.editorial-em {
+  font-style: italic;
+  color: var(--accent-em);
+}
+
+.wrap-editorial {
+  width: min(89%, 1310px);
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.wrap-landing {
+  width: min(90%, 1280px);
+  margin-left: auto;
+  margin-right: auto;
+}
+
+@keyframes scopePulse {
+  0%, 90%, 100% {
+    transform: scale(1);
+  }
+  95% {
+    transform: scale(0.86);
+  }
+}
+
+.brand-mark-iris {
+  transform-origin: center;
+  animation: scopePulse 5.5s ease-in-out 0.6s 1;
+}
+
+.brand-link:hover .brand-mark-svg {
+  transform: rotate(15deg);
+}
+
+.brand-mark-svg {
+  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .brand-mark-iris {
+    animation: none;
+  }
+  .brand-mark-svg {
+    transition: none;
+  }
+}
+
+@media print {
+  @page {
+    margin: 14mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #141b33 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-break {
+    break-before: page;
+    page-break-before: always;
+  }
+
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .print-dark-reset {
+    background: #ffffff !important;
+    color: #141b33 !important;
+    border-top: 1px solid #d4d8e4 !important;
+    border-bottom: 1px solid #d4d8e4 !important;
+  }
+}

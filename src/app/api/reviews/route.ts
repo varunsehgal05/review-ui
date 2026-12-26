@@ -1,0 +1,94 @@
+import { after, NextResponse } from "next/server";
+import { auth } from "@/lib/auth";
+import { validateTargetUrl } from "@/lib/auditor";
+import { runReviewPipeline } from "@/lib/pipeline";
+import {
+  generateId,
+  getReportBySlug,
+  listReportsByEmail,
+  listRequestsByEmail,
+  saveRequest,
+} from "@/lib/storage";
+import type { ReviewRequestRecord, SiteCategory } from "@/types/review";
+
+export const maxDuration = 300;
+
+const VALID_CATEGORIES: SiteCategory[] = ["portfolio", "saas", "landing", "webapp", "other"];
+
+export async function GET() {
+  const session = await auth();
+  const email = session?.user?.email;
+  if (!email) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const [requests, reports] = await Promise.all([
+    listRequestsByEmail(email),
+    listReportsByEmail(email),
+  ]);
+
+  return NextResponse.json({ requests, reports });
+}
+
+export async function POST(request: Request) {
+  const session = await auth();
+  const email = session?.user?.email;
+  if (!email) {
+    return NextResponse.json({ error: "Sign in required." }, { status: 401 });
+  }
+
+  try {
+    const body = (await request.json()) as {
+      url?: string;
+      siteCategory?: SiteCategory;
+      targetRole?: string;
+      focusQuestion?: string;
+      previousReportSlug?: string;
+    };
+
+    const normalizedUrl = validateTargetUrl(body.url || "");
+    const siteCategory: SiteCategory = VALID_CATEGORIES.includes(body.siteCategory as SiteCategory)
+      ? (body.siteCategory as SiteCategory)
+      : "portfolio";
+    const targetRole = (body.targetRole || "").trim().slice(0, 80);
+    const focusQuestion = (body.focusQuestion || "").trim().slice(0, 500);
+
+    let version = 1;
+    let previousReportSlug: string | undefined;
+    if (body.previousReportSlug) {
+      const prev = await getReportBySlug(body.previousReportSlug);
+      if (prev && prev.ownerEmail.toLowerCase() === email.toLowerCase()) {
+        version = (prev.version || 1) + 1;
+        previousReportSlug = prev.slug;
+      }
+    }
+
+    const now = new Date().toISOString();
+    const record: ReviewRequestRecord = {
+      id: generateId(4),
+      ownerEmail: email.toLowerCase(),
+      url: normalizedUrl,
+      siteCategory,
+      targetRole: targetRole || "General visitor",
+      focusQuestion,
+      status: "New",
+      progressStage: "Queued for browser audit",
+      version,
+      previousReportSlug,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    await saveRequest(record);
+
+    // Keep serverless container alive on Vercel Fluid Compute until Playwright + AI audit finishes
+    after(async () => {
+      await runReviewPipeline(record);
+    });
+
+    return NextResponse.json({ request: record }, { status: 201 });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Invalid request";
+    return NextResponse.json({ error: message }, { status: 400 });
+  }
+}

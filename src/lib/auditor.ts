@@ -1,0 +1,611 @@
+import type { Browser, Page } from "playwright-core";
+import AxeBuilder from "@axe-core/playwright";
+import type {
+  AgentFact,
+  AgentModeData,
+  AgentModeKey,
+  AxeViolationSummary,
+  SiteCategory,
+} from "@/types/review";
+
+export interface ExtractedFactsSignals {
+  title: string;
+  metaDescription: string;
+  h1: string;
+  headings: string[];
+  textSample: string;
+  textLength: number;
+  linkCount: number;
+  directProjectLinks: number;
+  hasContact: boolean;
+  hasResumeOrDocs: boolean;
+  hasMetricsOrNumbers: boolean;
+  hasPricingOrAction: boolean;
+  hasRoleOrAudience: boolean;
+  hasProblemLanguage: boolean;
+  hasToolsOrStack: boolean;
+}
+
+export interface AuditArtifacts {
+  normalizedUrl: string;
+  host: string;
+  siteTitle: string;
+  loadTimeMs: number;
+  hasSkipOrOverlay: boolean;
+  skipButtonText?: string;
+  prefersReducedMotionSafe: boolean;
+  horizontalOverflowMobile: boolean;
+  keyboardSummary: {
+    tabStops: number;
+    focusVisibleCount: number;
+    escapeClosedModal: boolean | null;
+    workedLabels: string[];
+  };
+  images: Record<string, Buffer>;
+  modes: Record<AgentModeKey, AgentModeData>;
+  rawSignals: ExtractedFactsSignals;
+  renderedSignals: ExtractedFactsSignals;
+  interactiveSignals: ExtractedFactsSignals;
+  axeDesktopViolations: number;
+  axeMobileViolations: number;
+  axeSummary: AxeViolationSummary[];
+}
+
+export function validateTargetUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    throw new Error("Please enter a website URL.");
+  }
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(withScheme);
+  } catch {
+    throw new Error("That does not look like a valid http:// or https:// URL.");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Only http:// and https:// URLs are supported.");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("URLs with embedded credentials are not allowed.");
+  }
+  return parsed.toString();
+}
+
+function analyzeHtmlTextSignals(
+  html: string,
+  visibleText: string,
+  title: string,
+  metaDescription: string,
+  headings: string[],
+  links: Array<{ href: string; text: string }>
+): ExtractedFactsSignals {
+  const combined = `${title} ${metaDescription} ${headings.join(" ")} ${visibleText}`.toLowerCase();
+  const cleanText = visibleText.replace(/\s+/g, " ").trim();
+
+  const directProjectLinks = links.filter((l) => {
+    const h = l.href.toLowerCase();
+    return (
+      h &&
+      !h.startsWith("#") &&
+      !h.startsWith("javascript:") &&
+      !h.startsWith("mailto:") &&
+      !h.startsWith("tel:")
+    );
+  }).length;
+
+  const hasContact =
+    /mailto:|contact|get in touch|email|linkedin|github|twitter|x\.com|book a demo|talk to us/i.test(
+      html + " " + combined
+    );
+  const hasResumeOrDocs =
+    /résumé|resume|cv\.pdf|curriculum|docs|documentation|about|changelog/i.test(
+      combined + " " + links.map((l) => `${l.text} ${l.href}`).join(" ")
+    );
+  const hasMetricsOrNumbers =
+    /\b\d+%|\b\d+x\b|\$\d+|\b(increased|reduced|improved|grew|saved|users|customers|revenue|latency)\b/i.test(
+      combined
+    );
+  const hasPricingOrAction =
+    /pricing|free|start|try|sign up|get started|request|download|demo|case study|project|view work/i.test(
+      combined
+    );
+  const hasRoleOrAudience =
+    /designer|engineer|developer|product|founder|studio|platform|teams|builders|saas|portfolio|workflow/i.test(
+      combined
+    );
+  const hasProblemLanguage =
+    /problem|challenge|why|helps|automate|simplify|built for|without|instead of|bottleneck|friction/i.test(
+      combined
+    );
+  const hasToolsOrStack =
+    /figma|react|next\.js|typescript|python|tailwind|ai|api|sdk|chrome|design system|analytics/i.test(
+      combined
+    );
+
+  return {
+    title: title.trim(),
+    metaDescription: metaDescription.trim(),
+    h1: headings[0] ?? "",
+    headings: headings.slice(0, 12),
+    textSample: cleanText.slice(0, 1800),
+    textLength: cleanText.length,
+    linkCount: links.length,
+    directProjectLinks,
+    hasContact,
+    hasResumeOrDocs,
+    hasMetricsOrNumbers,
+    hasPricingOrAction,
+    hasRoleOrAudience,
+    hasProblemLanguage,
+    hasToolsOrStack,
+  };
+}
+
+function buildFactsForCategory(
+  category: SiteCategory,
+  signals: ExtractedFactsSignals
+): AgentFact[] {
+  const hasText = signals.textLength > 80;
+  const hasTitle = signals.title.length > 2 || signals.h1.length > 2;
+
+  if (category === "portfolio") {
+    return [
+      { label: "Name", found: hasTitle },
+      { label: "Role", found: hasText && signals.hasRoleOrAudience },
+      { label: "Experience", found: hasText && (signals.hasRoleOrAudience || signals.textLength > 400) },
+      { label: "Project", found: hasText && (signals.directProjectLinks >= 2 || signals.hasPricingOrAction) },
+      { label: "Problem", found: hasText && signals.hasProblemLanguage },
+      { label: "Result", found: hasText && signals.hasMetricsOrNumbers },
+      { label: "Applied tools", found: hasText && signals.hasToolsOrStack },
+      { label: "Contact", found: signals.hasContact },
+      { label: "Résumé", found: signals.hasResumeOrDocs },
+    ];
+  }
+
+  return [
+    { label: "Brand / Name", found: hasTitle },
+    { label: "Value proposition", found: hasText && (signals.h1.length > 4 || signals.metaDescription.length > 20) },
+    { label: "Target audience", found: hasText && signals.hasRoleOrAudience },
+    { label: "Core feature", found: hasText && signals.headings.length >= 2 },
+    { label: "Problem solved", found: hasText && signals.hasProblemLanguage },
+    { label: "Proof / Metrics", found: hasText && signals.hasMetricsOrNumbers },
+    { label: "Pricing / CTA", found: hasText && signals.hasPricingOrAction },
+    { label: "Contact / Support", found: signals.hasContact },
+    { label: "Direct links", found: signals.directProjectLinks >= 3 },
+  ];
+}
+
+function buildModeData(
+  key: AgentModeKey,
+  name: string,
+  category: SiteCategory,
+  signals: ExtractedFactsSignals,
+  reasonTitle: string,
+  reasonBody: string
+): AgentModeData {
+  const facts = buildFactsForCategory(category, signals);
+  const score = facts.filter((f) => f.found).length;
+  return {
+    key,
+    name,
+    score,
+    total: facts.length,
+    reasonTitle,
+    reasonBody,
+    facts,
+  };
+}
+
+async function extractFromPage(page: Page): Promise<{ html: string; signals: ExtractedFactsSignals }> {
+  const payload = await page.evaluate(() => {
+    const html = document.documentElement.outerHTML || "";
+    const title = document.title || "";
+    const metaDesc =
+      document.querySelector('meta[name="description"]')?.getAttribute("content") || "";
+    const headings = Array.from(document.querySelectorAll("h1, h2, h3"))
+      .map((el) => (el.textContent || "").replace(/\s+/g, " ").trim())
+      .filter(Boolean);
+    const links = Array.from(document.querySelectorAll("a[href]")).map((a) => ({
+      href: a.getAttribute("href") || "",
+      text: (a.textContent || "").replace(/\s+/g, " ").trim(),
+    }));
+    const visibleText = document.body?.innerText || "";
+    return { html, title, metaDesc, headings, links, visibleText };
+  });
+
+  return {
+    html: payload.html,
+    signals: analyzeHtmlTextSignals(
+      payload.html,
+      payload.visibleText,
+      payload.title,
+      payload.metaDesc,
+      payload.headings,
+      payload.links
+    ),
+  };
+}
+
+async function fetchRawHtmlSignals(url: string): Promise<ExtractedFactsSignals> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (compatible; SiteScopeBot/1.0; +https://sitescope.vercel.app)",
+      },
+    });
+    clearTimeout(timer);
+    const html = await res.text();
+    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const metaMatch = html.match(
+      /<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)["']/i
+    );
+    const headingMatches = Array.from(html.matchAll(/<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/gi)).map(
+      (m) => m[1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()
+    );
+    const linkMatches = Array.from(
+      html.matchAll(/<a[^>]+href=["']([^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi)
+    ).map((m) => ({
+      href: m[1],
+      text: m[2].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(),
+    }));
+    const strippedBody = html
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    return analyzeHtmlTextSignals(
+      html,
+      strippedBody,
+      titleMatch?.[1] ?? "",
+      metaMatch?.[1] ?? "",
+      headingMatches.filter(Boolean),
+      linkMatches
+    );
+  } catch {
+    return analyzeHtmlTextSignals("", "", "", "", [], []);
+  }
+}
+
+async function launchBrowser(): Promise<Browser> {
+  if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+    const [{ chromium }, chromiumPkg] = await Promise.all([
+      import("playwright-core"),
+      import("@sparticuz/chromium"),
+    ]);
+    const executablePath = await chromiumPkg.default.executablePath();
+    return chromium.launch({
+      args: chromiumPkg.default.args,
+      executablePath,
+      headless: true,
+    });
+  }
+  const { chromium } = await import("playwright");
+  return chromium.launch({ headless: true }) as unknown as Browser;
+}
+
+export async function runPlaywrightAudit(
+  rawUrl: string,
+  category: SiteCategory,
+  onStage?: (stage: string) => Promise<void>
+): Promise<AuditArtifacts> {
+  const normalizedUrl = validateTargetUrl(rawUrl);
+  const parsed = new URL(normalizedUrl);
+  const host = parsed.hostname.replace(/^www\./, "");
+  const images: Record<string, Buffer> = {};
+
+  await onStage?.("Fetching initial HTML");
+  const rawSignals = await fetchRawHtmlSignals(normalizedUrl);
+
+  const browser = await launchBrowser();
+
+  try {
+    // 1. No-JS context
+    await onStage?.("Testing scripts-disabled readability");
+    const noJsContext = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      javaScriptEnabled: false,
+    });
+    const noJsPage = await noJsContext.newPage();
+    let noJsSignals: ExtractedFactsSignals;
+    try {
+      await noJsPage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 15000 });
+      const res = await extractFromPage(noJsPage);
+      noJsSignals = res.signals;
+    } catch {
+      noJsSignals = analyzeHtmlTextSignals("", "", "", "", [], []);
+    } finally {
+      await noJsContext.close();
+    }
+
+    // 2. Desktop 1440x900 live context (with reducedMotion check)
+    await onStage?.("Opening site on Desktop (1440×900)");
+    const desktopContext = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      reducedMotion: "reduce",
+    });
+    const page = await desktopContext.newPage();
+
+    const startTime = Date.now();
+    await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
+
+    // Capture 1s frame
+    await page.waitForTimeout(700);
+    images.desktop1 = await page.screenshot({ type: "jpeg", quality: 82 });
+
+    // Capture 3s frame
+    await page.waitForTimeout(1300);
+    images.desktop3 = await page.screenshot({ type: "jpeg", quality: 82 });
+
+    // Wait for network idle / fonts for settled hero (10s slot)
+    await page.waitForLoadState("networkidle", { timeout: 6000 }).catch(() => {});
+    const loadTimeMs = Date.now() - startTime;
+    images.desktop10 = await page.screenshot({ type: "jpeg", quality: 85 });
+
+    const renderedExtract = await extractFromPage(page);
+    const renderedSignals = renderedExtract.signals;
+
+    // Check for Skip / Enter / Dismiss overlay button
+    let hasSkipOrOverlay = false;
+    let skipButtonText: string | undefined;
+    const skipButton = page
+      .locator("button, a")
+      .filter({ hasText: /^(skip|skip intro|enter|continue|accept|close|got it)$/i })
+      .first();
+    if (await skipButton.isVisible().catch(() => false)) {
+      hasSkipOrOverlay = true;
+      skipButtonText = ((await skipButton.textContent()) || "Skip").trim();
+      await skipButton.click({ timeout: 2000 }).catch(() => {});
+      await page.waitForTimeout(500);
+    }
+    images.desktopskip = await page.screenshot({ type: "jpeg", quality: 82 });
+
+    // Check animations / reduced motion
+    const prefersReducedMotionSafe = await page.evaluate(() => {
+      const running = document.getAnimations?.() ?? [];
+      const activeInfinite = running.filter((a) => {
+        const timing = a.effect?.getComputedTiming?.();
+        return a.playState === "running" && timing?.iterations === Infinity;
+      });
+      return activeInfinite.length <= 2;
+    });
+
+    // Scroll mid-page for 20s slot
+    await onStage?.("Exploring content and interactive flows");
+    await page.evaluate(() => {
+      window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.42, 1100), behavior: "instant" });
+    });
+    await page.waitForTimeout(500);
+    images.desktop20 = await page.screenshot({ type: "jpeg", quality: 82 });
+
+    // Scroll back up and run keyboard Tab probe + interactive click
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+    await page.waitForTimeout(250);
+
+    const workedLabels: string[] = [];
+    let focusVisibleCount = 0;
+    for (let i = 0; i < 6; i++) {
+      await page.keyboard.press("Tab").catch(() => {});
+      const info = await page.evaluate(() => {
+        const el = document.activeElement as HTMLElement | null;
+        if (!el || el === document.body) return null;
+        const style = window.getComputedStyle(el);
+        const hasFocusStyle =
+          style.outlineStyle !== "none" || style.boxShadow !== "none";
+        const rawLabel =
+          el.getAttribute("aria-label") ||
+          el.textContent?.replace(/\s+/g, " ").trim() ||
+          el.tagName;
+        const label =
+          rawLabel.length > 36
+            ? rawLabel.slice(0, 34).replace(/\s+\S*$/, "").replace(/[(\[]+[^)\]]*$/, "").trim() + "…"
+            : rawLabel;
+        return { label, hasFocusStyle };
+      });
+      if (info) {
+        if (info.hasFocusStyle) focusVisibleCount++;
+        if (info.label && !workedLabels.includes(info.label)) {
+          workedLabels.push(info.label);
+        }
+      }
+    }
+
+    // Try clicking a primary project / feature / CTA element inside the page
+    let interactiveSignals = renderedSignals;
+    let escapeClosedModal: boolean | null = null;
+    const candidateTrigger = page
+      .locator("main a, main button, article a, [role='button'], section a")
+      .filter({ hasNotText: /^(sign in|log in|login|subscribe)$/i })
+      .first();
+
+    if (await candidateTrigger.isVisible().catch(() => false)) {
+      const beforeUrl = page.url();
+      await candidateTrigger.click({ timeout: 3000 }).catch(() => {});
+      await page.waitForTimeout(1000);
+      images.desktopproject = await page.screenshot({ type: "jpeg", quality: 84 });
+
+      // Check Escape key behavior if a modal/dialog opened
+      const hasDialog = await page
+        .locator('[role="dialog"], dialog[open], [aria-modal="true"]')
+        .first()
+        .isVisible()
+        .catch(() => false);
+      if (hasDialog) {
+        await page.keyboard.press("Escape").catch(() => {});
+        await page.waitForTimeout(300);
+        const stillOpen = await page
+          .locator('[role="dialog"], dialog[open], [aria-modal="true"]')
+          .first()
+          .isVisible()
+          .catch(() => false);
+        escapeClosedModal = !stillOpen;
+      }
+
+      // Scroll down on interactive view for desktop30 & desktopcase
+      await page.evaluate(() => {
+        window.scrollTo({
+          top: Math.min(document.body.scrollHeight * 0.5, 950),
+          behavior: "instant",
+        });
+      });
+      await page.waitForTimeout(500);
+      images.desktop30 = await page.screenshot({ type: "jpeg", quality: 82 });
+      images.desktopcase = images.desktop30;
+
+      const interactiveExtract = await extractFromPage(page);
+      interactiveSignals = interactiveExtract.signals;
+
+      if (page.url() !== beforeUrl) {
+        await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 15000 }).catch(() => {});
+      }
+    } else {
+      await page.evaluate(() => {
+        window.scrollTo({
+          top: Math.min(document.body.scrollHeight * 0.72, 1600),
+          behavior: "instant",
+        });
+      });
+      await page.waitForTimeout(500);
+      images.desktopproject = images.desktop20;
+      images.desktop30 = await page.screenshot({ type: "jpeg", quality: 82 });
+      images.desktopcase = images.desktop30;
+    }
+
+    // Run axe-core on Desktop
+    await onStage?.("Running accessibility & contrast diagnostics");
+    let axeDesktopViolations = 0;
+    const axeSummary: AxeViolationSummary[] = [];
+    try {
+      const axeDesktop = await new AxeBuilder({ page }).analyze();
+      axeDesktopViolations = axeDesktop.violations.length;
+      for (const v of axeDesktop.violations.slice(0, 6)) {
+        axeSummary.push({
+          id: v.id,
+          impact: v.impact || "moderate",
+          description: v.help,
+          nodes: v.nodes.length,
+        });
+      }
+    } catch {
+      // ignore if CSP blocks axe script injection
+    }
+    await desktopContext.close();
+
+    // 3. Mobile 390x844 context
+    await onStage?.("Testing Mobile layout (390×844)");
+    const mobileContext = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const mobilePage = await mobileContext.newPage();
+    await mobilePage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
+    await mobilePage.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
+    images.mobile3 = await mobilePage.screenshot({ type: "jpeg", quality: 82 });
+
+    const horizontalOverflowMobile = await mobilePage.evaluate(() => {
+      return document.documentElement.scrollWidth > window.innerWidth + 4;
+    });
+
+    await mobilePage.evaluate(() => {
+      window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.35, 700), behavior: "instant" });
+    });
+    await mobilePage.waitForTimeout(450);
+    images.mobilefolders = await mobilePage.screenshot({ type: "jpeg", quality: 82 });
+
+    await mobilePage.evaluate(() => {
+      window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.7, 1400), behavior: "instant" });
+    });
+    await mobilePage.waitForTimeout(450);
+    images.mobilecase = await mobilePage.screenshot({ type: "jpeg", quality: 82 });
+
+    let axeMobileViolations = 0;
+    try {
+      const axeMobile = await new AxeBuilder({ page: mobilePage }).analyze();
+      axeMobileViolations = axeMobile.violations.length;
+    } catch {
+      // ignore
+    }
+    await mobileContext.close();
+
+    // Build 4-mode AI readability data
+    const modes: Record<AgentModeKey, AgentModeData> = {
+      raw: buildModeData(
+        "raw",
+        "Initial HTML",
+        category,
+        rawSignals,
+        "Content availability",
+        rawSignals.textLength < 250
+          ? "The raw HTTP response ships minimal body copy, so link previews and non-JS crawlers miss most of the story."
+          : "The initial HTML includes server-rendered headings and summary copy, giving crawlers immediate context."
+      ),
+      nojs: buildModeData(
+        "nojs",
+        "Scripts disabled",
+        category,
+        noJsSignals,
+        "Fallback access",
+        noJsSignals.textLength < 150
+          ? "With JavaScript turned off, core content disappears instead of degrading to readable HTML."
+          : "Core copy and navigation remain readable even when client scripts are disabled."
+      ),
+      rendered: buildModeData(
+        "rendered",
+        "Loaded page",
+        category,
+        renderedSignals,
+        "Link discovery",
+        renderedSignals.directProjectLinks < 3
+          ? "After hydration, visible text increases, though key details still depend on in-page interactions rather than direct <a href> routes."
+          : `After scripts execute, ${renderedSignals.directProjectLinks} navigable links and primary headings are exposed in the DOM.`
+      ),
+      interactive: buildModeData(
+        "interactive",
+        "Interactive browser",
+        category,
+        interactiveSignals,
+        "Shareability",
+        "Navigating into primary links and scrolled sections surfaces the deepest context. Giving each section or case study a clean URL makes both human sharing and AI indexing reliable."
+      ),
+    };
+
+    const siteTitle =
+      renderedSignals.h1 ||
+      renderedSignals.title.split(/[|\-–—]/)[0]?.trim() ||
+      host;
+
+    return {
+      normalizedUrl,
+      host,
+      siteTitle: siteTitle.slice(0, 64),
+      loadTimeMs,
+      hasSkipOrOverlay,
+      skipButtonText,
+      prefersReducedMotionSafe,
+      horizontalOverflowMobile,
+      keyboardSummary: {
+        tabStops: workedLabels.length,
+        focusVisibleCount,
+        escapeClosedModal,
+        workedLabels: workedLabels.slice(0, 5),
+      },
+      images,
+      modes,
+      rawSignals,
+      renderedSignals,
+      interactiveSignals,
+      axeDesktopViolations,
+      axeMobileViolations,
+      axeSummary,
+    };
+  } finally {
+    await browser.close();
+  }
+}
