@@ -78,6 +78,12 @@ export function SubmitClient({
   const [reports, setReports] = useState<ReportData[]>(initialReports);
   const [sharedReports, setSharedReports] =
     useState<ReportData[]>(initialSharedReports);
+
+  useEffect(() => {
+    setRequests(initialRequests);
+    setReports(initialReports);
+    setSharedReports(initialSharedReports);
+  }, [initialRequests, initialReports, initialSharedReports]);
   const [activeRequestId, setActiveRequestId] = useState<string | null>(() => {
     const running = initialRequests.find(
       (r) => r.status === "New" || r.status === "Reviewing"
