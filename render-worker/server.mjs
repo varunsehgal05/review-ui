@@ -379,7 +379,15 @@ app.post("/audit", async (req, res) => {
     );
   } catch {}
 
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({
+    headless: true,
+    args: [
+      "--no-sandbox",
+      "--disable-setuid-sandbox",
+      "--disable-dev-shm-usage",
+      "--disable-gpu",
+    ],
+  });
 
   try {
     const noJsContext = await browser.newContext({

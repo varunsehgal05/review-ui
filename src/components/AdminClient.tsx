@@ -512,7 +512,11 @@ export function AdminClient({
             {
               label: "Registered users",
               value: String(users.length),
-              sub: "Neon Postgres",
+              sub: cloudStatus?.mongodb.configured
+                ? "MongoDB Atlas"
+                : cloudStatus?.postgres.configured
+                  ? "Neon Postgres"
+                  : "Local auth store",
             },
             {
               label: "Avg desktop axe",
