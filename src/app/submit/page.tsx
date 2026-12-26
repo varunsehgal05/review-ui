@@ -1,4 +1,5 @@
 import { auth, hasGoogleAuth } from "@/lib/auth";
+import { isAdminEmail } from "@/lib/admin";
 import {
   listReportsByEmail,
   listRequestsByEmail,
@@ -34,6 +35,7 @@ export default async function SubmitPage({
     <SubmitClient
       userEmail={email}
       userName={session?.user?.name ?? null}
+      isAdmin={isAdminEmail(email)}
       hasGoogleAuth={hasGoogleAuth}
       magicTokenFromUrl={params.magicToken}
       callbackUrl={params.callbackUrl}

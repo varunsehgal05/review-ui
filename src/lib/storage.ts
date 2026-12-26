@@ -773,3 +773,135 @@ export async function consumeMagicToken(token: string): Promise<string | null> {
     return null;
   }
 }
+
+/* ---------------- Admin Queries & Mutations ---------------- */
+
+export async function listAllRequests(limit = 100): Promise<ReviewRequestRecord[]> {
+  const sql = await ensureSchema();
+  if (sql) {
+    const rows = (await sql`
+      SELECT data FROM sitescope_requests
+      ORDER BY created_at DESC
+      LIMIT ${limit}
+    `) as Array<{ data: ReviewRequestRecord }>;
+    return rows.map((r) => r.data);
+  }
+
+  await ensureDir(REQUESTS_DIR);
+  const entries = await fs.readdir(REQUESTS_DIR);
+  const results: ReviewRequestRecord[] = [];
+  for (const entry of entries) {
+    if (!entry.endsWith(".json")) continue;
+    try {
+      const raw = await fs.readFile(path.join(REQUESTS_DIR, entry), "utf-8");
+      results.push(JSON.parse(raw) as ReviewRequestRecord);
+    } catch {
+      // ignore
+    }
+  }
+  return results
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+    .slice(0, limit);
+}
+
+export async function listAllReports(limit = 100): Promise<ReportData[]> {
+  const sql = await ensureSchema();
+  if (sql) {
+    const rows = (await sql`
+      SELECT data, visibility, shared_with
+      FROM sitescope_reports
+      ORDER BY created_at DESC
+      LIMIT ${limit}
+    `) as Array<{
+      data: ReportData;
+      visibility: ReportVisibility;
+      shared_with: string[];
+    }>;
+    return rows.map((row) => ({
+      ...row.data,
+      visibility: row.visibility ?? row.data.visibility ?? "private",
+      sharedWith: row.shared_with ?? row.data.sharedWith ?? [],
+    }));
+  }
+
+  await ensureDir(REPORTS_DIR);
+  const entries = await fs.readdir(REPORTS_DIR);
+  const results: ReportData[] = [];
+  for (const entry of entries) {
+    if (!entry.endsWith(".json")) continue;
+    try {
+      const raw = await fs.readFile(path.join(REPORTS_DIR, entry), "utf-8");
+      results.push(JSON.parse(raw) as ReportData);
+    } catch {
+      // ignore
+    }
+  }
+  return results
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+    .slice(0, limit);
+}
+
+export async function listAllUsers(limit = 100): Promise<StoredUser[]> {
+  const sql = await ensureSchema();
+  if (sql) {
+    const rows = (await sql`
+      SELECT email, name, provider, created_at
+      FROM sitescope_users
+      ORDER BY created_at DESC
+      LIMIT ${limit}
+    `) as Array<{
+      email: string;
+      name: string;
+      provider: string;
+      created_at: string;
+    }>;
+    return rows.map((r) => ({
+      email: r.email,
+      name: r.name,
+      provider: r.provider,
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  await ensureDir(USERS_DIR);
+  const entries = await fs.readdir(USERS_DIR);
+  const results: StoredUser[] = [];
+  for (const entry of entries) {
+    if (!entry.endsWith(".json")) continue;
+    try {
+      const raw = await fs.readFile(path.join(USERS_DIR, entry), "utf-8");
+      const u = JSON.parse(raw) as StoredUser;
+      results.push({
+        email: u.email,
+        name: u.name,
+        provider: u.provider,
+        createdAt: u.createdAt,
+      });
+    } catch {
+      // ignore
+    }
+  }
+  return results
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+    .slice(0, limit);
+}
+
+export async function deleteRequestById(id: string): Promise<void> {
+  const safeId = sanitizeId(id);
+  const sql = await ensureSchema();
+  if (sql) {
+    await sql`DELETE FROM sitescope_requests WHERE id = ${safeId}`;
+    return;
+  }
+  await fs.unlink(path.join(REQUESTS_DIR, `${safeId}.json`)).catch(() => {});
+}
+
+export async function deleteReportBySlug(slug: string): Promise<void> {
+  const safeSlug = sanitizeId(slug);
+  const sql = await ensureSchema();
+  if (sql) {
+    await sql`DELETE FROM sitescope_reports WHERE slug = ${safeSlug}`;
+    return;
+  }
+  await fs.unlink(path.join(REPORTS_DIR, `${safeSlug}.json`)).catch(() => {});
+}

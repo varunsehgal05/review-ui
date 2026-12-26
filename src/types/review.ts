@@ -1,6 +1,6 @@
 export type SiteCategory = "portfolio" | "saas" | "landing" | "webapp" | "other";
 
-export type ReviewStatus = "New" | "Reviewing" | "Completed" | "Failed";
+export type ReviewStatus = "New" | "Reviewing" | "Completed" | "Failed" | "Declined";
 
 export type GradeLevel = 0 | 1 | 2;
 

@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { auth } from "@/lib/auth";
+import { isAdminEmail } from "@/lib/admin";
 import { SAMPLE_REPORT, SAMPLE_REPORT_SLUG } from "@/lib/seed-sample";
 import { getReportBySlug } from "@/lib/storage";
 import { ReportView } from "@/components/ReportView";
@@ -15,6 +16,7 @@ export default async function ReportPage({
   const { slug } = await params;
   const session = await auth();
   const userEmail = session?.user?.email ?? null;
+  const adminAccess = isAdminEmail(userEmail);
 
   if (slug === SAMPLE_REPORT_SLUG) {
     return (
@@ -22,6 +24,7 @@ export default async function ReportPage({
         report={SAMPLE_REPORT}
         userEmail={userEmail}
         isOwner={false}
+        isAdmin={adminAccess}
       />
     );
   }
@@ -47,7 +50,8 @@ export default async function ReportPage({
     visibility === "public" ||
     (visibility === "authenticated" && Boolean(normalizedUser)) ||
     isOwner ||
-    isInvited;
+    isInvited ||
+    adminAccess;
 
   if (!authorized) {
     const callbackUrl = `/r/${slug}`;
@@ -87,6 +91,11 @@ export default async function ReportPage({
   }
 
   return (
-    <ReportView report={report} userEmail={userEmail} isOwner={isOwner} />
+    <ReportView
+      report={report}
+      userEmail={userEmail}
+      isOwner={isOwner}
+      isAdmin={adminAccess}
+    />
   );
 }

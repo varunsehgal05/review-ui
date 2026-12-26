@@ -14,6 +14,7 @@ import type {
 interface SubmitClientProps {
   userEmail: string | null;
   userName?: string | null;
+  isAdmin?: boolean;
   hasGoogleAuth: boolean;
   magicTokenFromUrl?: string;
   callbackUrl?: string;
@@ -37,6 +38,7 @@ type AuthTab = "signin" | "register" | "magic";
 export function SubmitClient({
   userEmail,
   userName,
+  isAdmin = false,
   hasGoogleAuth,
   magicTokenFromUrl,
   callbackUrl,
@@ -314,7 +316,15 @@ export function SubmitClient({
           <BrandMark />
         </Link>
 
-        <div className="flex items-center gap-6 text-[14px]">
+        <div className="flex items-center gap-5 text-[14px]">
+          {isAdmin && (
+            <Link
+              href="/admin"
+              className="rounded-full bg-[#e8ecf5] text-[#394982] px-3.5 py-1 font-mono-meta text-[11px] uppercase tracking-wider hover:bg-[#d8dfef]"
+            >
+              Admin desk ↗
+            </Link>
+          )}
           <Link
             href="/r/portfolio-review-varun-sehgal#review"
             className="hover:underline underline-offset-4"

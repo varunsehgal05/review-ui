@@ -16,6 +16,7 @@ interface ReportViewProps {
   report: ReportData;
   userEmail: string | null;
   isOwner: boolean;
+  isAdmin?: boolean;
 }
 
 const SECTIONS = [
@@ -39,7 +40,12 @@ function GradeBadge({ grade }: { grade: GradeLevel | null }) {
   return <span className="font-semibold text-[#4a5572]">Unverified</span>;
 }
 
-export function ReportView({ report, userEmail, isOwner }: ReportViewProps) {
+export function ReportView({
+  report,
+  userEmail,
+  isOwner,
+  isAdmin = false,
+}: ReportViewProps) {
   const [activeSection, setActiveSection] = useState<string>("overview");
 
   const [deviceKey, setDeviceKey] = useState<"desktop" | "skip" | "mobile">("desktop");
@@ -247,6 +253,14 @@ export function ReportView({ report, userEmail, isOwner }: ReportViewProps) {
           </div>
 
           <div className="flex items-center gap-3 sm:gap-4 shrink-0 text-[13px]">
+            {isAdmin && (
+              <Link
+                href="/admin"
+                className="hidden sm:inline-block rounded-full bg-[#e8ecf5] text-[#394982] px-3 py-1 font-mono-meta text-[11px] uppercase tracking-wider hover:bg-[#d8dfef]"
+              >
+                Admin
+              </Link>
+            )}
             <Link
               href="/submit"
               className="hidden sm:inline-block text-[#4a5572] hover:text-[#141b33] underline underline-offset-4"
