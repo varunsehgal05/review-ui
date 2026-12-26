@@ -80,29 +80,55 @@ export async function POST(request: Request) {
 
     let sanitizedAuth: AuditAuthConfig | undefined;
     if (body.authConfig && typeof body.authConfig === "object") {
-      if (body.authConfig.mode === "cookie" && body.authConfig.cookieHeader?.trim()) {
+      const mode = body.authConfig.mode;
+      if (mode === "cookie") {
+        const cookieHeader = body.authConfig.cookieHeader?.trim();
+        if (!cookieHeader) {
+          return NextResponse.json(
+            { error: "Post-login Session Cookie mode requires a Cookie header value." },
+            { status: 400 }
+          );
+        }
         sanitizedAuth = {
           mode: "cookie",
-          cookieHeader: body.authConfig.cookieHeader.trim().slice(0, 4000),
+          cookieHeader: cookieHeader.slice(0, 4000),
         };
-      } else if (body.authConfig.mode === "bearer" && body.authConfig.bearerToken?.trim()) {
+      } else if (mode === "bearer") {
+        const bearerToken = body.authConfig.bearerToken?.trim();
+        if (!bearerToken) {
+          return NextResponse.json(
+            { error: "Post-login Bearer Token mode requires a token value." },
+            { status: 400 }
+          );
+        }
         sanitizedAuth = {
           mode: "bearer",
-          bearerToken: body.authConfig.bearerToken.trim().slice(0, 2000),
+          bearerToken: bearerToken.slice(0, 2000),
         };
-      } else if (
-        body.authConfig.mode === "form" &&
-        body.authConfig.loginEmail?.trim() &&
-        body.authConfig.loginPassword
-      ) {
+      } else if (mode === "form") {
+        const loginEmail = body.authConfig.loginEmail?.trim();
+        const loginPassword = body.authConfig.loginPassword
+          ? String(body.authConfig.loginPassword)
+          : "";
+        if (!loginEmail || !loginPassword) {
+          return NextResponse.json(
+            { error: "Post-login Test Account mode requires both email/username and password." },
+            { status: 400 }
+          );
+        }
         sanitizedAuth = {
           mode: "form",
           loginUrl: body.authConfig.loginUrl?.trim()
             ? validateTargetUrl(body.authConfig.loginUrl)
             : normalizedUrl,
-          loginEmail: body.authConfig.loginEmail.trim().slice(0, 160),
-          loginPassword: String(body.authConfig.loginPassword).slice(0, 200),
+          loginEmail: loginEmail.slice(0, 160),
+          loginPassword: loginPassword.slice(0, 200),
         };
+      } else {
+        return NextResponse.json(
+          { error: "Unsupported post-login authentication mode." },
+          { status: 400 }
+        );
       }
     }
 

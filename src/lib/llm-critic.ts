@@ -600,6 +600,7 @@ Category: ${category}
 Review Level / Standard: ${REVIEW_LEVEL_LABELS[reviewLevel]} — ${levelGuide}
 Target audience / role: ${targetRole || "General visitors"}
 Focus question from requester: ${focusQuestion || "General UX, performance, mobile ergonomics, and AI readability audit"}
+${artifacts.authVerification ? `Post-login audit status (${artifacts.authVerification.mode}): ${artifacts.authVerification.status.toUpperCase()} — ${artifacts.authVerification.message}` : ""}
 Journey pages inspected: ${JSON.stringify(artifacts.journeyPages)}
 
 Measured telemetry (CITE REAL NUMBERS, TEXT & SELECTORS):
@@ -1100,6 +1101,7 @@ export async function generateReportFromAudit(params: {
       iframeBlocked: artifacts.iframeBlocked,
       iframeBlockReason: artifacts.iframeBlockReason,
       authenticatedVisit: artifacts.authenticatedVisit,
+      authVerification: artifacts.authVerification,
     },
   };
 }

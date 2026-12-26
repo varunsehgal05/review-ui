@@ -706,11 +706,30 @@ export function ReportView({
                     {report.reviewLevel} level
                   </span>
                 )}
-                {report.diagnostics.authenticatedVisit && (
-                  <span className="rounded-full bg-[#eef7f3] border border-[#b9decb] text-[#245c4b] px-2.5 py-0.5 font-mono-meta text-[11px] uppercase">
-                    Post-login session
-                  </span>
-                )}
+                {(report.diagnostics.authVerification || report.diagnostics.authenticatedVisit) && (() => {
+                  const av = report.diagnostics.authVerification;
+                  const status = av?.status ?? "verified";
+                  const styleClass =
+                    status === "failed"
+                      ? "bg-[#fef2ee] border-[#efb8a6] text-[#9e3f20]"
+                      : status === "uncertain"
+                        ? "bg-[#fdf9ea] border-[#e7cd78] text-[#7a5b11]"
+                        : "bg-[#eef7f3] border-[#b9decb] text-[#245c4b]";
+                  const label =
+                    status === "failed"
+                      ? "Post-login failed"
+                      : status === "uncertain"
+                        ? "Post-login unconfirmed"
+                        : "Post-login verified ✓";
+                  return (
+                    <span
+                      title={av?.message || "Authenticated session active during audit."}
+                      className={`rounded-full border px-2.5 py-0.5 font-mono-meta text-[11px] uppercase ${styleClass}`}
+                    >
+                      {label}
+                    </span>
+                  );
+                })()}
                 <span className="rounded-full bg-[#eef1f8] border border-[#cbd0de] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#141b33]">
                   Desktop {report.diagnostics.scores?.desktopScore ?? sumRubric(report, "desktop")}/10
                 </span>
@@ -781,6 +800,24 @@ export function ReportView({
             <p className="text-[16px] leading-[1.6] text-[#4a5572]">
               {report.hero.intro}
             </p>
+
+            {report.diagnostics.authVerification && (
+              <div
+                className={`rounded-[12px] border px-4 py-2.5 text-[13px] leading-[1.45] ${
+                  report.diagnostics.authVerification.status === "failed"
+                    ? "border-[#efb8a6] bg-[#fef2ee] text-[#8f381b]"
+                    : report.diagnostics.authVerification.status === "uncertain"
+                      ? "border-[#e7cd78] bg-[#fdf9ea] text-[#7a5b11]"
+                      : "border-[#b9decb] bg-[#eef7f3] text-[#245c4b]"
+                }`}
+              >
+                <span className="font-mono-meta text-[11px] uppercase mr-2 font-semibold">
+                  {report.diagnostics.authVerification.mode} auth ·{" "}
+                  {report.diagnostics.authVerification.status}
+                </span>
+                {report.diagnostics.authVerification.message}
+              </div>
+            )}
 
             {report.hero.reviewerNote && (
               <blockquote className="border-l-2 border-[#394982] pl-4 text-[14px] text-[#4a5572] italic">

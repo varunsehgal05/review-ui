@@ -383,19 +383,55 @@ export function SubmitClient({
     try {
       let authConfig: AuditAuthConfig | undefined;
       if (useAuthAudit) {
-        if (authAuditMode === "form" && authLoginEmail.trim() && authLoginPassword) {
+        if (authAuditMode === "form") {
+          if (!authLoginEmail.trim() || !authLoginPassword) {
+            setFormError(
+              "Enter both test email/username and password for a Post-login Test Account audit, or turn off Post-login."
+            );
+            setSubmitting(false);
+            return;
+          }
+          if (authLoginUrl.trim()) {
+            const candidate = /^https?:\/\//i.test(authLoginUrl.trim())
+              ? authLoginUrl.trim()
+              : `https://${authLoginUrl.trim()}`;
+            try {
+              const parsedLogin = new URL(candidate);
+              if (parsedLogin.protocol !== "http:" && parsedLogin.protocol !== "https:") {
+                throw new Error("Invalid protocol");
+              }
+            } catch {
+              setFormError("Login page URL must be a valid http:// or https:// address.");
+              setSubmitting(false);
+              return;
+            }
+          }
           authConfig = {
             mode: "form",
             loginUrl: authLoginUrl.trim() || undefined,
             loginEmail: authLoginEmail.trim(),
             loginPassword: authLoginPassword,
           };
-        } else if (authAuditMode === "cookie" && authCookieHeader.trim()) {
+        } else if (authAuditMode === "cookie") {
+          if (!authCookieHeader.trim() || !authCookieHeader.includes("=")) {
+            setFormError(
+              "Paste a valid Cookie header (name=value) for Session Cookie mode, or turn off Post-login."
+            );
+            setSubmitting(false);
+            return;
+          }
           authConfig = {
             mode: "cookie",
             cookieHeader: authCookieHeader.trim(),
           };
-        } else if (authAuditMode === "bearer" && authBearerToken.trim()) {
+        } else if (authAuditMode === "bearer") {
+          if (!authBearerToken.trim()) {
+            setFormError(
+              "Paste a Bearer JWT token for Bearer Token mode, or turn off Post-login."
+            );
+            setSubmitting(false);
+            return;
+          }
           authConfig = {
             mode: "bearer",
             bearerToken: authBearerToken.trim(),
@@ -1472,6 +1508,9 @@ export function SubmitClient({
                                 className="rounded-[8px] border border-[#cbd0de] bg-[#fffefa] px-3 py-2 text-[13px]"
                               />
                             </div>
+                            <p className="text-[11px] text-[#6d7894]">
+                              Supports single-step &amp; 2-step email/password forms. Sites requiring OTP/MFA or CAPTCHA should use Session Cookie or Bearer Token instead.
+                            </p>
                           </div>
                         ) : authAuditMode === "cookie" ? (
                           <textarea

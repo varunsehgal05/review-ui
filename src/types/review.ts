@@ -11,6 +11,15 @@ export interface AuditAuthConfig {
   loginPassword?: string;
 }
 
+export interface AuthVerificationResult {
+  attempted: boolean;
+  mode: "cookie" | "bearer" | "form";
+  status: "verified" | "uncertain" | "failed";
+  message: string;
+  finalUrl?: string;
+  cookiesApplied?: number;
+}
+
 export type ReviewStatus =
   | "New"
   | "Reviewing"
@@ -299,6 +308,7 @@ export interface ReportData {
     iframeBlocked?: boolean;
     iframeBlockReason?: string;
     authenticatedVisit?: boolean;
+    authVerification?: AuthVerificationResult;
   };
 }
 

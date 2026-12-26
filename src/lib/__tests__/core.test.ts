@@ -307,5 +307,18 @@ Allow: /
       { name: "session", value: "abc123", url: "https://app.example.com/dashboard" },
       { name: "theme", value: "dark", url: "https://app.example.com/dashboard" },
     ]);
+
+    const parsedWithAttrs = parseCookieHeader(
+      "next-auth.session-token=tok==; Path=/; HttpOnly; SameSite=Lax\nsidebar=open",
+      "https://app.example.com/dashboard"
+    );
+    expect(parsedWithAttrs).toEqual([
+      {
+        name: "next-auth.session-token",
+        value: "tok==",
+        url: "https://app.example.com/dashboard",
+      },
+      { name: "sidebar", value: "open", url: "https://app.example.com/dashboard" },
+    ]);
   });
 });

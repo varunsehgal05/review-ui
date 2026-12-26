@@ -7,6 +7,7 @@ import type {
   AgentModeKey,
   AiDiscoverySignals,
   AuditAuthConfig,
+  AuthVerificationResult,
   AxeViolationSummary,
   LinkHealthMetrics,
   MobileUxMetrics,
@@ -90,6 +91,7 @@ export interface AuditArtifacts {
   iframeBlocked?: boolean;
   iframeBlockReason?: string;
   authenticatedVisit?: boolean;
+  authVerification?: AuthVerificationResult;
 }
 
 export function detectIframeBlockFromHeaders(headers: {
@@ -206,24 +208,241 @@ export function isIgnorableConsoleError(
   return false;
 }
 
+const COOKIE_ATTRIBUTE_NAMES = new Set([
+  "path",
+  "domain",
+  "expires",
+  "max-age",
+  "samesite",
+  "secure",
+  "httponly",
+  "partitioned",
+  "priority",
+]);
+
 export function parseCookieHeader(
   rawCookie: string,
   targetUrl: string
 ): Array<{ name: string; value: string; url: string }> {
   const trimmed = rawCookie.replace(/^cookie:\s*/i, "").trim();
   if (!trimmed) return [];
-  const pairs = trimmed.split(/;\s*/);
+  const pairs = trimmed.split(/[\r\n;]+/);
   const results: Array<{ name: string; value: string; url: string }> = [];
   for (const pair of pairs) {
-    const eq = pair.indexOf("=");
+    const cleanPair = pair.trim();
+    if (!cleanPair) continue;
+    const eq = cleanPair.indexOf("=");
     if (eq <= 0) continue;
-    const name = pair.slice(0, eq).trim();
-    const value = pair.slice(eq + 1).trim();
-    if (name && value) {
+    const name = cleanPair.slice(0, eq).trim();
+    const value = cleanPair.slice(eq + 1).trim();
+    if (name && value && !COOKIE_ATTRIBUTE_NAMES.has(name.toLowerCase())) {
       results.push({ name, value, url: targetUrl });
     }
   }
   return results.slice(0, 30);
+}
+
+function prepareContextCookies<T extends { name: string; value: string; url?: string }>(
+  cookies: T[]
+): T[] {
+  return cookies.map((c) => {
+    if (c.name.startsWith("__Host-") && c.url) {
+      try {
+        return { ...c, url: `${new URL(c.url).origin}/` };
+      } catch {
+        return c;
+      }
+    }
+    return c;
+  });
+}
+
+async function performFormLogin(
+  loginPage: Page,
+  loginTarget: string,
+  loginEmail: string,
+  loginPassword: string,
+  allowModalFallback: boolean
+): Promise<{
+  foundForm: boolean;
+  submittedForm: boolean;
+  loginErrorText: string;
+  storageOrigin: string;
+  localStorageData: Record<string, string>;
+  sessionStorageData: Record<string, string>;
+}> {
+  await loginPage.goto(loginTarget, { waitUntil: "domcontentloaded", timeout: 20000 });
+  await loginPage.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
+
+  const pickEmailField = async () => {
+    const passwordScope = loginPage.locator("form:has(input[type='password'])").first();
+    const root = (await passwordScope.count().catch(() => 0)) > 0 ? passwordScope : loginPage;
+    const selectors = [
+      'input[type="email"]',
+      'input[autocomplete="username"]',
+      'input[autocomplete="email"]',
+      'input[name*="email" i]',
+      'input[id*="email" i]',
+      'input[name*="user" i]',
+      'input[id*="user" i]',
+      'input[name="login" i]',
+      'input[name="identifier" i]',
+      'input[placeholder*="email" i]',
+      'input[placeholder*="username" i]',
+    ];
+    for (const sel of selectors) {
+      const loc = root.locator(sel).first();
+      if (await loc.isVisible().catch(() => false)) return loc;
+    }
+    if ((await passwordScope.count().catch(() => 0)) > 0) {
+      const fallback = passwordScope.locator('input[type="text"], input:not([type])').first();
+      if (await fallback.isVisible().catch(() => false)) return fallback;
+    }
+    return null;
+  };
+
+  let emailField = await pickEmailField();
+  let passField = loginPage.locator('input[type="password"]').first();
+  let passVisible = await passField.isVisible().catch(() => false);
+
+  if (!emailField && !passVisible && allowModalFallback) {
+    const openLoginTrigger = loginPage
+      .locator("a, button")
+      .filter({ hasText: /^(sign in|log in|login)$/i })
+      .first();
+    if (await openLoginTrigger.isVisible().catch(() => false)) {
+      await openLoginTrigger.click({ timeout: 3000 }).catch(() => {});
+      await loginPage.waitForTimeout(800);
+      emailField = await pickEmailField();
+      passField = loginPage.locator('input[type="password"]').first();
+      passVisible = await passField.isVisible().catch(() => false);
+    }
+  }
+
+  if (!emailField && !passVisible) {
+    return {
+      foundForm: false,
+      submittedForm: false,
+      loginErrorText: "",
+      storageOrigin: new URL(loginPage.url() || loginTarget).origin,
+      localStorageData: {},
+      sessionStorageData: {},
+    };
+  }
+
+  if (emailField) {
+    await emailField.fill(loginEmail);
+  }
+
+  // Handle 2-step login flows where password appears after submitting email/identifier
+  if (!passVisible && emailField) {
+    const emailForm = emailField.locator("xpath=ancestor::form[1]");
+    const hasEmailForm = (await emailForm.count().catch(() => 0)) > 0;
+    const scope = hasEmailForm ? emailForm : loginPage;
+    let nextBtn = scope
+      .locator("button:visible, input[type='submit']:visible")
+      .filter({ hasText: /^(continue|next|proceed|sign in|log in|login)$/i })
+      .first();
+    if (!(await nextBtn.isVisible().catch(() => false)) && hasEmailForm) {
+      nextBtn = emailForm
+        .locator('button[type="submit"]:visible, input[type="submit"]:visible')
+        .first();
+    }
+    if (await nextBtn.isVisible().catch(() => false)) {
+      await nextBtn.click({ timeout: 4000 }).catch(() => {});
+    } else {
+      await emailField.press("Enter").catch(() => {});
+    }
+    passField = loginPage.locator('input[type="password"]:visible').first();
+    await passField.waitFor({ state: "visible", timeout: 4000 }).catch(() => {});
+    passVisible = await passField.isVisible().catch(() => false);
+  }
+
+  if (!passVisible) {
+    return {
+      foundForm: true,
+      submittedForm: false,
+      loginErrorText: "",
+      storageOrigin: new URL(loginPage.url() || loginTarget).origin,
+      localStorageData: {},
+      sessionStorageData: {},
+    };
+  }
+
+  await passField.fill(loginPassword);
+
+  const passForm = passField.locator("xpath=ancestor::form[1]");
+  let submitBtn =
+    (await passForm.count().catch(() => 0)) > 0
+      ? passForm
+          .locator(
+            'button[type="submit"], input[type="submit"], button:not([type="button"]):not(:has-text("Google")):not(:has-text("GitHub")):not(:has-text("Apple"))'
+          )
+          .first()
+      : null;
+
+  if (!submitBtn || !(await submitBtn.isVisible().catch(() => false))) {
+    submitBtn = loginPage
+      .locator('button[type="submit"], input[type="submit"], button')
+      .filter({ hasText: /^(sign in|log in|login|submit|continue|enter)$/i })
+      .first();
+  }
+
+  const beforeSubmitUrl = loginPage.url();
+  if (await submitBtn.isVisible().catch(() => false)) {
+    await submitBtn.click({ timeout: 4000 }).catch(() => {});
+  } else {
+    await passField.press("Enter").catch(() => {});
+  }
+
+  await Promise.race([
+    loginPage.waitForURL((u) => u.toString() !== beforeSubmitUrl, { timeout: 5500 }).catch(() => {}),
+    loginPage.waitForLoadState("networkidle", { timeout: 5500 }).catch(() => {}),
+  ]);
+  await loginPage.waitForTimeout(1200);
+
+  const loginState = await loginPage
+    .evaluate(() => {
+      const localData: Record<string, string> = {};
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k) localData[k] = localStorage.getItem(k) || "";
+      }
+      const sessionData: Record<string, string> = {};
+      for (let i = 0; i < sessionStorage.length; i++) {
+        const k = sessionStorage.key(i);
+        if (k) sessionData[k] = sessionStorage.getItem(k) || "";
+      }
+      const alertNode = document.querySelector(
+        '[role="alert"], [aria-live="assertive"], .error, .auth-error'
+      ) as HTMLElement | null;
+      const alertText = (alertNode?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 140);
+      const bodySample = (document.body?.innerText || "").slice(0, 1500);
+      const errMatch = bodySample.match(
+        /(invalid credentials|invalid email|incorrect password|wrong password|authentication failed|login failed|invalid username)/i
+      );
+      return {
+        origin: window.location.origin,
+        localData,
+        sessionData,
+        loginErrorText: alertText || (errMatch ? errMatch[0] : ""),
+      };
+    })
+    .catch(() => ({
+      origin: new URL(loginPage.url() || loginTarget).origin,
+      localData: {} as Record<string, string>,
+      sessionData: {} as Record<string, string>,
+      loginErrorText: "",
+    }));
+
+  return {
+    foundForm: true,
+    submittedForm: true,
+    loginErrorText: loginState.loginErrorText,
+    storageOrigin: loginState.origin,
+    localStorageData: loginState.localData,
+    sessionStorageData: loginState.sessionData,
+  };
 }
 
 const AI_BOT_NAMES = [
@@ -788,8 +1007,12 @@ export async function runPlaywrightAudit(
       reducedMotion: "reduce",
     });
 
+    let appliedCookieCount = 0;
     if (authConfig?.mode === "cookie" && authConfig.cookieHeader?.trim()) {
-      const cookies = parseCookieHeader(authConfig.cookieHeader, normalizedUrl);
+      const cookies = prepareContextCookies(
+        parseCookieHeader(authConfig.cookieHeader, normalizedUrl)
+      );
+      appliedCookieCount = cookies.length;
       if (cookies.length > 0) {
         await desktopContext.addCookies(cookies).catch(() => {});
       }
@@ -807,6 +1030,9 @@ export async function runPlaywrightAudit(
     }
 
     let transferredLocalStorage: Record<string, string> = {};
+    let transferredSessionStorage: Record<string, string> = {};
+    let transferredStorageOrigin = parsed.origin;
+    let formLoginOutcome: Awaited<ReturnType<typeof performFormLogin>> | null = null;
     if (
       authConfig?.mode === "form" &&
       authConfig.loginEmail?.trim() &&
@@ -816,50 +1042,53 @@ export async function runPlaywrightAudit(
       const loginTarget = validateTargetUrl(authConfig.loginUrl || normalizedUrl);
       const loginPage = await desktopContext.newPage();
       try {
-        await loginPage.goto(loginTarget, { waitUntil: "domcontentloaded", timeout: 20000 });
-        await loginPage.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
-        const emailField = loginPage
-          .locator('input[type="email"], input[name*="email" i], input[name*="user" i], input[autocomplete="username"], input[type="text"]')
-          .first();
-        const passField = loginPage.locator('input[type="password"]').first();
-        if (await emailField.isVisible().catch(() => false)) {
-          await emailField.fill(authConfig.loginEmail.trim());
-        }
-        if (await passField.isVisible().catch(() => false)) {
-          await passField.fill(authConfig.loginPassword);
-          const submitBtn = loginPage
-            .locator('button[type="submit"], input[type="submit"], button:has-text("Sign in"), button:has-text("Log in"), button:has-text("Login"), button:has-text("Continue")')
-            .first();
-          if (await submitBtn.isVisible().catch(() => false)) {
-            await submitBtn.click({ timeout: 4000 }).catch(() => {});
-          } else {
-            await passField.press("Enter").catch(() => {});
-          }
-          await loginPage.waitForLoadState("networkidle", { timeout: 6000 }).catch(() => {});
-          await loginPage.waitForTimeout(1500);
-          transferredLocalStorage = await loginPage
-            .evaluate(() => {
-              const out: Record<string, string> = {};
-              for (let i = 0; i < localStorage.length; i++) {
-                const k = localStorage.key(i);
-                if (k) out[k] = localStorage.getItem(k) || "";
-              }
-              return out;
-            })
-            .catch(() => ({}));
-        }
+        formLoginOutcome = await performFormLogin(
+          loginPage,
+          loginTarget,
+          authConfig.loginEmail.trim(),
+          authConfig.loginPassword,
+          !authConfig.loginUrl
+        );
+        transferredStorageOrigin = formLoginOutcome.storageOrigin;
+        transferredLocalStorage = formLoginOutcome.localStorageData;
+        transferredSessionStorage = formLoginOutcome.sessionStorageData;
       } catch {
-        // continue to target URL even if auto-login selector differed
+        // continue to target URL so report explains failure safely
       } finally {
         await loginPage.close().catch(() => {});
       }
     }
 
     const desktopCookiesAfterLogin = hasAuthSession
-      ? await desktopContext.cookies().catch(() => [])
+      ? prepareContextCookies(await desktopContext.cookies().catch(() => []))
       : [];
 
     const page = await desktopContext.newPage();
+    if (
+      Object.keys(transferredLocalStorage).length > 0 ||
+      Object.keys(transferredSessionStorage).length > 0
+    ) {
+      await page.addInitScript(
+        ({ origin, localEntries, sessionEntries }) => {
+          try {
+            if (window.location.origin !== origin) return;
+            for (const [k, v] of Object.entries(localEntries)) {
+              localStorage.setItem(k, v);
+            }
+            for (const [k, v] of Object.entries(sessionEntries)) {
+              sessionStorage.setItem(k, v);
+            }
+          } catch {
+            // ignore storage errors
+          }
+        },
+        {
+          origin: transferredStorageOrigin,
+          localEntries: transferredLocalStorage,
+          sessionEntries: transferredSessionStorage,
+        }
+      );
+    }
 
     // Track runtime console errors, uncaught page errors, failed network responses, and transfer weight
     const consoleErrors: string[] = [];
@@ -974,6 +1203,125 @@ export async function runPlaywrightAudit(
     const loadTimeMs = Date.now() - startTime;
     images.desktop10 = await page.screenshot({ type: "jpeg", quality: 85 });
     await onPreview?.(images.desktop10);
+
+    // Check post-login landing state before interactive clicks mutate the URL
+    const postAuthLanding = hasAuthSession
+      ? await page
+          .evaluate(() => {
+            const passInput = document.querySelector('input[type="password"]') as HTMLElement | null;
+            const passVisible = Boolean(
+              passInput &&
+                passInput.getBoundingClientRect().width > 0 &&
+                passInput.getBoundingClientRect().height > 0
+            );
+            return { finalUrl: window.location.href, passVisible };
+          })
+          .catch(() => ({ finalUrl: page.url(), passVisible: false }))
+      : null;
+
+    let authVerification: AuthVerificationResult | undefined;
+    if (hasAuthSession && authConfig) {
+      const finalUrl = postAuthLanding?.finalUrl || page.url() || normalizedUrl;
+      const targetWasLogin = /\/(?:log-?in|sign-?in|auth)/i.test(parsed.pathname);
+      const bouncedToLogin =
+        !targetWasLogin && /\/(?:log-?in|sign-?in|auth)(?:[/?#]|$)/i.test(new URL(finalUrl).pathname);
+      const hasPassGate = Boolean(postAuthLanding?.passVisible);
+      const authApiFailed = failedRequests.some((r) => r.status === 401 || r.status === 403);
+      const storageCount =
+        Object.keys(transferredLocalStorage).length +
+        Object.keys(transferredSessionStorage).length;
+
+      if (authConfig.mode === "form") {
+        if (!formLoginOutcome || !formLoginOutcome.foundForm) {
+          authVerification = {
+            attempted: true,
+            mode: "form",
+            status: "failed",
+            finalUrl,
+            cookiesApplied: desktopCookiesAfterLogin.length,
+            message:
+              "Could not find a visible email/password login form on the login URL. Try providing the direct Login page URL or use Session Cookie.",
+          };
+        } else if (!formLoginOutcome.submittedForm) {
+          authVerification = {
+            attempted: true,
+            mode: "form",
+            status: "failed",
+            finalUrl,
+            cookiesApplied: desktopCookiesAfterLogin.length,
+            message:
+              "Found the email/username field, but no password step appeared (site may use magic links, OAuth-only, or CAPTCHA).",
+          };
+        } else if (formLoginOutcome.loginErrorText || bouncedToLogin || hasPassGate) {
+          authVerification = {
+            attempted: true,
+            mode: "form",
+            status: "failed",
+            finalUrl,
+            cookiesApplied: desktopCookiesAfterLogin.length,
+            message: formLoginOutcome.loginErrorText
+              ? `Sign-in returned an error (${formLoginOutcome.loginErrorText}).`
+              : `Submitted credentials, but the target stayed on or redirected back to a sign-in gate (${finalUrl}).`,
+          };
+        } else {
+          authVerification = {
+            attempted: true,
+            mode: "form",
+            status: "verified",
+            finalUrl,
+            cookiesApplied: desktopCookiesAfterLogin.length,
+            message: `Signed in cleanly and loaded ${finalUrl} (${desktopCookiesAfterLogin.length} cookie(s), ${storageCount} storage key(s)).`,
+          };
+        }
+      } else if (authConfig.mode === "cookie") {
+        if (appliedCookieCount === 0) {
+          authVerification = {
+            attempted: true,
+            mode: "cookie",
+            status: "failed",
+            finalUrl,
+            cookiesApplied: 0,
+            message: "No valid name=value pairs were parsed from the provided Cookie header.",
+          };
+        } else if (bouncedToLogin || hasPassGate || authApiFailed) {
+          authVerification = {
+            attempted: true,
+            mode: "cookie",
+            status: bouncedToLogin || hasPassGate ? "failed" : "uncertain",
+            finalUrl,
+            cookiesApplied: appliedCookieCount,
+            message: `Applied ${appliedCookieCount} cookie(s), but ${bouncedToLogin || hasPassGate ? "the target still rendered a login wall" : "some protected requests returned 401/403"} at ${finalUrl}.`,
+          };
+        } else {
+          authVerification = {
+            attempted: true,
+            mode: "cookie",
+            status: "verified",
+            finalUrl,
+            cookiesApplied: appliedCookieCount,
+            message: `Applied ${appliedCookieCount} session cookie(s) and loaded ${finalUrl}.`,
+          };
+        }
+      } else if (authConfig.mode === "bearer") {
+        if (bouncedToLogin || hasPassGate || authApiFailed) {
+          authVerification = {
+            attempted: true,
+            mode: "bearer",
+            status: bouncedToLogin || hasPassGate ? "failed" : "uncertain",
+            finalUrl,
+            message: `Attached Bearer token to ${parsed.origin}, but ${bouncedToLogin || hasPassGate ? "the page still rendered a sign-in gate (site may require session cookies instead of a Bearer header)" : "API calls returned 401/403"}.`,
+          };
+        } else {
+          authVerification = {
+            attempted: true,
+            mode: "bearer",
+            status: "verified",
+            finalUrl,
+            message: `Attached Bearer Authorization header for ${parsed.origin} and loaded ${finalUrl}.`,
+          };
+        }
+      }
+    }
 
     // Capture full-page vertical screenshot (scroll-stitched)
     images.desktopfull = await page
@@ -1548,16 +1896,30 @@ export async function runPlaywrightAudit(
       });
     }
     const mobilePage = await mobileContext.newPage();
-    if (Object.keys(transferredLocalStorage).length > 0) {
-      await mobilePage.addInitScript((entries) => {
-        try {
-          for (const [k, v] of Object.entries(entries)) {
-            localStorage.setItem(k, v);
+    if (
+      Object.keys(transferredLocalStorage).length > 0 ||
+      Object.keys(transferredSessionStorage).length > 0
+    ) {
+      await mobilePage.addInitScript(
+        ({ origin, localEntries, sessionEntries }) => {
+          try {
+            if (window.location.origin !== origin) return;
+            for (const [k, v] of Object.entries(localEntries)) {
+              localStorage.setItem(k, v);
+            }
+            for (const [k, v] of Object.entries(sessionEntries)) {
+              sessionStorage.setItem(k, v);
+            }
+          } catch {
+            // ignore
           }
-        } catch {
-          // ignore
+        },
+        {
+          origin: transferredStorageOrigin,
+          localEntries: transferredLocalStorage,
+          sessionEntries: transferredSessionStorage,
         }
-      }, transferredLocalStorage);
+      );
     }
     await mobilePage.addInitScript(() => {
       const w = window as unknown as { __ssMobileLcp?: number };
@@ -1758,6 +2120,7 @@ export async function runPlaywrightAudit(
       iframeBlocked: iframeCheck.blocked,
       iframeBlockReason: iframeCheck.reason,
       authenticatedVisit: hasAuthSession,
+      authVerification,
     };
   } finally {
     await browser.close();
