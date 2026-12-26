@@ -8,11 +8,12 @@ import {
   slugifyReportName,
   updateRequest,
 } from "@/lib/storage";
-import type { ReportData, ReviewRequestRecord } from "@/types/review";
+import type { AuditAuthConfig, ReportData, ReviewRequestRecord } from "@/types/review";
 
 async function tryRenderWorkerAudit(
   record: ReviewRequestRecord,
-  advanceStage: (stage: string) => Promise<void>
+  advanceStage: (stage: string) => Promise<void>,
+  authConfig?: AuditAuthConfig
 ): Promise<AuditArtifacts | null> {
   const workerUrl = process.env.RENDER_WORKER_URL?.trim().replace(/\/$/, "");
   if (!workerUrl) return null;
@@ -30,6 +31,7 @@ async function tryRenderWorkerAudit(
         url: record.url,
         category: record.siteCategory,
         focusQuestion: record.focusQuestion,
+        ...(authConfig ? { authConfig } : {}),
       }),
       signal: AbortSignal.timeout(95000),
     });
@@ -58,7 +60,8 @@ async function tryRenderWorkerAudit(
 }
 
 export async function runReviewPipeline(
-  record: ReviewRequestRecord
+  record: ReviewRequestRecord,
+  authConfig?: AuditAuthConfig
 ): Promise<ReportData | null> {
   const completedStages: string[] = [];
   let currentStage = "Launching headless browser";
@@ -85,7 +88,7 @@ export async function runReviewPipeline(
     let earlyHeroUrl: string | undefined;
     let workerOrigin: "render" | "vercel" = "vercel";
 
-    let artifacts = await tryRenderWorkerAudit(record, advanceStage);
+    let artifacts = await tryRenderWorkerAudit(record, advanceStage, authConfig);
     if (artifacts) {
       workerOrigin = "render";
       if (artifacts.images.desktop10) {
@@ -113,7 +116,8 @@ export async function runReviewPipeline(
               previewImageUrl: earlyHeroUrl,
             });
           }
-        }
+        },
+        authConfig
       );
     }
 

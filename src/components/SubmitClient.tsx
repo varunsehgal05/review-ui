@@ -11,6 +11,7 @@ import {
 } from "@/lib/firebase-client";
 import type {
   ApiKeyRecord,
+  AuditAuthConfig,
   ReportData,
   ReviewLevel,
   ReviewRequestRecord,
@@ -120,6 +121,15 @@ export function SubmitClient({
   const [formError, setFormError] = useState<string | null>(null);
   const [monitorNotice, setMonitorNotice] = useState<string | null>(null);
   const [monitorActionId, setMonitorActionId] = useState<string | null>(null);
+
+  // Ephemeral Post-Login Audit Session state (never stored in DB)
+  const [useAuthAudit, setUseAuthAudit] = useState(false);
+  const [authAuditMode, setAuthAuditMode] = useState<"form" | "cookie" | "bearer">("form");
+  const [authLoginUrl, setAuthLoginUrl] = useState("");
+  const [authLoginEmail, setAuthLoginEmail] = useState("");
+  const [authLoginPassword, setAuthLoginPassword] = useState("");
+  const [authCookieHeader, setAuthCookieHeader] = useState("");
+  const [authBearerToken, setAuthBearerToken] = useState("");
 
   // Lists & polling
   const [requests, setRequests] = useState<ReviewRequestRecord[]>(initialRequests);
@@ -368,6 +378,28 @@ export function SubmitClient({
     setMonitorNotice(null);
     setSubmitting(true);
     try {
+      let authConfig: AuditAuthConfig | undefined;
+      if (useAuthAudit) {
+        if (authAuditMode === "form" && authLoginEmail.trim() && authLoginPassword) {
+          authConfig = {
+            mode: "form",
+            loginUrl: authLoginUrl.trim() || undefined,
+            loginEmail: authLoginEmail.trim(),
+            loginPassword: authLoginPassword,
+          };
+        } else if (authAuditMode === "cookie" && authCookieHeader.trim()) {
+          authConfig = {
+            mode: "cookie",
+            cookieHeader: authCookieHeader.trim(),
+          };
+        } else if (authAuditMode === "bearer" && authBearerToken.trim()) {
+          authConfig = {
+            mode: "bearer",
+            bearerToken: authBearerToken.trim(),
+          };
+        }
+      }
+
       const res = await fetch("/api/reviews", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -378,6 +410,7 @@ export function SubmitClient({
           targetRole,
           focusQuestion,
           previousReportSlug: initialRereviewSlug,
+          ...(authConfig ? { authConfig } : {}),
         }),
       });
       const data = (await res.json()) as {
@@ -1289,6 +1322,103 @@ export function SubmitClient({
                       placeholder="Is my contribution clear in the first case study? Does the pricing section make sense?"
                       className="w-full rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-4 py-3 text-[15px] text-[#141b33] placeholder:text-[#8690a9]"
                     />
+                  </div>
+
+                  {/* Optional Post-Login Session Audit */}
+                  <div className="rounded-[12px] border border-[#cbd0de] bg-[#faf9f4] p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-eyebrow text-[#394982]">
+                          OPTIONAL · AUDIT A LOGGED-IN PAGE
+                        </span>
+                        <p className="text-[12px] text-[#4a5572]">
+                          Sign in to dashboards or protected member pages before auditing. Credentials stay in RAM only.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        aria-expanded={useAuthAudit}
+                        onClick={() => setUseAuthAudit((v) => !v)}
+                        className={`rounded-full px-3.5 py-1.5 text-[12px] font-medium border cursor-pointer transition-colors ${
+                          useAuthAudit
+                            ? "bg-[#141b33] text-[#f5d565] border-[#141b33]"
+                            : "bg-[#fffefa] text-[#141b33] border-[#cbd0de] hover:bg-[#eef1f8]"
+                        }`}
+                      >
+                        {useAuthAudit ? "Post-login enabled ✓" : "+ Add login session"}
+                      </button>
+                    </div>
+
+                    {useAuthAudit && (
+                      <div className="space-y-3 pt-2 border-t border-[#e5e8f1]">
+                        <div className="grid grid-cols-3 rounded-full bg-[#eef1f8] p-1 text-[12px] font-medium">
+                          {(
+                            [
+                              { key: "form", label: "Test Account" },
+                              { key: "cookie", label: "Session Cookie" },
+                              { key: "bearer", label: "Bearer Token" },
+                            ] as const
+                          ).map((m) => (
+                            <button
+                              key={m.key}
+                              type="button"
+                              onClick={() => setAuthAuditMode(m.key)}
+                              className={`rounded-full py-1.5 cursor-pointer transition-colors ${
+                                authAuditMode === m.key
+                                  ? "bg-[#141b33] text-[#f5d565]"
+                                  : "text-[#4a5572] hover:text-[#141b33]"
+                              }`}
+                            >
+                              {m.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        {authAuditMode === "form" ? (
+                          <div className="space-y-2.5">
+                            <input
+                              type="text"
+                              value={authLoginUrl}
+                              onChange={(e) => setAuthLoginUrl(e.target.value)}
+                              placeholder="Login page URL (leave empty to log in on target URL)"
+                              className="w-full rounded-[8px] border border-[#cbd0de] bg-[#fffefa] px-3 py-2 text-[13px]"
+                            />
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                              <input
+                                type="text"
+                                value={authLoginEmail}
+                                onChange={(e) => setAuthLoginEmail(e.target.value)}
+                                placeholder="Test email / username"
+                                className="rounded-[8px] border border-[#cbd0de] bg-[#fffefa] px-3 py-2 text-[13px]"
+                              />
+                              <input
+                                type="password"
+                                value={authLoginPassword}
+                                onChange={(e) => setAuthLoginPassword(e.target.value)}
+                                placeholder="Test password (not saved)"
+                                className="rounded-[8px] border border-[#cbd0de] bg-[#fffefa] px-3 py-2 text-[13px]"
+                              />
+                            </div>
+                          </div>
+                        ) : authAuditMode === "cookie" ? (
+                          <textarea
+                            rows={2}
+                            value={authCookieHeader}
+                            onChange={(e) => setAuthCookieHeader(e.target.value)}
+                            placeholder="Paste session Cookie header (e.g. next-auth.session-token=abc123; theme=dark)"
+                            className="w-full rounded-[8px] border border-[#cbd0de] bg-[#fffefa] px-3 py-2 font-mono-meta text-[12px]"
+                          />
+                        ) : (
+                          <input
+                            type="text"
+                            value={authBearerToken}
+                            onChange={(e) => setAuthBearerToken(e.target.value)}
+                            placeholder="Paste Bearer JWT token (scoped strictly to target origin)"
+                            className="w-full rounded-[8px] border border-[#cbd0de] bg-[#fffefa] px-3 py-2 font-mono-meta text-[12px]"
+                          />
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   <div className="pt-2 flex flex-wrap items-center justify-between gap-4 border-t border-[#e5e8f1]">

@@ -46,6 +46,43 @@ function isBrokenExternalResponse(linkUrl, status, cfMitigated) {
   return true;
 }
 
+function isIgnorableFailedResponse(reqUrl, status, resourceType, hasAuthSession = false) {
+  if (status < 400) return true;
+  if (status === 999) return true;
+  if (String(reqUrl || "").toLowerCase().includes("favicon")) return true;
+  if (
+    status === 401 &&
+    !hasAuthSession &&
+    (resourceType === "fetch" ||
+      resourceType === "xhr" ||
+      /\/(?:api\/)?(?:auth|session|me|user|profile|account|whoami|token|verify|login)/i.test(reqUrl))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isIgnorableConsoleError(message, hasAuthSession = false) {
+  const lower = String(message || "").toLowerCase();
+  if (!hasAuthSession && lower.includes("responded with a status of 401")) return true;
+  if (lower.includes("responded with a status of 999")) return true;
+  return false;
+}
+
+function parseCookieHeader(rawCookie, targetUrl) {
+  const trimmed = String(rawCookie || "").replace(/^cookie:\s*/i, "").trim();
+  if (!trimmed) return [];
+  const results = [];
+  for (const pair of trimmed.split(/;\s*/)) {
+    const eq = pair.indexOf("=");
+    if (eq <= 0) continue;
+    const name = pair.slice(0, eq).trim();
+    const value = pair.slice(eq + 1).trim();
+    if (name && value) results.push({ name, value, url: targetUrl });
+  }
+  return results.slice(0, 30);
+}
+
 const AI_BOT_NAMES = ["GPTBot", "ClaudeBot", "PerplexityBot", "Google-Extended", "CCBot", "anthropic-ai", "OAI-SearchBot"];
 
 function parseRobotsAiBotBlocks(robotsText) {
@@ -419,13 +456,20 @@ app.post("/audit", async (req, res) => {
     }
   }
 
-  const { url, category = "other", focusQuestion = "" } = req.body || {};
+  const { url, category = "other", focusQuestion = "", authConfig } = req.body || {};
   let normalizedUrl;
   try {
     normalizedUrl = validateTargetUrl(url);
   } catch (err) {
     return res.status(400).json({ error: err instanceof Error ? err.message : "Invalid URL" });
   }
+
+  const hasAuthSession = Boolean(
+    authConfig &&
+      ((authConfig.mode === "cookie" && String(authConfig.cookieHeader || "").trim()) ||
+        (authConfig.mode === "bearer" && String(authConfig.bearerToken || "").trim()) ||
+        (authConfig.mode === "form" && String(authConfig.loginEmail || "").trim() && authConfig.loginPassword))
+  );
 
   const parsed = new URL(normalizedUrl);
   const host = parsed.hostname.replace(/^www\./, "");
@@ -492,6 +536,56 @@ app.post("/audit", async (req, res) => {
       viewport: { width: 1440, height: 900 },
       reducedMotion: "reduce",
     });
+
+    if (authConfig?.mode === "cookie" && String(authConfig.cookieHeader || "").trim()) {
+      const cookies = parseCookieHeader(authConfig.cookieHeader, normalizedUrl);
+      if (cookies.length > 0) await desktopContext.addCookies(cookies).catch(() => {});
+    }
+
+    if (authConfig?.mode === "bearer" && String(authConfig.bearerToken || "").trim()) {
+      const tokenVal = String(authConfig.bearerToken).trim().replace(/^Bearer\s+/i, "");
+      await desktopContext.route(`${parsed.origin}/**`, async (route) => {
+        await route.continue({
+          headers: { ...route.request().headers(), authorization: `Bearer ${tokenVal}` },
+        });
+      });
+    }
+
+    let transferredLocalStorage = {};
+    if (authConfig?.mode === "form" && String(authConfig.loginEmail || "").trim() && authConfig.loginPassword) {
+      const loginTarget = validateTargetUrl(authConfig.loginUrl || normalizedUrl);
+      const loginPage = await desktopContext.newPage();
+      try {
+        await loginPage.goto(loginTarget, { waitUntil: "domcontentloaded", timeout: 20000 });
+        await loginPage.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
+        const emailField = loginPage.locator('input[type="email"], input[name*="email" i], input[name*="user" i], input[autocomplete="username"], input[type="text"]').first();
+        const passField = loginPage.locator('input[type="password"]').first();
+        if (await emailField.isVisible().catch(() => false)) await emailField.fill(String(authConfig.loginEmail).trim());
+        if (await passField.isVisible().catch(() => false)) {
+          await passField.fill(String(authConfig.loginPassword));
+          const btn = loginPage.locator('button[type="submit"], input[type="submit"], button:has-text("Sign in"), button:has-text("Log in"), button:has-text("Login"), button:has-text("Continue")').first();
+          if (await btn.isVisible().catch(() => false)) await btn.click({ timeout: 4000 }).catch(() => {});
+          else await passField.press("Enter").catch(() => {});
+          await loginPage.waitForLoadState("networkidle", { timeout: 6000 }).catch(() => {});
+          await loginPage.waitForTimeout(1500);
+          transferredLocalStorage = await loginPage.evaluate(() => {
+            const out = {};
+            for (let i = 0; i < localStorage.length; i++) {
+              const k = localStorage.key(i);
+              if (k) out[k] = localStorage.getItem(k) || "";
+            }
+            return out;
+          }).catch(() => ({}));
+        }
+      } catch {} finally {
+        await loginPage.close().catch(() => {});
+      }
+    }
+
+    const desktopCookiesAfterLogin = hasAuthSession
+      ? await desktopContext.cookies().catch(() => [])
+      : [];
+
     const page = await desktopContext.newPage();
 
     const consoleErrors = [];
@@ -504,7 +598,9 @@ app.post("/audit", async (req, res) => {
     page.on("console", (msg) => {
       if (msg.type() === "error" && consoleErrors.length < 8) {
         const txt = msg.text().replace(/\s+/g, " ").trim().slice(0, 160);
-        if (txt && !consoleErrors.includes(txt)) consoleErrors.push(txt);
+        if (txt && !isIgnorableConsoleError(txt, hasAuthSession) && !consoleErrors.includes(txt)) {
+          consoleErrors.push(txt);
+        }
       }
     });
     page.on("pageerror", (err) => {
@@ -522,7 +618,7 @@ app.post("/audit", async (req, res) => {
           oversizedImages.push({ url: reqUrl.slice(0, 120), kb: Math.round(len / 1024) });
         }
       }
-      if (status >= 400 && status !== 999 && !reqUrl.includes("favicon") && failedRequests.length < 8) {
+      if (!isIgnorableFailedResponse(reqUrl, status, resourceType, hasAuthSession) && failedRequests.length < 8) {
         failedRequests.push({ url: reqUrl.slice(0, 120), status, resourceType });
       }
     });
@@ -864,7 +960,25 @@ app.post("/audit", async (req, res) => {
     await desktopContext.close();
 
     const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    if (desktopCookiesAfterLogin.length > 0) {
+      await mobileContext.addCookies(desktopCookiesAfterLogin).catch(() => {});
+    }
+    if (authConfig?.mode === "bearer" && String(authConfig.bearerToken || "").trim()) {
+      const tokenVal = String(authConfig.bearerToken).trim().replace(/^Bearer\s+/i, "");
+      await mobileContext.route(`${parsed.origin}/**`, async (route) => {
+        await route.continue({
+          headers: { ...route.request().headers(), authorization: `Bearer ${tokenVal}` },
+        });
+      });
+    }
     const mobilePage = await mobileContext.newPage();
+    if (Object.keys(transferredLocalStorage).length > 0) {
+      await mobilePage.addInitScript((entries) => {
+        try {
+          for (const [k, v] of Object.entries(entries)) localStorage.setItem(k, v);
+        } catch {}
+      }, transferredLocalStorage);
+    }
     await mobilePage.addInitScript(() => {
       window.__ssMobileLcp = 0;
       try {
@@ -980,6 +1094,7 @@ app.post("/audit", async (req, res) => {
         aiDiscovery,
         iframeBlocked,
         iframeBlockReason,
+        authenticatedVisit: hasAuthSession,
       },
       imagesBase64,
     });

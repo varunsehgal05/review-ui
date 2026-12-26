@@ -6,6 +6,7 @@ import type {
   AgentModeData,
   AgentModeKey,
   AiDiscoverySignals,
+  AuditAuthConfig,
   AxeViolationSummary,
   LinkHealthMetrics,
   MobileUxMetrics,
@@ -88,6 +89,7 @@ export interface AuditArtifacts {
   aiDiscovery: AiDiscoverySignals;
   iframeBlocked?: boolean;
   iframeBlockReason?: string;
+  authenticatedVisit?: boolean;
 }
 
 export function detectIframeBlockFromHeaders(headers: {
@@ -164,6 +166,64 @@ export function isBrokenExternalResponse(
   }
 
   return true;
+}
+
+export function isIgnorableFailedResponse(
+  reqUrl: string,
+  status: number,
+  resourceType: string,
+  hasAuthSession = false
+): boolean {
+  if (status < 400) return true;
+  if (status === 999) return true;
+  if (reqUrl.toLowerCase().includes("favicon")) return true;
+  // Unauthenticated visits to SPAs routinely hit 401 on background session/me probes
+  if (
+    status === 401 &&
+    !hasAuthSession &&
+    (resourceType === "fetch" ||
+      resourceType === "xhr" ||
+      /\/(?:api\/)?(?:auth|session|me|user|profile|account|whoami|token|verify|login)/i.test(
+        reqUrl
+      ))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isIgnorableConsoleError(
+  message: string,
+  hasAuthSession = false
+): boolean {
+  const lower = message.toLowerCase();
+  if (!hasAuthSession && lower.includes("responded with a status of 401")) {
+    return true;
+  }
+  if (lower.includes("responded with a status of 999")) {
+    return true;
+  }
+  return false;
+}
+
+export function parseCookieHeader(
+  rawCookie: string,
+  targetUrl: string
+): Array<{ name: string; value: string; url: string }> {
+  const trimmed = rawCookie.replace(/^cookie:\s*/i, "").trim();
+  if (!trimmed) return [];
+  const pairs = trimmed.split(/;\s*/);
+  const results: Array<{ name: string; value: string; url: string }> = [];
+  for (const pair of pairs) {
+    const eq = pair.indexOf("=");
+    if (eq <= 0) continue;
+    const name = pair.slice(0, eq).trim();
+    const value = pair.slice(eq + 1).trim();
+    if (name && value) {
+      results.push({ name, value, url: targetUrl });
+    }
+  }
+  return results.slice(0, 30);
 }
 
 const AI_BOT_NAMES = [
@@ -679,12 +739,19 @@ export async function runPlaywrightAudit(
   category: SiteCategory,
   onStage?: (stage: string) => Promise<void>,
   focusQuestion = "",
-  onPreview?: (heroJpeg: Buffer) => Promise<void>
+  onPreview?: (heroJpeg: Buffer) => Promise<void>,
+  authConfig?: AuditAuthConfig
 ): Promise<AuditArtifacts> {
   const normalizedUrl = validateTargetUrl(rawUrl);
   const parsed = new URL(normalizedUrl);
   const host = parsed.hostname.replace(/^www\./, "");
   const images: Record<string, Buffer> = {};
+  const hasAuthSession = Boolean(
+    authConfig &&
+      ((authConfig.mode === "cookie" && authConfig.cookieHeader?.trim()) ||
+        (authConfig.mode === "bearer" && authConfig.bearerToken?.trim()) ||
+        (authConfig.mode === "form" && authConfig.loginEmail?.trim() && authConfig.loginPassword))
+  );
 
   await onStage?.("Fetching initial HTML");
   const rawSignals = await fetchRawHtmlSignals(normalizedUrl);
@@ -710,12 +777,88 @@ export async function runPlaywrightAudit(
       await noJsContext.close();
     }
 
-    // 2. Desktop 1440x900 live context (with reducedMotion check)
-    await onStage?.("Opening site on Desktop (1440×900)");
+    // 2. Desktop 1440x900 live context (with reducedMotion check & optional Post-Login session)
+    await onStage?.(
+      hasAuthSession
+        ? "Applying post-login session on Desktop (1440×900)"
+        : "Opening site on Desktop (1440×900)"
+    );
     const desktopContext = await browser.newContext({
       viewport: { width: 1440, height: 900 },
       reducedMotion: "reduce",
     });
+
+    if (authConfig?.mode === "cookie" && authConfig.cookieHeader?.trim()) {
+      const cookies = parseCookieHeader(authConfig.cookieHeader, normalizedUrl);
+      if (cookies.length > 0) {
+        await desktopContext.addCookies(cookies).catch(() => {});
+      }
+    }
+
+    if (authConfig?.mode === "bearer" && authConfig.bearerToken?.trim()) {
+      const tokenVal = authConfig.bearerToken.trim().replace(/^Bearer\s+/i, "");
+      await desktopContext.route(`${parsed.origin}/**`, async (route) => {
+        const headers = {
+          ...route.request().headers(),
+          authorization: `Bearer ${tokenVal}`,
+        };
+        await route.continue({ headers });
+      });
+    }
+
+    let transferredLocalStorage: Record<string, string> = {};
+    if (
+      authConfig?.mode === "form" &&
+      authConfig.loginEmail?.trim() &&
+      authConfig.loginPassword
+    ) {
+      await onStage?.("Signing in with temporary test credentials");
+      const loginTarget = validateTargetUrl(authConfig.loginUrl || normalizedUrl);
+      const loginPage = await desktopContext.newPage();
+      try {
+        await loginPage.goto(loginTarget, { waitUntil: "domcontentloaded", timeout: 20000 });
+        await loginPage.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
+        const emailField = loginPage
+          .locator('input[type="email"], input[name*="email" i], input[name*="user" i], input[autocomplete="username"], input[type="text"]')
+          .first();
+        const passField = loginPage.locator('input[type="password"]').first();
+        if (await emailField.isVisible().catch(() => false)) {
+          await emailField.fill(authConfig.loginEmail.trim());
+        }
+        if (await passField.isVisible().catch(() => false)) {
+          await passField.fill(authConfig.loginPassword);
+          const submitBtn = loginPage
+            .locator('button[type="submit"], input[type="submit"], button:has-text("Sign in"), button:has-text("Log in"), button:has-text("Login"), button:has-text("Continue")')
+            .first();
+          if (await submitBtn.isVisible().catch(() => false)) {
+            await submitBtn.click({ timeout: 4000 }).catch(() => {});
+          } else {
+            await passField.press("Enter").catch(() => {});
+          }
+          await loginPage.waitForLoadState("networkidle", { timeout: 6000 }).catch(() => {});
+          await loginPage.waitForTimeout(1500);
+          transferredLocalStorage = await loginPage
+            .evaluate(() => {
+              const out: Record<string, string> = {};
+              for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (k) out[k] = localStorage.getItem(k) || "";
+              }
+              return out;
+            })
+            .catch(() => ({}));
+        }
+      } catch {
+        // continue to target URL even if auto-login selector differed
+      } finally {
+        await loginPage.close().catch(() => {});
+      }
+    }
+
+    const desktopCookiesAfterLogin = hasAuthSession
+      ? await desktopContext.cookies().catch(() => [])
+      : [];
+
     const page = await desktopContext.newPage();
 
     // Track runtime console errors, uncaught page errors, failed network responses, and transfer weight
@@ -729,7 +872,11 @@ export async function runPlaywrightAudit(
     page.on("console", (msg) => {
       if (msg.type() === "error" && consoleErrors.length < 8) {
         const text = msg.text().replace(/\s+/g, " ").trim().slice(0, 160);
-        if (text && !consoleErrors.includes(text)) {
+        if (
+          text &&
+          !isIgnorableConsoleError(text, hasAuthSession) &&
+          !consoleErrors.includes(text)
+        ) {
           consoleErrors.push(text);
         }
       }
@@ -759,7 +906,10 @@ export async function runPlaywrightAudit(
           });
         }
       }
-      if (status >= 400 && status !== 999 && !reqUrl.includes("favicon") && failedRequests.length < 8) {
+      if (
+        !isIgnorableFailedResponse(reqUrl, status, resourceType, hasAuthSession) &&
+        failedRequests.length < 8
+      ) {
         failedRequests.push({
           url: reqUrl.slice(0, 120),
           status,
@@ -1377,14 +1527,38 @@ export async function runPlaywrightAudit(
     }
     await desktopContext.close();
 
-    // 3. Mobile 390x844 context (with realistic 4x CPU throttling probe)
+    // 3. Mobile 390x844 context (with realistic 4x CPU throttling probe + synced auth state)
     await onStage?.("Testing Mobile layout (390×844)");
     const mobileContext = await browser.newContext({
       viewport: { width: 390, height: 844 },
       hasTouch: true,
       isMobile: true,
     });
+    if (desktopCookiesAfterLogin.length > 0) {
+      await mobileContext.addCookies(desktopCookiesAfterLogin).catch(() => {});
+    }
+    if (authConfig?.mode === "bearer" && authConfig.bearerToken?.trim()) {
+      const tokenVal = authConfig.bearerToken.trim().replace(/^Bearer\s+/i, "");
+      await mobileContext.route(`${parsed.origin}/**`, async (route) => {
+        const headers = {
+          ...route.request().headers(),
+          authorization: `Bearer ${tokenVal}`,
+        };
+        await route.continue({ headers });
+      });
+    }
     const mobilePage = await mobileContext.newPage();
+    if (Object.keys(transferredLocalStorage).length > 0) {
+      await mobilePage.addInitScript((entries) => {
+        try {
+          for (const [k, v] of Object.entries(entries)) {
+            localStorage.setItem(k, v);
+          }
+        } catch {
+          // ignore
+        }
+      }, transferredLocalStorage);
+    }
     await mobilePage.addInitScript(() => {
       const w = window as unknown as { __ssMobileLcp?: number };
       w.__ssMobileLcp = 0;
@@ -1583,6 +1757,7 @@ export async function runPlaywrightAudit(
       aiDiscovery,
       iframeBlocked: iframeCheck.blocked,
       iframeBlockReason: iframeCheck.reason,
+      authenticatedVisit: hasAuthSession,
     };
   } finally {
     await browser.close();

@@ -5,6 +5,9 @@ import {
   computeWebAiReadinessScore,
   detectIframeBlockFromHeaders,
   isBrokenExternalResponse,
+  isIgnorableConsoleError,
+  isIgnorableFailedResponse,
+  parseCookieHeader,
   parseRobotsAiBotBlocks,
   validateTargetUrl,
 } from "@/lib/auditor";
@@ -265,5 +268,44 @@ Allow: /
     expect(computeOverallScores(strongBeginner, 6, "beginner").grade).toBe("A");
     expect(computeOverallScores(strongBeginner, 6, "flagship").grade).toBe("B");
     expect(computeOverallScores(starter, 4, "flagship").grade).toBe("C");
+  });
+
+  it("ignores expected 401 auth-endpoint probes on anonymous audits while catching real errors and parsing cookies", () => {
+    expect(
+      isIgnorableFailedResponse("https://app.example.com/api/auth/session", 401, "fetch", false)
+    ).toBe(true);
+    expect(
+      isIgnorableFailedResponse("https://app.example.com/api/me", 401, "xhr", false)
+    ).toBe(true);
+    // When authenticated session IS configured, 401 SHOULD be flagged!
+    expect(
+      isIgnorableFailedResponse("https://app.example.com/api/auth/session", 401, "fetch", true)
+    ).toBe(false);
+    // 404 or 500 is never ignored
+    expect(
+      isIgnorableFailedResponse("https://app.example.com/api/auth/session", 500, "fetch", false)
+    ).toBe(false);
+
+    expect(
+      isIgnorableConsoleError(
+        "Failed to load resource: the server responded with a status of 401 ()",
+        false
+      )
+    ).toBe(true);
+    expect(
+      isIgnorableConsoleError(
+        "Failed to load resource: the server responded with a status of 401 ()",
+        true
+      )
+    ).toBe(false);
+
+    const parsedCookies = parseCookieHeader(
+      "Cookie: session=abc123; theme=dark",
+      "https://app.example.com/dashboard"
+    );
+    expect(parsedCookies).toEqual([
+      { name: "session", value: "abc123", url: "https://app.example.com/dashboard" },
+      { name: "theme", value: "dark", url: "https://app.example.com/dashboard" },
+    ]);
   });
 });

@@ -1099,6 +1099,7 @@ export async function generateReportFromAudit(params: {
       recommendedJsonLd,
       iframeBlocked: artifacts.iframeBlocked,
       iframeBlockReason: artifacts.iframeBlockReason,
+      authenticatedVisit: artifacts.authenticatedVisit,
     },
   };
 }

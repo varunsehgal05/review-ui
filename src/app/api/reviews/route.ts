@@ -12,7 +12,12 @@ import {
   listSharedReportsForEmail,
   saveRequest,
 } from "@/lib/storage";
-import type { ReviewRequestRecord, ReviewLevel, SiteCategory } from "@/types/review";
+import type {
+  AuditAuthConfig,
+  ReviewLevel,
+  ReviewRequestRecord,
+  SiteCategory,
+} from "@/types/review";
 
 export const maxDuration = 300;
 
@@ -60,6 +65,7 @@ export async function POST(request: Request) {
       targetRole?: string;
       focusQuestion?: string;
       previousReportSlug?: string;
+      authConfig?: AuditAuthConfig;
     };
 
     const normalizedUrl = validateTargetUrl(body.url || "");
@@ -71,6 +77,34 @@ export async function POST(request: Request) {
       : "intermediate";
     const targetRole = (body.targetRole || "").trim().slice(0, 80);
     const focusQuestion = (body.focusQuestion || "").trim().slice(0, 500);
+
+    let sanitizedAuth: AuditAuthConfig | undefined;
+    if (body.authConfig && typeof body.authConfig === "object") {
+      if (body.authConfig.mode === "cookie" && body.authConfig.cookieHeader?.trim()) {
+        sanitizedAuth = {
+          mode: "cookie",
+          cookieHeader: body.authConfig.cookieHeader.trim().slice(0, 4000),
+        };
+      } else if (body.authConfig.mode === "bearer" && body.authConfig.bearerToken?.trim()) {
+        sanitizedAuth = {
+          mode: "bearer",
+          bearerToken: body.authConfig.bearerToken.trim().slice(0, 2000),
+        };
+      } else if (
+        body.authConfig.mode === "form" &&
+        body.authConfig.loginEmail?.trim() &&
+        body.authConfig.loginPassword
+      ) {
+        sanitizedAuth = {
+          mode: "form",
+          loginUrl: body.authConfig.loginUrl?.trim()
+            ? validateTargetUrl(body.authConfig.loginUrl)
+            : normalizedUrl,
+          loginEmail: body.authConfig.loginEmail.trim().slice(0, 160),
+          loginPassword: String(body.authConfig.loginPassword).slice(0, 200),
+        };
+      }
+    }
 
     let version = 1;
     let previousReportSlug: string | undefined;
@@ -89,6 +123,7 @@ export async function POST(request: Request) {
       url: normalizedUrl,
       siteCategory,
       reviewLevel,
+      authenticatedVisit: Boolean(sanitizedAuth),
       targetRole: targetRole || "General visitor",
       focusQuestion,
       status: "New",
@@ -102,8 +137,9 @@ export async function POST(request: Request) {
     await saveRequest(record);
 
     // Keep serverless container alive on Vercel Fluid Compute until Playwright + AI audit finishes
+    // Pass sanitizedAuth purely in memory so credentials are never saved to MongoDB/Postgres
     after(async () => {
-      await runReviewPipeline(record);
+      await runReviewPipeline(record, sanitizedAuth);
     });
 
     return NextResponse.json({ request: record }, { status: 201 });

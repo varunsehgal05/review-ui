@@ -2,6 +2,15 @@ export type SiteCategory = "portfolio" | "saas" | "landing" | "webapp" | "other"
 
 export type ReviewLevel = "beginner" | "intermediate" | "senior" | "flagship";
 
+export interface AuditAuthConfig {
+  mode: "cookie" | "bearer" | "form";
+  cookieHeader?: string;
+  bearerToken?: string;
+  loginUrl?: string;
+  loginEmail?: string;
+  loginPassword?: string;
+}
+
 export type ReviewStatus =
   | "New"
   | "Reviewing"
@@ -185,6 +194,7 @@ export interface ScheduledMonitor {
   url: string;
   siteCategory: SiteCategory;
   reviewLevel?: ReviewLevel;
+  authenticatedVisit?: boolean;
   targetRole: string;
   frequency: "daily" | "weekly";
   enabled: boolean;
@@ -288,6 +298,7 @@ export interface ReportData {
     storageBackend?: "mongodb" | "postgres" | "local";
     iframeBlocked?: boolean;
     iframeBlockReason?: string;
+    authenticatedVisit?: boolean;
   };
 }
 
@@ -306,6 +317,7 @@ export interface ReviewRequestRecord {
   url: string;
   siteCategory: SiteCategory;
   reviewLevel?: ReviewLevel;
+  authenticatedVisit?: boolean;
   targetRole: string;
   focusQuestion: string;
   status: ReviewStatus;

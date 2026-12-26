@@ -648,6 +648,11 @@ export function ReportView({
                     {report.reviewLevel} level
                   </span>
                 )}
+                {report.diagnostics.authenticatedVisit && (
+                  <span className="rounded-full bg-[#eef7f3] border border-[#b9decb] text-[#245c4b] px-2.5 py-0.5 font-mono-meta text-[11px] uppercase">
+                    Post-login session
+                  </span>
+                )}
                 <span className="rounded-full bg-[#eef1f8] border border-[#cbd0de] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#141b33]">
                   Desktop {report.diagnostics.scores?.desktopScore ?? sumRubric(report, "desktop")}/10
                 </span>
