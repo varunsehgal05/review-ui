@@ -25,6 +25,7 @@ export default async function SubmitPage({
     url?: string;
     previousSlug?: string;
     callbackUrl?: string;
+    auditDepth?: string;
   }>;
 }) {
   const session = await auth();
@@ -58,6 +59,7 @@ export default async function SubmitPage({
       initialApiKeys={apiKeys}
       initialRereviewUrl={params.rereviewUrl || params.url}
       initialRereviewSlug={params.previousSlug}
+      initialAuditDepth={params.auditDepth === "standard" ? "standard" : "full"}
     />
   );
 }

@@ -36,6 +36,7 @@ interface SubmitClientProps {
   initialApiKeys?: ApiKeyRecord[];
   initialRereviewUrl?: string;
   initialRereviewSlug?: string;
+  initialAuditDepth?: "standard" | "full";
 }
 
 const CATEGORIES: Array<{ value: SiteCategory; label: string }> = [
@@ -91,6 +92,7 @@ export function SubmitClient({
   initialApiKeys = [],
   initialRereviewUrl = "",
   initialRereviewSlug,
+  initialAuditDepth = "full",
 }: SubmitClientProps) {
   const router = useRouter();
   const safeCallback =
@@ -116,6 +118,7 @@ export function SubmitClient({
   const [url, setUrl] = useState(initialRereviewUrl);
   const [siteCategory, setSiteCategory] = useState<SiteCategory>("portfolio");
   const [reviewLevel, setReviewLevel] = useState<ReviewLevel>("intermediate");
+  const [auditDepth, setAuditDepth] = useState<"standard" | "full">(initialAuditDepth);
   const [targetRole, setTargetRole] = useState("");
   const [focusQuestion, setFocusQuestion] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -446,6 +449,7 @@ export function SubmitClient({
           url,
           siteCategory,
           reviewLevel,
+          auditDepth,
           targetRole,
           focusQuestion,
           previousReportSlug: initialRereviewSlug,
@@ -1392,6 +1396,45 @@ export function SubmitClient({
                     </div>
                     <p className="font-mono-meta text-[11px] text-[#4a5572]">
                       {REVIEW_LEVELS.find((l) => l.value === reviewLevel)?.hint}
+                    </p>
+                  </div>
+
+                  <div className="space-y-2">
+                    <span className="block font-eyebrow text-[#394982]">
+                      Audit coverage depth
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        aria-pressed={auditDepth === "full"}
+                        onClick={() => setAuditDepth("full")}
+                        className={`btn-interactive rounded-full px-4 py-1.5 text-[13px] font-medium border cursor-pointer ${
+                          auditDepth === "full"
+                            ? "bg-[#141b33] text-[#f5d565] border-[#141b33]"
+                            : "bg-[#faf9f4] text-[#141b33] border-[#cbd0de] hover:bg-[#eef1f8]"
+                        }`}
+                      >
+                        {auditDepth === "full"
+                          ? "A–Z Full Audit (All apps, tabs & buttons) ✓"
+                          : "A–Z Full Audit (All apps, tabs & buttons)"}
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={auditDepth === "standard"}
+                        onClick={() => setAuditDepth("standard")}
+                        className={`btn-interactive rounded-full px-4 py-1.5 text-[13px] font-medium border cursor-pointer ${
+                          auditDepth === "standard"
+                            ? "bg-[#141b33] text-[#faf9f4] border-[#141b33]"
+                            : "bg-[#faf9f4] text-[#141b33] border-[#cbd0de] hover:bg-[#eef1f8]"
+                        }`}
+                      >
+                        Quick focus scan
+                      </button>
+                    </div>
+                    <p className="font-mono-meta text-[11px] text-[#4a5572]">
+                      {auditDepth === "full"
+                        ? "Clicks through visible apps, dock icons, sidebar tabs, project folders, and buttons A–Z to verify responsiveness and unlock hidden content."
+                        : "Tests up to 10 key interactive controls for a faster overview."}
                     </p>
                   </div>
 

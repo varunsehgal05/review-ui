@@ -657,7 +657,7 @@ app.post("/audit", async (req, res) => {
     }
   }
 
-  const { url, category = "other", focusQuestion = "", authConfig } = req.body || {};
+  const { url, category = "other", focusQuestion = "", auditDepth = "full", authConfig } = req.body || {};
   let normalizedUrl;
   try {
     normalizedUrl = validateTargetUrl(url);
@@ -1046,42 +1046,374 @@ app.post("/audit", async (req, res) => {
       }
     }
 
+    // A-to-Z Full Interactive Explorer (visits apps, tabs, dock icons, folders, buttons & routes)
     let interactiveSignals = renderedSignals;
     let escapeClosedModal = null;
     const journeyPages = [normalizedUrl];
+    const isFullAtoZ = auditDepth !== "standard";
 
-    const trigger = page
-      .locator("main a, main button, article a, [role='button'], section a")
-      .filter({ hasNotText: /^(sign in|log in|login|subscribe|skip)/i })
-      .first();
-    if (await trigger.isVisible().catch(() => false)) {
-      const beforeUrl = page.url();
-      await trigger.click({ timeout: 3000 }).catch(() => {});
-      await page.waitForTimeout(900);
-      if (page.url() !== beforeUrl && !journeyPages.includes(page.url())) journeyPages.push(page.url());
-      images.desktopproject = await page.screenshot({ type: "jpeg", quality: 84 });
-      const hasDialog = await page.locator('[role="dialog"], dialog[open], [aria-modal="true"]').first().isVisible().catch(() => false);
-      if (hasDialog) {
-        await page.keyboard.press("Escape").catch(() => {});
-        await page.waitForTimeout(250);
-        const stillOpen = await page.locator('[role="dialog"], dialog[open], [aria-modal="true"]').first().isVisible().catch(() => false);
-        escapeClosedModal = !stillOpen;
+    const discoverInteractiveControls = async () => {
+      return page
+        .evaluate((baseOrigin) => {
+          document.querySelectorAll("[data-ss-probe]").forEach((el) => el.removeAttribute("data-ss-probe"));
+          const els = Array.from(
+            document.querySelectorAll(
+              'a[href], button, [role="tab"], [role="button"], [role="menuitem"], summary, [aria-expanded], [aria-controls], [data-app], [data-tab], [onclick]'
+            )
+          );
+          const rawItems = [];
+          const seenKeys = new Set();
+
+          for (const el of els) {
+            if (el.disabled) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width < 10 || r.height < 10) continue;
+            const st = window.getComputedStyle(el);
+            if (st.visibility === "hidden" || st.display === "none" || st.opacity === "0") continue;
+
+            const href = (el.getAttribute("href") || "").trim();
+            if (/^(mailto:|tel:|javascript:)/i.test(href)) continue;
+
+            const imgAlt = el.querySelector("img")?.getAttribute("alt") || "";
+            const svgTitle = el.querySelector("svg title")?.textContent || "";
+            const rawText =
+              el.innerText ||
+              el.getAttribute("aria-label") ||
+              el.getAttribute("title") ||
+              el.getAttribute("data-app") ||
+              el.getAttribute("data-tab") ||
+              imgAlt ||
+              svgTitle ||
+              "";
+            const label = rawText.replace(/\s+/g, " ").trim().slice(0, 46);
+            if (!label && !href) continue;
+            const displayLabel = label || href.slice(0, 40) || "Icon control";
+
+            if (
+              /^(skip|skip intro|accept cookies)$/i.test(displayLabel) ||
+              /\b(sign out|log out|logout|delete account|unsubscribe)\b/i.test(displayLabel)
+            ) {
+              continue;
+            }
+
+            let kind = "button";
+            const role = (el.getAttribute("role") || "").toLowerCase();
+            const inTabList = Boolean(el.closest('[role="tablist"], aside, [class*="sidebar" i]'));
+            const inDock = Boolean(el.closest('[class*="dock" i], [class*="taskbar" i], [data-dock]'));
+
+            if (
+              el.hasAttribute("data-app") ||
+              inDock ||
+              /\b(open|inspect|code|vscode|terminal|figma|notepad|resume|pdf|folder|project|brief|music|mail|explorer|app|showcase)\b/i.test(
+                displayLabel
+              )
+            ) {
+              kind = "app";
+            } else if (
+              role === "tab" ||
+              el.hasAttribute("aria-selected") ||
+              el.hasAttribute("data-tab") ||
+              (el.tagName === "BUTTON" && inTabList)
+            ) {
+              kind = "tab";
+            } else if (el.tagName === "A" && href && href !== "#") {
+              if (el.href && el.href.startsWith(baseOrigin)) kind = "route";
+            }
+
+            const dedupeKey = `${kind}:${displayLabel.toLowerCase()}:${href.slice(0, 80)}`;
+            if (seenKeys.has(dedupeKey)) continue;
+            seenKeys.add(dedupeKey);
+
+            const probeId = rawItems.length;
+            el.setAttribute("data-ss-probe", String(probeId));
+            rawItems.push({ probeId, label: displayLabel, kind, href });
+          }
+          return rawItems;
+        }, parsed.origin)
+        .catch(() => []);
+    };
+
+    const allDiscovered = await discoverInteractiveControls();
+    const buckets = {
+      app: allDiscovered.filter((i) => i.kind === "app"),
+      tab: allDiscovered.filter((i) => i.kind === "tab"),
+      button: allDiscovered.filter((i) => i.kind === "button"),
+      route: allDiscovered.filter((i) => i.kind === "route"),
+    };
+    const orderedQueue = [];
+    const maxItems = isFullAtoZ ? 22 : 10;
+    while (orderedQueue.length < maxItems) {
+      let addedAny = false;
+      for (const k of ["app", "tab", "button", "route"]) {
+        const next = buckets[k].shift();
+        if (next) {
+          orderedQueue.push(next);
+          addedAny = true;
+          if (orderedQueue.length >= maxItems) break;
+        }
       }
-      await page.evaluate(() => window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.5, 950), behavior: "instant" }));
-      await page.waitForTimeout(450);
-      images.desktop30 = await page.screenshot({ type: "jpeg", quality: 82 });
-      images.desktopcase = images.desktop30;
-      interactiveSignals = await extractFromPage(page);
-      if (page.url() !== beforeUrl) {
-        await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 15000 }).catch(() => {});
-      }
-    } else {
-      await page.evaluate(() => window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.72, 1600), behavior: "instant" }));
-      await page.waitForTimeout(450);
-      images.desktopproject = images.desktop20;
-      images.desktop30 = await page.screenshot({ type: "jpeg", quality: 82 });
-      images.desktopcase = images.desktop30;
+      if (!addedAny) break;
     }
+
+    const aToZItems = [];
+    const baselineLines = new Set(
+      renderedSignals.textSample
+        .split(/(?<=[.!?])\s+|\n+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 6)
+    );
+    const aggregatedTexts = [renderedSignals.textSample.slice(0, 900)];
+    const seenNewChunks = new Set();
+    const aggregatedHeadings = new Set(renderedSignals.headings);
+    const aggregatedLinks = [];
+    const aToZDeadline = Date.now() + (isFullAtoZ ? 24000 : 11000);
+    let capturedProjectShot = false;
+    let capturedDeepShot = false;
+
+    for (const item of orderedQueue) {
+      if (Date.now() > aToZDeadline) break;
+
+      if (page.url() !== normalizedUrl) {
+        await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 12000 }).catch(() => {});
+        await page.waitForTimeout(350);
+        await discoverInteractiveControls();
+      }
+
+      const openModalClose = page
+        .locator('[role="dialog"] button[aria-label*="close" i], [role="dialog"] button:has-text("Close"), [role="dialog"] button:has-text("×"), dialog[open] button:has-text("Close")')
+        .first();
+      if (await openModalClose.isVisible().catch(() => false)) {
+        await openModalClose.click({ timeout: 1200 }).catch(() => {});
+        await page.waitForTimeout(200);
+      }
+
+      const loc = page.locator(`[data-ss-probe="${item.probeId}"]`).first();
+      if (!(await loc.isVisible().catch(() => false))) continue;
+
+      await loc.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => {});
+
+      const beforeSnap = await page
+        .evaluate(() => {
+          const txt = (document.body?.innerText || "").replace(/\s+/g, " ").trim();
+          const heads = Array.from(document.querySelectorAll("h1, h2, h3"))
+            .map((h) => h.innerText?.trim())
+            .filter(Boolean)
+            .slice(0, 6)
+            .join("|");
+          const dialogs = Array.from(
+            document.querySelectorAll('[role="dialog"], dialog[open], [aria-modal="true"], [data-window]')
+          ).filter((d) => {
+            const rect = d.getBoundingClientRect();
+            const st = window.getComputedStyle(d);
+            return rect.width > 0 && rect.height > 0 && st.display !== "none" && st.visibility !== "hidden";
+          }).length;
+          return { url: window.location.href, len: txt.length, sig: `${txt.slice(0, 180)}::${txt.slice(-180)}`, heads, dialogs };
+        })
+        .catch(() => null);
+      if (!beforeSnap) continue;
+
+      const beforeErrCount = consoleErrors.length + failedRequests.length;
+      const beforeAriaSelected = await loc.getAttribute("aria-selected", { timeout: 200 }).catch(() => null);
+      const beforeAriaExpanded = await loc.getAttribute("aria-expanded", { timeout: 200 }).catch(() => null);
+      const popupPromise = desktopContext.waitForEvent("page", { timeout: 650 }).catch(() => null);
+
+      let clickErr = "";
+      try {
+        await loc.click({ timeout: 2200 });
+      } catch (err) {
+        clickErr = err instanceof Error ? err.message.slice(0, 80) : "click intercepted";
+      }
+
+      await page.waitForTimeout(380);
+      const popupPage = await popupPromise;
+
+      if (popupPage) {
+        const popUrl = popupPage.url();
+        await popupPage.close().catch(() => {});
+        aToZItems.push({
+          label: item.label,
+          kind: item.kind,
+          outcome: "external_tab",
+          detail: popUrl ? `Opened new tab → ${popUrl.slice(0, 80)}` : "Opened external browser tab",
+          urlAfter: popUrl || undefined,
+          responsive: true,
+        });
+        continue;
+      }
+
+      const afterSnap = await page
+        .evaluate(() => {
+          const txt = (document.body?.innerText || "").replace(/\s+/g, " ").trim();
+          const heads = Array.from(document.querySelectorAll("h1, h2, h3"))
+            .map((h) => h.innerText?.trim())
+            .filter(Boolean);
+          const links = Array.from(document.querySelectorAll("a[href]")).map((a) => ({
+            href: a.getAttribute("href") || "",
+            text: (a.innerText || "").replace(/\s+/g, " ").trim(),
+          }));
+          const dialogs = Array.from(
+            document.querySelectorAll('[role="dialog"], dialog[open], [aria-modal="true"], [data-window]')
+          ).filter((d) => {
+            const rect = d.getBoundingClientRect();
+            const st = window.getComputedStyle(d);
+            return rect.width > 0 && rect.height > 0 && st.display !== "none" && st.visibility !== "hidden";
+          }).length;
+          return {
+            url: window.location.href,
+            len: txt.length,
+            sig: `${txt.slice(0, 180)}::${txt.slice(-180)}`,
+            headsJoined: heads.slice(0, 6).join("|"),
+            headings: heads.slice(0, 10),
+            links: links.slice(0, 20),
+            txtSample: txt.slice(0, 1400),
+            dialogs,
+          };
+        })
+        .catch(() => null);
+
+      const afterErrCount = consoleErrors.length + failedRequests.length;
+      const sameOriginUrl = afterSnap && afterSnap.url === beforeSnap.url;
+      const afterAriaSelected = sameOriginUrl
+        ? await loc.getAttribute("aria-selected", { timeout: 200 }).catch(() => null)
+        : null;
+      const afterAriaExpanded = sameOriginUrl
+        ? await loc.getAttribute("aria-expanded", { timeout: 200 }).catch(() => null)
+        : null;
+
+      let outcome = "no_op";
+      let detail = "Clicked without observable URL, dialog, or text change";
+      let responsive = false;
+
+      if (clickErr && (!afterSnap || (afterSnap.url === beforeSnap.url && afterSnap.sig === beforeSnap.sig))) {
+        outcome = "error";
+        detail = `Click blocked or failed (${clickErr})`;
+      } else if (afterErrCount > beforeErrCount) {
+        outcome = "error";
+        detail = "Triggered a console or network >=400 error on click";
+      } else if (afterSnap) {
+        const rawDialogTxt = await page
+          .evaluate(() => {
+            const modalEls = Array.from(
+              document.querySelectorAll('[role="dialog"], dialog[open], [aria-modal="true"], [data-window]')
+            ).filter((d) => {
+              const rect = d.getBoundingClientRect();
+              const st = window.getComputedStyle(d);
+              return rect.width > 0 && rect.height > 0 && st.display !== "none" && st.visibility !== "hidden";
+            });
+            return modalEls.map((m) => m.innerText || "").join(" ").replace(/\s+/g, " ").trim();
+          })
+          .catch(() => "");
+
+        for (const h of afterSnap.headings) aggregatedHeadings.add(h);
+        for (const l of afterSnap.links) aggregatedLinks.push(l);
+        const candidateSource = rawDialogTxt || afterSnap.txtSample;
+        if (candidateSource) {
+          const freshParts = candidateSource
+            .split(/(?<=[.!?])\s+|\n+/)
+            .map((s) => s.trim())
+            .filter((s) => s.length >= 6 && !baselineLines.has(s) && !seenNewChunks.has(s));
+          for (const part of freshParts) {
+            seenNewChunks.add(part);
+            aggregatedTexts.push(part);
+          }
+          if (freshParts.length === 0 && afterSnap.sig !== beforeSnap.sig) {
+            const compact = candidateSource.slice(0, 320);
+            if (!seenNewChunks.has(compact)) {
+              seenNewChunks.add(compact);
+              aggregatedTexts.push(compact);
+            }
+          }
+        }
+
+        if (afterSnap.url !== beforeSnap.url) {
+          outcome = "navigated";
+          responsive = true;
+          detail = `Navigated to ${afterSnap.url.slice(0, 80)}`;
+          if (!journeyPages.includes(afterSnap.url)) journeyPages.push(afterSnap.url);
+        } else if (afterSnap.dialogs > beforeSnap.dialogs) {
+          outcome = "opened_view";
+          responsive = true;
+          detail = `Opened dialog/window (${afterSnap.headings[0] || "interactive overlay"})`;
+          if (escapeClosedModal === null) {
+            await page.keyboard.press("Escape").catch(() => {});
+            await page.waitForTimeout(250);
+            const stillOpen = await page.locator('[role="dialog"], dialog[open], [aria-modal="true"]').first().isVisible().catch(() => false);
+            escapeClosedModal = !stillOpen;
+          }
+        } else if (
+          afterSnap.headsJoined !== beforeSnap.heads ||
+          afterSnap.sig !== beforeSnap.sig ||
+          Math.abs(afterSnap.len - beforeSnap.len) > 20 ||
+          afterAriaSelected !== beforeAriaSelected ||
+          afterAriaExpanded !== beforeAriaExpanded
+        ) {
+          outcome = "switched_state";
+          responsive = true;
+          detail = `Updated view (${afterSnap.headings[0]?.slice(0, 44) || `${afterSnap.len} chars visible`})`;
+        }
+
+        if (responsive && !capturedProjectShot && (item.kind === "app" || item.kind === "tab")) {
+          images.desktopproject = await page.screenshot({ type: "jpeg", quality: 84 }).catch(() => images.desktop20);
+          capturedProjectShot = true;
+        } else if (responsive && capturedProjectShot && !capturedDeepShot && aToZItems.length >= 2) {
+          images.desktop30 = await page.screenshot({ type: "jpeg", quality: 82 }).catch(() => images.desktopproject);
+          images.desktopcase = images.desktop30;
+          capturedDeepShot = true;
+        }
+      }
+
+      aToZItems.push({
+        label: item.label,
+        kind: item.kind,
+        outcome,
+        detail,
+        urlAfter: afterSnap?.url && afterSnap.url !== beforeSnap.url ? afterSnap.url : undefined,
+        responsive,
+      });
+
+      if (afterSnap && afterSnap.dialogs > beforeSnap.dialogs) {
+        await page.keyboard.press("Escape").catch(() => {});
+        await page.waitForTimeout(180);
+      }
+    }
+
+    if (page.url() !== normalizedUrl) {
+      await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 12000 }).catch(() => {});
+    }
+
+    if (!capturedProjectShot) images.desktopproject = images.desktop20;
+    if (!capturedDeepShot) {
+      await page.evaluate(() => window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.68, 1450), behavior: "instant" }));
+      await page.waitForTimeout(400);
+      images.desktop30 = await page.screenshot({ type: "jpeg", quality: 82 });
+      images.desktopcase = images.desktop30;
+      await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+    }
+
+    const mergedInteractiveText = Array.from(new Set(aggregatedTexts)).join(" \n ").slice(0, 6500);
+    interactiveSignals = analyzeHtmlTextSignals(
+      "",
+      mergedInteractiveText,
+      renderedSignals.title,
+      renderedSignals.metaDescription,
+      Array.from(aggregatedHeadings).slice(0, 16),
+      aggregatedLinks
+    );
+
+    const aToZAudit = {
+      mode: isFullAtoZ ? "full_atoz" : "standard",
+      discoveredCount: allDiscovered.length,
+      testedCount: aToZItems.length,
+      workingCount: aToZItems.filter((i) => i.responsive).length,
+      noOpCount: aToZItems.filter((i) => i.outcome === "no_op").length,
+      errorCount: aToZItems.filter((i) => i.outcome === "error").length,
+      appsTested: aToZItems.filter((i) => i.kind === "app").length,
+      tabsTested: aToZItems.filter((i) => i.kind === "tab").length,
+      buttonsTested: aToZItems.filter((i) => i.kind === "button").length,
+      routesTested: aToZItems.filter((i) => i.kind === "route").length,
+      discoveredAppTextSample: mergedInteractiveText.slice(0, 600),
+      items: aToZItems,
+    };
 
     const extraAudit = await page.evaluate((baseUrl) => {
       const nav = performance.getEntriesByType("navigation")[0];
@@ -1139,6 +1471,33 @@ app.post("/audit", async (req, res) => {
       const bodyFontSizePx = Math.round(parseFloat(window.getComputedStyle(document.body).fontSize) || 16);
       const h1BodyRatio = bodyFontSizePx > 0 ? Math.round((h1FontSizePx / bodyFontSizePx) * 100) / 100 : 0;
 
+      let visualHeadingPx = h1FontSizePx;
+      let visualHeadingText = (h1El?.innerText || h1El?.textContent || "").replace(/\s+/g, " ").trim();
+      for (const el of Array.from(document.querySelectorAll('h1, h2, h3, [role="heading"]'))) {
+        const r = el.getBoundingClientRect();
+        if (r.width < 10 || r.height < 10 || r.top < 0 || r.top > 900) continue;
+        const txt = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+        if (txt.length < 6) continue;
+        const fs = Math.round(parseFloat(window.getComputedStyle(el).fontSize) || 0);
+        if (fs > visualHeadingPx) {
+          visualHeadingPx = fs;
+          visualHeadingText = txt;
+        }
+      }
+      const visualHeadingRatio = bodyFontSizePx > 0 ? Math.round((visualHeadingPx / bodyFontSizePx) * 100) / 100 : 0;
+
+      let heroSubtitleSample = "";
+      for (const el of Array.from(document.querySelectorAll("p, [class*='subtitle' i], [class*='bio' i], [class*='desc' i]"))) {
+        const r = el.getBoundingClientRect();
+        if (r.width < 40 || r.height < 12 || r.top < 0 || r.top > 880) continue;
+        const txt = (el.innerText || "").replace(/\s+/g, " ").trim();
+        if (txt.length >= 22 && txt.length <= 280) {
+          heroSubtitleSample = txt.slice(0, 120);
+          break;
+        }
+      }
+      const hasHeroSubtitle = Boolean(heroSubtitleSample);
+
       const interactiveEls = Array.from(document.querySelectorAll("a, button"));
       const aboveFoldCtaLabels = interactiveEls
         .filter((el) => {
@@ -1190,6 +1549,11 @@ app.post("/audit", async (req, res) => {
           h1FontSizePx,
           bodyFontSizePx,
           h1BodyRatio,
+          visualHeadingPx,
+          visualHeadingText: visualHeadingText.slice(0, 90),
+          visualHeadingRatio,
+          hasHeroSubtitle,
+          heroSubtitleSample,
           aboveFoldCtaCount: aboveFoldCtaLabels.length,
           aboveFoldCtaLabels: Array.from(new Set(aboveFoldCtaLabels)).slice(0, 6),
           hasLangAttr: Boolean(document.documentElement.getAttribute("lang")?.trim()),
@@ -1439,6 +1803,7 @@ app.post("/audit", async (req, res) => {
         iframeBlockReason,
         authenticatedVisit: hasAuthSession,
         authVerification,
+        aToZAudit,
       },
       imagesBase64,
     });

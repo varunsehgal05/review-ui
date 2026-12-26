@@ -342,13 +342,26 @@ function buildHeuristicCritique(
   const ctaBox = elementBoxes.find((b) => b.role === "cta");
   const featBox = elementBoxes.find((b) => b.role === "featured");
 
+  const visualPx = uxSignals.visualHeadingPx || uxSignals.h1FontSizePx;
+  const visualRatio = uxSignals.visualHeadingRatio || uxSignals.h1BodyRatio;
+  const visualText = uxSignals.visualHeadingText || renderedSignals.h1;
+  const h1IsSmallCardTag =
+    Boolean(renderedSignals.h1) &&
+    uxSignals.h1BodyRatio < 1.5 &&
+    visualRatio >= 1.5 &&
+    visualText.toLowerCase() !== renderedSignals.h1.toLowerCase();
+  const hasSubtitleAlready = Boolean(uxSignals.hasHeroSubtitle);
+  const aToZ = artifacts.aToZAudit;
+
   const lead = isSpaHeavy
     ? `What if ${artifacts.siteTitle} answered visitors before scripts finished?`
-    : uxSignals.aboveFoldCtaCount === 0
-      ? `Clear intent, yet the first screen needs a clear primary action.`
-      : renderedSignals.hasMetricsOrNumbers
-        ? `Strong proof signals — sharper visual hierarchy will lift first-visit speed.`
-        : `What if measurable proof and next steps led the first screen?`;
+    : aToZ && aToZ.noOpCount > 0
+      ? `${aToZ.workingCount}/${aToZ.testedCount} interactive controls responded, with ${aToZ.noOpCount} unresponsive control(s) to wire up.`
+      : uxSignals.aboveFoldCtaCount === 0
+        ? `Clear intent, yet the first screen needs a clear primary action.`
+        : artifacts.interactiveSignals.hasMetricsOrNumbers || renderedSignals.hasMetricsOrNumbers
+          ? `Strong proof across ${aToZ ? `${aToZ.testedCount} tested interactions` : `${artifacts.journeyPages.length} views`} — sharpen hierarchy & semantics.`
+          : `What if measurable proof and next steps led the first screen?`;
 
   const intro = focusQuestion
     ? `Reviewed for "${focusQuestion}". ${artifacts.siteTitle} reached LCP in ${webVitals.lcpMs}ms, surfaced ${uxSignals.aboveFoldCtaCount} above-the-fold actions${ctaPreview ? ` ("${ctaPreview}")` : ""}, and exposed ${renderedScore}/9 core signals (${rawScore}/9 in raw HTML).`
@@ -357,19 +370,21 @@ function buildHeuristicCritique(
   const glance = [
     {
       focus: "First visit",
-      human:
-        uxSignals.h1BodyRatio >= 1.6 && renderedSignals.h1
-          ? `H1 ("${renderedSignals.h1.slice(0, 42)}") leads at ${uxSignals.h1FontSizePx}px (${uxSignals.h1BodyRatio}× body) with ${webVitals.lcpMs}ms LCP.`
-          : `Weak heading scale (${uxSignals.h1BodyRatio || 1}× body) slows immediate visual orientation on arrival.`,
+      human: h1IsSmallCardTag
+        ? `Display headline ("${visualText.slice(0, 42)}") leads at ${visualPx}px (${visualRatio}× body) with ${webVitals.lcpMs}ms LCP; <h1> tag sits on "${renderedSignals.h1.slice(0, 24)}" (${uxSignals.h1FontSizePx}px).`
+        : visualRatio >= 1.5 && visualText
+          ? `Display heading ("${visualText.slice(0, 42)}") leads at ${visualPx}px (${visualRatio}× body) with ${webVitals.lcpMs}ms LCP.`
+          : `Weak heading scale (${visualRatio || 1}× body) slows immediate visual orientation on arrival.`,
       ai:
         rawScore <= 3
-          ? `Initial HTML exposes only ${rawScore}/9 signals; most content depends on client JavaScript.`
+          ? `Initial HTML exposes only ${rawScore}/9 signals; interactive/app exploration unlocked ${interactiveScore}/9.`
           : `Initial HTML exposes ${rawScore}/9 key signals${seoOg.ogImage ? " plus OpenGraph card metadata." : ", though og:image is missing."}`,
     },
     {
-      focus: "Navigation & links",
-      human:
-        navLabels.length >= 2
+      focus: "Apps, tabs & navigation",
+      human: aToZ
+        ? `A–Z crawl tested ${aToZ.testedCount} controls (${aToZ.appsTested} apps, ${aToZ.tabsTested} tabs, ${aToZ.buttonsTested} buttons): ${aToZ.workingCount} responded, ${aToZ.noOpCount} no-op.`
+        : navLabels.length >= 2
           ? `Top navigation exposes ${navLabels.slice(0, 4).join(", ")}; ${mobileMetrics.smallTapTargetCount} small tap targets (<44px) on mobile.`
           : `Minimal top navigation; ${mobileMetrics.smallTapTargetCount} tap targets under 44px on mobile.`,
       ai:
@@ -379,9 +394,9 @@ function buildHeuristicCritique(
     },
     {
       focus: "Action & proof",
-      human: renderedSignals.hasMetricsOrNumbers
-        ? "Concrete outcomes or metrics appear in the copy to support claims."
-        : "Visitors must infer impact because measurable proof or numbers are absent above the fold.",
+      human: artifacts.interactiveSignals.hasMetricsOrNumbers || renderedSignals.hasMetricsOrNumbers
+        ? "Concrete outcomes or metrics appear across the opened views and project copy."
+        : "Visitors must infer impact because measurable proof or numbers are absent in the opened views.",
       ai: renderedSignals.hasContact
         ? `Contact/action path is discoverable; ${linkHealth.missingAltImages} of ${linkHealth.totalImages} images miss alt text.`
         : "No direct mailto or contact route detected in rendered markup.",
@@ -391,10 +406,12 @@ function buildHeuristicCritique(
   const tasks: LlmCritiqueShape["tasks"] = [
     {
       task: rubricTasks[0],
-      desktopGrade: renderedSignals.h1 && uxSignals.h1BodyRatio >= 1.5 ? 2 : 1,
-      desktopNote: renderedSignals.h1
-        ? `H1 "${renderedSignals.h1.slice(0, 44)}" renders at ${uxSignals.h1FontSizePx}px with ${webVitals.lcpMs}ms LCP.`
-        : "Missing clear <h1> headline in the opening desktop viewport.",
+      desktopGrade: (visualText && visualRatio >= 1.5 && webVitals.lcpMs <= 3600) ? 2 : 1,
+      desktopNote: h1IsSmallCardTag
+        ? `Display headline "${visualText.slice(0, 38)}" (${visualPx}px) carries visual hierarchy alongside your existing intro copy; swap <h1> onto it from "${renderedSignals.h1.slice(0, 20)}".`
+        : visualText
+          ? `Heading "${visualText.slice(0, 44)}" renders at ${visualPx}px (${visualRatio}× body) with ${webVitals.lcpMs}ms LCP.`
+          : "Missing clear display headline in the opening desktop viewport.",
       mobileGrade: horizontalOverflowMobile ? 1 : 2,
       mobileNote: horizontalOverflowMobile
         ? "Horizontal overflow detected at 390px width; constrain wide containers."
@@ -418,13 +435,16 @@ function buildHeuristicCritique(
     {
       task: rubricTasks[2],
       desktopGrade:
-        renderedSignals.directProjectLinks >= 3 && linkHealth.brokenLinks.length === 0
+        (aToZ ? aToZ.workingCount >= 3 && aToZ.errorCount === 0 : renderedSignals.directProjectLinks >= 3) &&
+        linkHealth.brokenLinks.length === 0
           ? 2
           : 1,
       desktopNote:
         linkHealth.brokenLinks.length > 0
           ? `Broken link detected (${linkHealth.brokenLinks[0].url} → HTTP ${linkHealth.brokenLinks[0].status}).`
-          : `${renderedSignals.directProjectLinks} direct <a href> routes guide visitors deeper.`,
+          : aToZ
+            ? `Tested ${aToZ.testedCount} interactive apps, tabs & buttons: ${aToZ.workingCount} opened/switched cleanly${aToZ.noOpCount > 0 ? `, ${aToZ.noOpCount} unresponsive` : ""}.`
+            : `${renderedSignals.directProjectLinks} direct <a href> routes guide visitors deeper.`,
       mobileGrade: mobileMetrics.smallTapTargetCount <= 3 ? 2 : 1,
       mobileNote:
         mobileMetrics.smallTapTargetCount > 3
@@ -433,11 +453,18 @@ function buildHeuristicCritique(
     },
     {
       task: rubricTasks[3],
-      desktopGrade: renderedSignals.hasMetricsOrNumbers ? 2 : 1,
-      desktopNote: renderedSignals.hasMetricsOrNumbers
-        ? "Quantified proof or metric language supports credibility."
-        : "Add 1–2 measurable outcomes or before/after proof points near your headline.",
-      mobileGrade: renderedSignals.hasMetricsOrNumbers ? 2 : 1,
+      desktopGrade:
+        artifacts.interactiveSignals.hasMetricsOrNumbers || renderedSignals.hasMetricsOrNumbers
+          ? 2
+          : 1,
+      desktopNote:
+        artifacts.interactiveSignals.hasMetricsOrNumbers || renderedSignals.hasMetricsOrNumbers
+          ? `Quantified proof ("${(artifacts.interactiveSignals.metricSnippet || renderedSignals.metricSnippet || "metrics verified").slice(0, 52)}") verified across inspected views.`
+          : "Add 1–2 measurable outcomes or before/after proof points inside your featured project views.",
+      mobileGrade:
+        artifacts.interactiveSignals.hasMetricsOrNumbers || renderedSignals.hasMetricsOrNumbers
+          ? 2
+          : 1,
       mobileNote: "Concise proof cards remain readable on narrow screens.",
     },
     {
@@ -455,18 +482,31 @@ function buildHeuristicCritique(
 
   const notes: LlmCritiqueShape["notes"] = [
     {
-      title: `${rubricTasks[0]} & typographic scale`,
-      body: renderedSignals.h1
-        ? `Your H1 ("${renderedSignals.h1.slice(0, 56)}") renders at ${uxSignals.h1FontSizePx}px vs ${uxSignals.bodyFontSizePx}px body (${uxSignals.h1BodyRatio}× scale), reaching LCP in ${webVitals.lcpMs}ms.`
-        : "No top-level <h1> anchors the opening viewport, forcing visitors to scan body copy to understand what this site offers.",
-      recommendation:
-        uxSignals.h1BodyRatio < 1.8
-          ? "Increase H1 contrast/scale to at least 2× body text and pair it with a 1-line subtitle above the fold."
-          : "Keep the strong heading scale and ensure raw HTML ships the same headline before hydration.",
-      rewriteBefore: renderedSignals.h1 || "(Missing H1)",
-      rewriteAfter: renderedSignals.h1
-        ? `${renderedSignals.h1.slice(0, 48)} — built for measurable speed & clarity`
-        : `${artifacts.siteTitle}: Clear value proposition + target outcome in 8 words`,
+      title: h1IsSmallCardTag
+        ? "Semantic H1 tag vs visual hero headline"
+        : `${rubricTasks[0]} & typographic scale`,
+      body: h1IsSmallCardTag
+        ? `Your hero layout already features a clear ${visualPx}px visual headline ("${visualText.slice(0, 56)}") and supporting bio/subtitle${hasSubtitleAlready ? ` ("${(uxSignals.heroSubtitleSample || "").slice(0, 64)}…")` : ""}, but the semantic <h1> tag sits on "${renderedSignals.h1.slice(0, 32)}" at ${uxSignals.h1FontSizePx}px.`
+        : visualText
+          ? `Your display heading ("${visualText.slice(0, 56)}") renders at ${visualPx}px vs ${uxSignals.bodyFontSizePx}px body (${visualRatio}× scale)${hasSubtitleAlready ? " paired with supporting intro copy below it" : ""}, reaching LCP in ${webVitals.lcpMs}ms.`
+          : "No top-level <h1> anchors the opening viewport, forcing visitors to scan body copy to understand what this site offers.",
+      recommendation: h1IsSmallCardTag
+        ? `Keep your card/widget design as-is visually, and promote "${visualText.slice(0, 42)}" to <h1> (changing the smaller name badge to <p> or <span>) so screen readers and search engines index the main pitch first.`
+        : visualRatio < 1.8
+          ? `Increase display heading scale to at least 2× body text (${uxSignals.bodyFontSizePx * 2}px+) so the opening hierarchy pops at a glance.`
+          : webVitals.lcpMs > 2800
+            ? "Visual hierarchy and copy are strong—focus on preloading the hero asset/font to push LCP below 2,500ms."
+            : "Strong visual hierarchy and supporting copy—ensure initial SSR HTML includes the same headline before hydration.",
+      ...(h1IsSmallCardTag
+        ? {
+            codeFix: `<!-- Visually keep the same classes, swap semantic tags -->\n<span class="profile-name">${renderedSignals.h1.slice(0, 36)}</span>\n<h1 class="hero-display-title">${visualText.slice(0, 56)}</h1>`,
+          }
+        : !hasSubtitleAlready && renderedSignals.h1.split(/\s+/).length >= 4
+          ? {
+              rewriteBefore: renderedSignals.h1,
+              rewriteAfter: `${renderedSignals.h1} — built for fast, measurable outcomes`,
+            }
+          : {}),
       pinX: h1Box?.xPct ?? 28,
       pinY: h1Box?.yPct ?? 32,
       pinLabel: "H1 scale & opening clarity",
@@ -606,7 +646,8 @@ Journey pages inspected: ${JSON.stringify(artifacts.journeyPages)}
 Measured telemetry (CITE REAL NUMBERS, TEXT & SELECTORS):
 - Web Vitals: TTFB=${artifacts.webVitals.ttfbMs}ms, FCP=${artifacts.webVitals.fcpMs}ms, LCP=${artifacts.webVitals.lcpMs}ms, CLS=${artifacts.webVitals.cls}
 - Arrival hydration delta: 1s early text=${artifacts.earlyTextLength} chars -> settled=${artifacts.renderedSignals.textLength} chars
-- Typography & Desktop UX: H1=${artifacts.uxSignals.h1FontSizePx}px, Body=${artifacts.uxSignals.bodyFontSizePx}px (Ratio ${artifacts.uxSignals.h1BodyRatio}x), above-fold CTAs=${artifacts.uxSignals.aboveFoldCtaCount} (${JSON.stringify(artifacts.uxSignals.aboveFoldCtaLabels)})
+- Typography & Desktop UX: H1="${artifacts.renderedSignals.h1}" (${artifacts.uxSignals.h1FontSizePx}px), Body=${artifacts.uxSignals.bodyFontSizePx}px (Ratio ${artifacts.uxSignals.h1BodyRatio}x), Visual Largest Heading="${artifacts.uxSignals.visualHeadingText || artifacts.renderedSignals.h1}" (${artifacts.uxSignals.visualHeadingPx || artifacts.uxSignals.h1FontSizePx}px, Ratio ${artifacts.uxSignals.visualHeadingRatio || artifacts.uxSignals.h1BodyRatio}x), Has Existing Subtitle=${Boolean(artifacts.uxSignals.hasHeroSubtitle)} (${JSON.stringify(artifacts.uxSignals.heroSubtitleSample || "")}), above-fold CTAs=${artifacts.uxSignals.aboveFoldCtaCount} (${JSON.stringify(artifacts.uxSignals.aboveFoldCtaLabels)})
+- Interactive A-to-Z App/Tab/Button Crawl: ${artifacts.aToZAudit ? `mode=${artifacts.aToZAudit.mode}, discovered=${artifacts.aToZAudit.discoveredCount}, tested=${artifacts.aToZAudit.testedCount} (apps=${artifacts.aToZAudit.appsTested}, tabs=${artifacts.aToZAudit.tabsTested}, buttons=${artifacts.aToZAudit.buttonsTested}, routes=${artifacts.aToZAudit.routesTested}), working=${artifacts.aToZAudit.workingCount}, noOp=${artifacts.aToZAudit.noOpCount}, errors=${artifacts.aToZAudit.errorCount}, sample=${JSON.stringify(artifacts.aToZAudit.items.slice(0, 10).map((i) => `${i.kind}:${i.label}->${i.outcome}`))}` : "not run"}
 - Mobile (390x844) UX: overflow=${artifacts.horizontalOverflowMobile}, smallTapTargets(<44px)=${artifacts.mobileMetrics.smallTapTargetCount}/${artifacts.mobileMetrics.totalTapTargets}, smallText(<13px)=${artifacts.mobileMetrics.smallTextNodes}
 - Grounded DOM bounding-box coordinates (% x/y on Desktop 1440x900): ${JSON.stringify(artifacts.elementBoxes)}
 - Navigation links: ${JSON.stringify(artifacts.navLabels)}
@@ -633,7 +674,9 @@ Scoring anchors (BE CONSISTENT AND FAIR across Desktop & Mobile):
 - 0 (Missing): Core signal completely absent, broken flow, severe horizontal overflow, or completely unreadable on that viewport.
 
 Critical grounding rules:
-- Use the attached screenshots as visual truth for spacing and typography. NEVER claim missing word spaces (e.g. mashed words from adjacent inline/block spans) when the screenshot shows normal spaces.
+- Use the attached screenshots as visual truth for layout, spacing, and typography. NEVER claim missing word spaces when the screenshot shows normal spaces.
+- Respect creative/OS/card layouts: if Has Existing Subtitle=true OR Visual Largest Heading is larger than H1, do NOT ask the user to add a subtitle beside their name badge or invent a generic slogan; acknowledge the existing visual headline and bio/subtitle and only recommend moving the semantic <h1> tag if needed.
+- Reference what actually opened or failed during the Interactive A-to-Z crawl (apps, tabs, folders, buttons).
 - Only cite contrast failures if axe-core reports a contrast violation (${artifacts.axeDesktopViolations} desktop / ${artifacts.axeMobileViolations} mobile axe findings currently). If axe contrast issues are 0, focus your critique on information hierarchy, conversion clarity, proof, or interactive UX instead of inventing WCAG AAA or contrast nitpicks.
 - In codeFix snippets, write standard concrete CSS/HTML/ARIA properties—NEVER invent unverified CSS variables like var(--color-ink).
 - Only include rewriteBefore/rewriteAfter when proposing a genuinely stronger headline or CTA message—never for minor punctuation/spacing tweaks.
@@ -907,7 +950,7 @@ export async function generateReportFromAudit(params: {
   }));
 
   const normalizedTasks = calibrateTasks(rawTasks, {
-    hasH1: Boolean(artifacts.renderedSignals.h1),
+    hasH1: Boolean(artifacts.renderedSignals.h1 || artifacts.uxSignals.visualHeadingText),
     lcpMs: artifacts.webVitals.lcpMs,
     aboveFoldCtaCount: artifacts.uxSignals.aboveFoldCtaCount,
     horizontalOverflowMobile: artifacts.horizontalOverflowMobile,
@@ -1102,6 +1145,7 @@ export async function generateReportFromAudit(params: {
       iframeBlockReason: artifacts.iframeBlockReason,
       authenticatedVisit: artifacts.authenticatedVisit,
       authVerification: artifacts.authVerification,
+      aToZAudit: artifacts.aToZAudit,
     },
   };
 }

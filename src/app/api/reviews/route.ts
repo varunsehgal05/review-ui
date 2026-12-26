@@ -62,6 +62,7 @@ export async function POST(request: Request) {
       url?: string;
       siteCategory?: SiteCategory;
       reviewLevel?: ReviewLevel;
+      auditDepth?: "standard" | "full";
       targetRole?: string;
       focusQuestion?: string;
       previousReportSlug?: string;
@@ -75,6 +76,7 @@ export async function POST(request: Request) {
     const reviewLevel: ReviewLevel = VALID_LEVELS.includes(body.reviewLevel as ReviewLevel)
       ? (body.reviewLevel as ReviewLevel)
       : "intermediate";
+    const auditDepth: "standard" | "full" = body.auditDepth === "standard" ? "standard" : "full";
     const targetRole = (body.targetRole || "").trim().slice(0, 80);
     const focusQuestion = (body.focusQuestion || "").trim().slice(0, 500);
 
@@ -149,6 +151,7 @@ export async function POST(request: Request) {
       url: normalizedUrl,
       siteCategory,
       reviewLevel,
+      auditDepth,
       authenticatedVisit: Boolean(sanitizedAuth),
       targetRole: targetRole || "General visitor",
       focusQuestion,

@@ -154,10 +154,39 @@ export interface UxQualitySignals {
   h1FontSizePx: number;
   bodyFontSizePx: number;
   h1BodyRatio: number;
+  visualHeadingPx?: number;
+  visualHeadingText?: string;
+  visualHeadingRatio?: number;
+  hasHeroSubtitle?: boolean;
+  heroSubtitleSample?: string;
   aboveFoldCtaCount: number;
   aboveFoldCtaLabels: string[];
   hasLangAttr: boolean;
   hasViewportMeta: boolean;
+}
+
+export interface AtoZElementCheck {
+  label: string;
+  kind: "app" | "tab" | "button" | "route";
+  outcome: "opened_view" | "switched_state" | "navigated" | "external_tab" | "no_op" | "error";
+  detail: string;
+  urlAfter?: string;
+  responsive: boolean;
+}
+
+export interface AtoZAuditSummary {
+  mode: "standard" | "full_atoz";
+  discoveredCount: number;
+  testedCount: number;
+  workingCount: number;
+  noOpCount: number;
+  errorCount: number;
+  appsTested: number;
+  tabsTested: number;
+  buttonsTested: number;
+  routesTested: number;
+  discoveredAppTextSample?: string;
+  items: AtoZElementCheck[];
 }
 
 export interface MobileUxMetrics {
@@ -309,6 +338,7 @@ export interface ReportData {
     iframeBlockReason?: string;
     authenticatedVisit?: boolean;
     authVerification?: AuthVerificationResult;
+    aToZAudit?: AtoZAuditSummary;
   };
 }
 
@@ -327,6 +357,7 @@ export interface ReviewRequestRecord {
   url: string;
   siteCategory: SiteCategory;
   reviewLevel?: ReviewLevel;
+  auditDepth?: "standard" | "full";
   authenticatedVisit?: boolean;
   targetRole: string;
   focusQuestion: string;

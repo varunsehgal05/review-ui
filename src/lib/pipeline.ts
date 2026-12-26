@@ -31,9 +31,10 @@ async function tryRenderWorkerAudit(
         url: record.url,
         category: record.siteCategory,
         focusQuestion: record.focusQuestion,
+        auditDepth: record.auditDepth ?? "full",
         ...(authConfig ? { authConfig } : {}),
       }),
-      signal: AbortSignal.timeout(95000),
+      signal: AbortSignal.timeout(120000),
     });
     if (!res.ok) return null;
 
@@ -117,7 +118,8 @@ export async function runReviewPipeline(
             });
           }
         },
-        authConfig
+        authConfig,
+        record.auditDepth ?? "full"
       );
     }
 

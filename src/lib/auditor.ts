@@ -6,6 +6,8 @@ import type {
   AgentModeData,
   AgentModeKey,
   AiDiscoverySignals,
+  AtoZAuditSummary,
+  AtoZElementCheck,
   AuditAuthConfig,
   AuthVerificationResult,
   AxeViolationSummary,
@@ -92,6 +94,7 @@ export interface AuditArtifacts {
   iframeBlockReason?: string;
   authenticatedVisit?: boolean;
   authVerification?: AuthVerificationResult;
+  aToZAudit?: AtoZAuditSummary;
 }
 
 export function detectIframeBlockFromHeaders(headers: {
@@ -959,7 +962,8 @@ export async function runPlaywrightAudit(
   onStage?: (stage: string) => Promise<void>,
   focusQuestion = "",
   onPreview?: (heroJpeg: Buffer) => Promise<void>,
-  authConfig?: AuditAuthConfig
+  authConfig?: AuditAuthConfig,
+  auditDepth: "standard" | "full" = "full"
 ): Promise<AuditArtifacts> {
   const normalizedUrl = validateTargetUrl(rawUrl);
   const parsed = new URL(normalizedUrl);
@@ -1396,145 +1400,419 @@ export async function runPlaywrightAudit(
       }
     }
 
-    // Focus-aware & category-aware multi-page / interactive journey
+    // A-to-Z Full Interactive Explorer (visits apps, tabs, dock icons, folders, buttons & routes)
     let interactiveSignals = renderedSignals;
     let escapeClosedModal: boolean | null = null;
     const journeyPages: string[] = [normalizedUrl];
+    const isFullAtoZ = auditDepth === "full";
+    await onStage?.(
+      isFullAtoZ
+        ? "Running A-to-Z crawl across apps, tabs & buttons"
+        : "Exploring primary apps, tabs & interactive buttons"
+    );
 
-    const categoryRegexByType: Record<SiteCategory, RegExp> = {
-      portfolio: /case|work|project|inspect|study|design|saas|portfolio|folder/i,
-      saas: /pricing|plan|product|feature|demo|start|docs|try/i,
-      landing: /pricing|demo|feature|about|how|start|learn/i,
-      webapp: /dashboard|explore|workspace|app|docs|template/i,
-      other: /about|work|product|pricing|docs|learn|explore/i,
+    const discoverInteractiveControls = async () => {
+      return page
+        .evaluate((baseOrigin) => {
+          const prevTagged = document.querySelectorAll("[data-ss-probe]");
+          prevTagged.forEach((el) => el.removeAttribute("data-ss-probe"));
+
+          const els = Array.from(
+            document.querySelectorAll(
+              'a[href], button, [role="tab"], [role="button"], [role="menuitem"], summary, [aria-expanded], [aria-controls], [data-app], [data-tab], [onclick]'
+            )
+          ) as HTMLElement[];
+
+          const rawItems: Array<{
+            probeId: number;
+            label: string;
+            kind: "app" | "tab" | "button" | "route";
+            href: string;
+          }> = [];
+          const seenKeys = new Set<string>();
+
+          for (const el of els) {
+            if ((el as HTMLButtonElement).disabled) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width < 10 || r.height < 10) continue;
+            const st = window.getComputedStyle(el);
+            if (st.visibility === "hidden" || st.display === "none" || st.opacity === "0") continue;
+
+            const href = (el.getAttribute("href") || "").trim();
+            if (/^(mailto:|tel:|javascript:)/i.test(href)) continue;
+
+            const imgAlt = el.querySelector("img")?.getAttribute("alt") || "";
+            const svgTitle = el.querySelector("svg title")?.textContent || "";
+            const rawText =
+              el.innerText ||
+              el.getAttribute("aria-label") ||
+              el.getAttribute("title") ||
+              el.getAttribute("data-app") ||
+              el.getAttribute("data-tab") ||
+              imgAlt ||
+              svgTitle ||
+              "";
+            const label = rawText.replace(/\s+/g, " ").trim().slice(0, 46);
+            if (!label && !href) continue;
+            const displayLabel = label || href.slice(0, 40) || "Icon control";
+
+            if (
+              /^(skip|skip intro|accept cookies)$/i.test(displayLabel) ||
+              /\b(sign out|log out|logout|delete account|unsubscribe)\b/i.test(displayLabel)
+            ) {
+              continue;
+            }
+
+            let kind: "app" | "tab" | "button" | "route" = "button";
+            const role = (el.getAttribute("role") || "").toLowerCase();
+            const inTabList = Boolean(el.closest('[role="tablist"], aside, [class*="sidebar" i]'));
+            const inDock = Boolean(el.closest('[class*="dock" i], [class*="taskbar" i], [data-dock]'));
+
+            if (
+              el.hasAttribute("data-app") ||
+              inDock ||
+              /\b(open|inspect|code|vscode|terminal|figma|notepad|resume|pdf|folder|project|brief|music|mail|explorer|app|showcase)\b/i.test(
+                displayLabel
+              )
+            ) {
+              kind = "app";
+            } else if (
+              role === "tab" ||
+              el.hasAttribute("aria-selected") ||
+              el.hasAttribute("data-tab") ||
+              (el.tagName === "BUTTON" && inTabList)
+            ) {
+              kind = "tab";
+            } else if (el.tagName === "A" && href && href !== "#") {
+              const abs = (el as HTMLAnchorElement).href;
+              if (abs.startsWith(baseOrigin)) {
+                kind = "route";
+              } else {
+                kind = "button";
+              }
+            }
+
+            const dedupeKey = `${kind}:${displayLabel.toLowerCase()}:${href.slice(0, 80)}`;
+            if (seenKeys.has(dedupeKey)) continue;
+            seenKeys.add(dedupeKey);
+
+            const probeId = rawItems.length;
+            el.setAttribute("data-ss-probe", String(probeId));
+            rawItems.push({ probeId, label: displayLabel, kind, href });
+          }
+
+          return rawItems;
+        }, parsed.origin)
+        .catch(() => [] as Array<{ probeId: number; label: string; kind: "app" | "tab" | "button" | "route"; href: string }>);
     };
 
-    const focusWords = focusQuestion
-      .toLowerCase()
-      .split(/[^a-z0-9]+/)
-      .filter((w) => w.length >= 4);
-    const catPattern = categoryRegexByType[category] ?? categoryRegexByType.other;
+    const allDiscovered = await discoverInteractiveControls();
 
-    const candidateIndex = await page.evaluate(
-      ({ focusWordsList, catPatternSource }) => {
-        const catRe = new RegExp(catPatternSource, "i");
-        const els = Array.from(
-          document.querySelectorAll("main a, main button, article a, [role='button'], section a, nav a")
-        ) as HTMLElement[];
-        let bestIdx = -1;
-        let bestScore = -1;
-        els.forEach((el, idx) => {
-          const r = el.getBoundingClientRect();
-          if (r.width < 12 || r.height < 12) return;
-          const txt = `${el.innerText || ""} ${el.getAttribute("aria-label") || ""} ${el.getAttribute("href") || ""}`.trim();
-          if (!txt || /^(sign in|log in|login|subscribe|skip)/i.test(txt)) return;
-          let score = 1;
-          if (catRe.test(txt)) score += 5;
-          for (const fw of focusWordsList) {
-            if (txt.toLowerCase().includes(fw)) score += 6;
-          }
-          if (r.top > 80 && r.top < 1200) score += 2;
-          if (score > bestScore) {
-            bestScore = score;
-            bestIdx = idx;
-          }
-        });
-        return bestIdx;
-      },
-      { focusWordsList: focusWords, catPatternSource: catPattern.source }
-    );
-
-    const allCandidates = page.locator(
-      "main a, main button, article a, [role='button'], section a, nav a"
-    );
-    const candidateTrigger =
-      candidateIndex >= 0
-        ? allCandidates.nth(candidateIndex)
-        : page
-            .locator("main a, main button, article a, [role='button'], section a")
-            .filter({ hasNotText: /^(sign in|log in|login|subscribe)$/i })
-            .first();
-
-    if (await candidateTrigger.isVisible().catch(() => false)) {
-      const beforeUrl = page.url();
-      await candidateTrigger.click({ timeout: 3000 }).catch(() => {});
-      await page.waitForTimeout(1000);
-      if (page.url() !== beforeUrl && !journeyPages.includes(page.url())) {
-        journeyPages.push(page.url());
-      }
-      images.desktopproject = await page.screenshot({ type: "jpeg", quality: 84 });
-
-      // Check Escape key behavior if a modal/dialog opened
-      const hasDialog = await page
-        .locator('[role="dialog"], dialog[open], [aria-modal="true"]')
-        .first()
-        .isVisible()
-        .catch(() => false);
-      if (hasDialog) {
-        await page.keyboard.press("Escape").catch(() => {});
-        await page.waitForTimeout(300);
-        const stillOpen = await page
-          .locator('[role="dialog"], dialog[open], [aria-modal="true"]')
-          .first()
-          .isVisible()
-          .catch(() => false);
-        escapeClosedModal = !stillOpen;
-      }
-
-      // Scroll down on interactive view for desktop30 & desktopcase
-      await page.evaluate(() => {
-        window.scrollTo({
-          top: Math.min(document.body.scrollHeight * 0.5, 950),
-          behavior: "instant",
-        });
-      });
-      await page.waitForTimeout(500);
-      images.desktop30 = await page.screenshot({ type: "jpeg", quality: 82 });
-      images.desktopcase = images.desktop30;
-
-      const interactiveExtract = await extractFromPage(page);
-      interactiveSignals = interactiveExtract.signals;
-
-      if (page.url() !== beforeUrl) {
-        await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 15000 }).catch(() => {});
-      }
-
-      // Opportunistically sample one secondary conversion/docs link (pricing/about/work/docs) for journey depth
-      const secondaryHref = await page
-        .evaluate((baseOrigin) => {
-          const links = Array.from(document.querySelectorAll("a[href]")) as HTMLAnchorElement[];
-          const target = links.find((a) => {
-            if (!a.href.startsWith(baseOrigin)) return false;
-            const label = `${a.textContent || ""} ${a.pathname}`.toLowerCase();
-            return /pricing|about|work|docs|contact|case|features/.test(label);
-          });
-          return target?.href || null;
-        }, parsed.origin)
-        .catch(() => null);
-
-      if (secondaryHref && !journeyPages.includes(secondaryHref)) {
-        const subPage = await desktopContext.newPage();
-        try {
-          await subPage.goto(secondaryHref, { waitUntil: "domcontentloaded", timeout: 6000 });
-          journeyPages.push(subPage.url());
-        } catch {
-          // ignore slow secondary route
-        } finally {
-          await subPage.close().catch(() => {});
+    // Round-robin pick across apps, tabs, buttons, and routes so OS/app portfolios get full breadth
+    const buckets: Record<"app" | "tab" | "button" | "route", typeof allDiscovered> = {
+      app: allDiscovered.filter((i) => i.kind === "app"),
+      tab: allDiscovered.filter((i) => i.kind === "tab"),
+      button: allDiscovered.filter((i) => i.kind === "button"),
+      route: allDiscovered.filter((i) => i.kind === "route"),
+    };
+    const orderedQueue: typeof allDiscovered = [];
+    const maxItems = isFullAtoZ ? 22 : 10;
+    while (orderedQueue.length < maxItems) {
+      let addedAny = false;
+      for (const k of ["app", "tab", "button", "route"] as const) {
+        const next = buckets[k].shift();
+        if (next) {
+          orderedQueue.push(next);
+          addedAny = true;
+          if (orderedQueue.length >= maxItems) break;
         }
       }
-    } else {
+      if (!addedAny) break;
+    }
+
+    const aToZItems: AtoZElementCheck[] = [];
+    const baselineLines = new Set(
+      renderedSignals.textSample
+        .split(/(?<=[.!?])\s+|\n+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 6)
+    );
+    const aggregatedTexts: string[] = [renderedSignals.textSample.slice(0, 900)];
+    const seenNewChunks = new Set<string>();
+    const aggregatedHeadings = new Set<string>(renderedSignals.headings);
+    const aggregatedLinks: Array<{ href: string; text: string }> = [];
+    const aToZDeadline = Date.now() + (isFullAtoZ ? 24000 : 11000);
+    let capturedProjectShot = false;
+    let capturedDeepShot = false;
+
+    for (const item of orderedQueue) {
+      if (Date.now() > aToZDeadline) break;
+
+      if (page.url() !== normalizedUrl) {
+        await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 12000 }).catch(() => {});
+        await page.waitForTimeout(350);
+        await discoverInteractiveControls();
+      }
+
+      // Close any leftover open modal/dialog before testing the next control
+      const openModalClose = page
+        .locator('[role="dialog"] button[aria-label*="close" i], [role="dialog"] button:has-text("Close"), [role="dialog"] button:has-text("×"), dialog[open] button:has-text("Close")')
+        .first();
+      if (await openModalClose.isVisible().catch(() => false)) {
+        await openModalClose.click({ timeout: 1200 }).catch(() => {});
+        await page.waitForTimeout(200);
+      }
+
+      const loc = page.locator(`[data-ss-probe="${item.probeId}"]`).first();
+      if (!(await loc.isVisible().catch(() => false))) {
+        continue;
+      }
+
+      await loc.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => {});
+
+      const beforeSnap = await page
+        .evaluate(() => {
+          const txt = (document.body?.innerText || "").replace(/\s+/g, " ").trim();
+          const heads = Array.from(document.querySelectorAll("h1, h2, h3"))
+            .map((h) => (h as HTMLElement).innerText?.trim())
+            .filter(Boolean)
+            .slice(0, 6)
+            .join("|");
+          const dialogs = Array.from(
+            document.querySelectorAll(
+              '[role="dialog"], dialog[open], [aria-modal="true"], [data-window]'
+            )
+          ).filter((d) => {
+            const rect = d.getBoundingClientRect();
+            const st = window.getComputedStyle(d);
+            return rect.width > 0 && rect.height > 0 && st.display !== "none" && st.visibility !== "hidden";
+          }).length;
+          return {
+            url: window.location.href,
+            len: txt.length,
+            sig: `${txt.slice(0, 180)}::${txt.slice(-180)}`,
+            heads,
+            dialogs,
+          };
+        })
+        .catch(() => null);
+      if (!beforeSnap) continue;
+
+      const beforeErrCount = consoleErrors.length + failedRequests.length;
+      const beforeAriaSelected = await loc.getAttribute("aria-selected", { timeout: 200 }).catch(() => null);
+      const beforeAriaExpanded = await loc.getAttribute("aria-expanded", { timeout: 200 }).catch(() => null);
+      const popupPromise = desktopContext.waitForEvent("page", { timeout: 650 }).catch(() => null);
+
+      let clickErr = "";
+      try {
+        await loc.click({ timeout: 2200 });
+      } catch (err) {
+        clickErr = err instanceof Error ? err.message.slice(0, 80) : "click intercepted";
+      }
+
+      await page.waitForTimeout(380);
+      const popupPage = await popupPromise;
+
+      if (popupPage) {
+        const popUrl = popupPage.url();
+        await popupPage.close().catch(() => {});
+        aToZItems.push({
+          label: item.label,
+          kind: item.kind,
+          outcome: "external_tab",
+          detail: popUrl ? `Opened new tab → ${popUrl.slice(0, 80)}` : "Opened external browser tab",
+          urlAfter: popUrl || undefined,
+          responsive: true,
+        });
+        continue;
+      }
+
+      const afterSnap = await page
+        .evaluate(() => {
+          const txt = (document.body?.innerText || "").replace(/\s+/g, " ").trim();
+          const heads = Array.from(document.querySelectorAll("h1, h2, h3"))
+            .map((h) => (h as HTMLElement).innerText?.trim())
+            .filter(Boolean);
+          const links = Array.from(document.querySelectorAll("a[href]")).map((a) => ({
+            href: a.getAttribute("href") || "",
+            text: ((a as HTMLElement).innerText || "").replace(/\s+/g, " ").trim(),
+          }));
+          const dialogs = Array.from(
+            document.querySelectorAll(
+              '[role="dialog"], dialog[open], [aria-modal="true"], [data-window]'
+            )
+          ).filter((d) => {
+            const rect = d.getBoundingClientRect();
+            const st = window.getComputedStyle(d);
+            return rect.width > 0 && rect.height > 0 && st.display !== "none" && st.visibility !== "hidden";
+          }).length;
+          return {
+            url: window.location.href,
+            len: txt.length,
+            sig: `${txt.slice(0, 180)}::${txt.slice(-180)}`,
+            headsJoined: heads.slice(0, 6).join("|"),
+            headings: heads.slice(0, 10),
+            links: links.slice(0, 20),
+            txtSample: txt.slice(0, 1400),
+            dialogs,
+          };
+        })
+        .catch(() => null);
+
+      const afterErrCount = consoleErrors.length + failedRequests.length;
+      const sameOriginUrl = afterSnap && afterSnap.url === beforeSnap.url;
+      const afterAriaSelected = sameOriginUrl
+        ? await loc.getAttribute("aria-selected", { timeout: 200 }).catch(() => null)
+        : null;
+      const afterAriaExpanded = sameOriginUrl
+        ? await loc.getAttribute("aria-expanded", { timeout: 200 }).catch(() => null)
+        : null;
+
+      let outcome: AtoZElementCheck["outcome"] = "no_op";
+      let detail = "Clicked without observable URL, dialog, or text change";
+      let responsive = false;
+
+      if (clickErr && (!afterSnap || (afterSnap.url === beforeSnap.url && afterSnap.sig === beforeSnap.sig))) {
+        outcome = "error";
+        detail = `Click blocked or failed (${clickErr})`;
+      } else if (afterErrCount > beforeErrCount) {
+        outcome = "error";
+        detail = "Triggered a console or network >=400 error on click";
+      } else if (afterSnap) {
+        const rawDialogTxt = await page
+          .evaluate(() => {
+            const modalEls = Array.from(
+              document.querySelectorAll('[role="dialog"], dialog[open], [aria-modal="true"], [data-window]')
+            ).filter((d) => {
+              const rect = d.getBoundingClientRect();
+              const st = window.getComputedStyle(d);
+              return rect.width > 0 && rect.height > 0 && st.display !== "none" && st.visibility !== "hidden";
+            });
+            return modalEls.map((m) => (m as HTMLElement).innerText || "").join(" ").replace(/\s+/g, " ").trim();
+          })
+          .catch(() => "");
+
+        for (const h of afterSnap.headings) aggregatedHeadings.add(h);
+        for (const l of afterSnap.links) aggregatedLinks.push(l);
+        const candidateSource = rawDialogTxt || afterSnap.txtSample;
+        if (candidateSource) {
+          const freshParts = candidateSource
+            .split(/(?<=[.!?])\s+|\n+/)
+            .map((s) => s.trim())
+            .filter((s) => s.length >= 6 && !baselineLines.has(s) && !seenNewChunks.has(s));
+          for (const part of freshParts) {
+            seenNewChunks.add(part);
+            aggregatedTexts.push(part);
+          }
+          if (freshParts.length === 0 && afterSnap.sig !== beforeSnap.sig) {
+            const compact = candidateSource.slice(0, 320);
+            if (!seenNewChunks.has(compact)) {
+              seenNewChunks.add(compact);
+              aggregatedTexts.push(compact);
+            }
+          }
+        }
+
+        if (afterSnap.url !== beforeSnap.url) {
+          outcome = "navigated";
+          responsive = true;
+          detail = `Navigated to ${afterSnap.url.slice(0, 80)}`;
+          if (!journeyPages.includes(afterSnap.url)) journeyPages.push(afterSnap.url);
+        } else if (afterSnap.dialogs > beforeSnap.dialogs) {
+          outcome = "opened_view";
+          responsive = true;
+          detail = `Opened dialog/window (${afterSnap.headings[0] || "interactive overlay"})`;
+          if (escapeClosedModal === null) {
+            await page.keyboard.press("Escape").catch(() => {});
+            await page.waitForTimeout(250);
+            const stillOpen = await page
+              .locator('[role="dialog"], dialog[open], [aria-modal="true"]')
+              .first()
+              .isVisible()
+              .catch(() => false);
+            escapeClosedModal = !stillOpen;
+          }
+        } else if (
+          afterSnap.headsJoined !== beforeSnap.heads ||
+          afterSnap.sig !== beforeSnap.sig ||
+          Math.abs(afterSnap.len - beforeSnap.len) > 20 ||
+          afterAriaSelected !== beforeAriaSelected ||
+          afterAriaExpanded !== beforeAriaExpanded
+        ) {
+          outcome = "switched_state";
+          responsive = true;
+          detail = `Updated view (${afterSnap.headings[0]?.slice(0, 44) || `${afterSnap.len} chars visible`})`;
+        }
+
+        if (responsive && !capturedProjectShot && (item.kind === "app" || item.kind === "tab")) {
+          images.desktopproject = await page.screenshot({ type: "jpeg", quality: 84 }).catch(() => images.desktop20);
+          capturedProjectShot = true;
+        } else if (responsive && capturedProjectShot && !capturedDeepShot && aToZItems.length >= 2) {
+          images.desktop30 = await page.screenshot({ type: "jpeg", quality: 82 }).catch(() => images.desktopproject);
+          images.desktopcase = images.desktop30;
+          capturedDeepShot = true;
+        }
+      }
+
+      aToZItems.push({
+        label: item.label,
+        kind: item.kind,
+        outcome,
+        detail,
+        urlAfter: afterSnap?.url && afterSnap.url !== beforeSnap.url ? afterSnap.url : undefined,
+        responsive,
+      });
+
+      if (afterSnap && afterSnap.dialogs > beforeSnap.dialogs) {
+        await page.keyboard.press("Escape").catch(() => {});
+        await page.waitForTimeout(180);
+      }
+    }
+
+    if (page.url() !== normalizedUrl) {
+      await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 12000 }).catch(() => {});
+    }
+
+    if (!capturedProjectShot) {
+      images.desktopproject = images.desktop20;
+    }
+    if (!capturedDeepShot) {
       await page.evaluate(() => {
         window.scrollTo({
-          top: Math.min(document.body.scrollHeight * 0.72, 1600),
+          top: Math.min(document.body.scrollHeight * 0.68, 1450),
           behavior: "instant",
         });
       });
-      await page.waitForTimeout(500);
-      images.desktopproject = images.desktop20;
+      await page.waitForTimeout(400);
       images.desktop30 = await page.screenshot({ type: "jpeg", quality: 82 });
       images.desktopcase = images.desktop30;
+      await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
     }
+
+    const mergedInteractiveText = Array.from(new Set(aggregatedTexts)).join(" \n ").slice(0, 6500);
+    interactiveSignals = analyzeHtmlTextSignals(
+      renderedExtract.html,
+      mergedInteractiveText,
+      renderedSignals.title,
+      renderedSignals.metaDescription,
+      Array.from(aggregatedHeadings).slice(0, 16),
+      aggregatedLinks.length > 0 ? aggregatedLinks : []
+    );
+
+    const aToZAudit: AtoZAuditSummary = {
+      mode: isFullAtoZ ? "full_atoz" : "standard",
+      discoveredCount: allDiscovered.length,
+      testedCount: aToZItems.length,
+      workingCount: aToZItems.filter((i) => i.responsive).length,
+      noOpCount: aToZItems.filter((i) => i.outcome === "no_op").length,
+      errorCount: aToZItems.filter((i) => i.outcome === "error").length,
+      appsTested: aToZItems.filter((i) => i.kind === "app").length,
+      tabsTested: aToZItems.filter((i) => i.kind === "tab").length,
+      buttonsTested: aToZItems.filter((i) => i.kind === "button").length,
+      routesTested: aToZItems.filter((i) => i.kind === "route").length,
+      discoveredAppTextSample: mergedInteractiveText.slice(0, 600),
+      items: aToZItems,
+    };
 
     // Collect Web Vitals, SEO/OG metadata, UX signals, and image alt / link candidates
     const extraAudit = await page.evaluate((baseUrl) => {
@@ -1621,7 +1899,7 @@ export async function runPlaywrightAudit(
         .filter((h) => h.startsWith("http://") || h.startsWith("https://"));
       const uniqueHrefs = Array.from(new Set(hrefs)).slice(0, 8);
 
-      // UX quality metrics (typography ratio, above-fold CTAs, lang/viewport)
+      // UX quality metrics (typography ratio, visual display heading, nearby subtitle, CTAs, lang/viewport)
       const h1El = document.querySelector("h1");
       const h1FontSizePx = h1El
         ? Math.round(parseFloat(window.getComputedStyle(h1El).fontSize) || 0)
@@ -1633,6 +1911,41 @@ export async function runPlaywrightAudit(
         bodyFontSizePx > 0
           ? Math.round((h1FontSizePx / bodyFontSizePx) * 100) / 100
           : 0;
+
+      // Detect largest visible display heading above the fold (captures hero h2/h3 in OS/widget UIs)
+      let visualHeadingPx = h1FontSizePx;
+      let visualHeadingText = ((h1El as HTMLElement | null)?.innerText || h1El?.textContent || "")
+        .replace(/\s+/g, " ")
+        .trim();
+      for (const el of Array.from(document.querySelectorAll('h1, h2, h3, [role="heading"]')) as HTMLElement[]) {
+        const r = el.getBoundingClientRect();
+        if (r.width < 10 || r.height < 10 || r.top < 0 || r.top > 900) continue;
+        const txt = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+        if (txt.length < 6) continue;
+        const fs = Math.round(parseFloat(window.getComputedStyle(el).fontSize) || 0);
+        if (fs > visualHeadingPx) {
+          visualHeadingPx = fs;
+          visualHeadingText = txt;
+        }
+      }
+      const visualHeadingRatio =
+        bodyFontSizePx > 0
+          ? Math.round((visualHeadingPx / bodyFontSizePx) * 100) / 100
+          : 0;
+
+      // Detect whether a visible subtitle / bio / summary paragraph already sits near the opening headings
+      const subtitleCandidates = Array.from(document.querySelectorAll("p, [class*='subtitle' i], [class*='bio' i], [class*='desc' i]")) as HTMLElement[];
+      let heroSubtitleSample = "";
+      for (const el of subtitleCandidates) {
+        const r = el.getBoundingClientRect();
+        if (r.width < 40 || r.height < 12 || r.top < 0 || r.top > 880) continue;
+        const txt = (el.innerText || "").replace(/\s+/g, " ").trim();
+        if (txt.length >= 22 && txt.length <= 280) {
+          heroSubtitleSample = txt.slice(0, 120);
+          break;
+        }
+      }
+      const hasHeroSubtitle = Boolean(heroSubtitleSample);
 
       const interactiveEls = Array.from(
         document.querySelectorAll("a, button")
@@ -1715,6 +2028,11 @@ export async function runPlaywrightAudit(
           h1FontSizePx,
           bodyFontSizePx,
           h1BodyRatio,
+          visualHeadingPx,
+          visualHeadingText: visualHeadingText.slice(0, 90),
+          visualHeadingRatio,
+          hasHeroSubtitle,
+          heroSubtitleSample,
           aboveFoldCtaCount: aboveFoldCtaLabels.length,
           aboveFoldCtaLabels: Array.from(new Set(aboveFoldCtaLabels)).slice(0, 6),
           hasLangAttr,
@@ -2121,6 +2439,7 @@ export async function runPlaywrightAudit(
       iframeBlockReason: iframeCheck.reason,
       authenticatedVisit: hasAuthSession,
       authVerification,
+      aToZAudit,
     };
   } finally {
     await browser.close();

@@ -31,6 +31,7 @@ const SECTIONS = [
   { id: "arrival", label: "First visit" },
   { id: "review", label: "Human UX" },
   { id: "agents", label: "AI access" },
+  { id: "atoz", label: "A–Z Explorer" },
   { id: "plan", label: "Next steps" },
 ] as const;
 
@@ -118,6 +119,9 @@ export function ReportView({
   );
 
   const [notesState, setNotesState] = useState<DesignNote[]>(report.review.notes);
+  const [aToZFilter, setAToZFilter] = useState<
+    "all" | "app" | "tab" | "button" | "route" | "issues"
+  >("all");
   const [activeNoteIndex, setActiveNoteIndex] = useState<number>(0);
   const [stageMode, setStageMode] = useState<"screenshot" | "full" | "live">(
     "screenshot"
@@ -489,6 +493,7 @@ export function ReportView({
   const aiDiscovery = report.diagnostics.aiDiscovery;
   const recommendedLlmsTxt = report.diagnostics.recommendedLlmsTxt;
   const recommendedJsonLd = report.diagnostics.recommendedJsonLd;
+  const aToZAudit = report.diagnostics.aToZAudit;
 
   return (
     <div className="min-h-screen bg-[#faf9f4] text-[#141b33]">
@@ -532,6 +537,13 @@ export function ReportView({
                 Admin
               </Link>
             )}
+            <Link
+              href={`/submit?rereviewUrl=${encodeURIComponent(report.targetUrl)}&previousSlug=${encodeURIComponent(report.slug)}&auditDepth=full`}
+              className="hidden sm:inline-flex items-center gap-1 rounded-full border border-[#394982] bg-[#eef1f8] px-3 py-1 font-mono-meta text-[11px] text-[#394982] hover:bg-[#dfe6f5] transition-colors"
+              title="Run a fresh Full A–Z interactive re-audit across all apps, tabs & buttons"
+            >
+              <span>A–Z Re-audit ↻</span>
+            </Link>
             <Link
               href="/submit"
               className="hidden lg:inline-block text-[#4a5572] hover:text-[#141b33] underline underline-offset-4"
@@ -748,6 +760,14 @@ export function ReportView({
                   <span className="rounded-full bg-[#eef1f8] border border-[#cbd0de] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#4a5572]">
                     LCP {vitals.lcpMs}ms
                   </span>
+                )}
+                {aToZAudit && (
+                  <a
+                    href="#atoz"
+                    className="rounded-full bg-[#eef7f3] border border-[#b9decb] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#245c4b] hover:bg-[#dff1e8] no-underline"
+                  >
+                    A–Z {aToZAudit.workingCount}/{aToZAudit.testedCount} active
+                  </a>
                 )}
                 {previousReport && (() => {
                   const desktopDelta =
@@ -2075,6 +2095,137 @@ export function ReportView({
                   : ""}
               </span>
             </div>
+          </div>
+        </section>
+
+        {/* 3.5 / A-TO-Z INTERACTIVE COVERAGE EXPLORER */}
+        <section
+          id="atoz"
+          className="border-t border-[#d4d8e4] bg-[#faf9f4]"
+        >
+          <div className="wrap-editorial py-16 space-y-8">
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div className="max-w-2xl space-y-2.5">
+                <div className="font-eyebrow text-[#394982]">
+                  04 / A–Z INTERACTIVE EXPLORER · APPS, TABS &amp; BUTTONS
+                </div>
+                <h2 className="editorial-h2 text-[32px] sm:text-[40px] text-[#141b33]">
+                  Every app, tab &amp; button tested
+                </h2>
+                <p className="text-[16px] leading-[1.6] text-[#4a5572]">
+                  {aToZAudit
+                    ? `Discovered ${aToZAudit.discoveredCount} interactive controls and clicked through ${aToZAudit.testedCount} across dock apps (${aToZAudit.appsTested}), sidebar/category tabs (${aToZAudit.tabsTested}), buttons (${aToZAudit.buttonsTested}), and routes (${aToZAudit.routesTested}).`
+                    : "Run an A–Z Full Audit to click through every app, folder, tab, and button on this site."}
+                </p>
+              </div>
+
+              <Link
+                href={`/submit?rereviewUrl=${encodeURIComponent(report.targetUrl)}&previousSlug=${encodeURIComponent(report.slug)}&auditDepth=full`}
+                className="btn-interactive inline-flex items-center gap-2 rounded-full bg-[#141b33] text-[#f5d565] px-5 py-2.5 text-[13px] font-medium hover:bg-[#1f2a4d] shrink-0"
+              >
+                <span>Run Full A–Z Re-audit</span>
+                <span aria-hidden="true">↗</span>
+              </Link>
+            </div>
+
+            {aToZAudit && aToZAudit.items.length > 0 ? (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap gap-2">
+                    {(
+                      [
+                        { key: "all", label: `All (${aToZAudit.items.length})` },
+                        { key: "app", label: `Apps & Folders (${aToZAudit.appsTested})` },
+                        { key: "tab", label: `Tabs (${aToZAudit.tabsTested})` },
+                        { key: "button", label: `Buttons (${aToZAudit.buttonsTested})` },
+                        { key: "route", label: `Routes (${aToZAudit.routesTested})` },
+                        {
+                          key: "issues",
+                          label: `No-op / Errors (${aToZAudit.noOpCount + aToZAudit.errorCount})`,
+                        },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.key}
+                        type="button"
+                        onClick={() => setAToZFilter(f.key)}
+                        className={`rounded-full px-3.5 py-1 font-mono-meta text-[11px] border cursor-pointer transition-colors ${
+                          aToZFilter === f.key
+                            ? "bg-[#141b33] text-[#f5d565] border-[#141b33]"
+                            : "bg-[#fffefa] text-[#4a5572] border-[#cbd0de] hover:bg-[#eef1f8]"
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="font-mono-meta text-[12px] text-[#245c4b]">
+                    {aToZAudit.workingCount} responsive · {aToZAudit.noOpCount} no-op ·{" "}
+                    {aToZAudit.errorCount} error(s)
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {aToZAudit.items
+                    .filter((item) => {
+                      if (aToZFilter === "all") return true;
+                      if (aToZFilter === "issues") return !item.responsive;
+                      return item.kind === aToZFilter;
+                    })
+                    .map((item, idx) => {
+                      const badgeStyle =
+                        item.outcome === "error"
+                          ? "bg-[#fce8e6] text-[#963c29] border-[#e6beb7]"
+                          : item.outcome === "no_op"
+                            ? "bg-[#fef4d6] text-[#8a5612] border-[#f0d890]"
+                            : "bg-[#eef7f3] text-[#245c4b] border-[#b9decb]";
+                      const badgeLabel =
+                        item.outcome === "opened_view"
+                          ? "OPENED VIEW"
+                          : item.outcome === "switched_state"
+                            ? "SWITCHED TAB"
+                            : item.outcome === "navigated"
+                              ? "NAVIGATED"
+                              : item.outcome === "external_tab"
+                                ? "NEW TAB"
+                                : item.outcome === "error"
+                                  ? "ERROR"
+                                  : "NO-OP";
+                      return (
+                        <div
+                          key={`${item.kind}-${item.label}-${idx}`}
+                          className="rounded-[12px] border border-[#cbd0de] bg-[#fffefa] p-4 flex items-start justify-between gap-3"
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="rounded bg-[#eef1f8] px-1.5 py-0.5 font-mono-meta text-[10px] uppercase text-[#394982]">
+                                {item.kind}
+                              </span>
+                              <span className="font-medium text-[14px] text-[#141b33] truncate">
+                                {item.label}
+                              </span>
+                            </div>
+                            <p className="text-[12px] leading-[1.45] text-[#4a5572]">
+                              {item.detail}
+                            </p>
+                          </div>
+                          <span
+                            className={`rounded-full border px-2.5 py-0.5 font-mono-meta text-[10px] shrink-0 ${badgeStyle}`}
+                          >
+                            {badgeLabel}
+                          </span>
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-[12px] border border-[#cbd0de] bg-[#fffefa] p-6 text-[14px] text-[#4a5572]">
+                This report was generated before A–Z Explorer telemetry was recorded. Click{" "}
+                <strong>Run Full A–Z Re-audit ↗</strong> to inspect every app, tab, and button on{" "}
+                {report.siteHost}.
+              </div>
+            )}
           </div>
         </section>
 
