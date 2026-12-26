@@ -137,6 +137,7 @@ export async function runReviewPipeline(
       slug,
       ownerEmail: record.ownerEmail,
       category: record.siteCategory,
+      reviewLevel: record.reviewLevel,
       targetRole: record.targetRole,
       focusQuestion: record.focusQuestion,
       version: record.version,

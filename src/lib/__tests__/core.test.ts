@@ -233,4 +233,37 @@ Allow: /
     expect(merged.rendered.facts[0].evidence).toContain("Eliminates manual screenshot QA");
     expect(merged.raw.score).toBe(0);
   });
+
+  it("calibrates overall grade thresholds by reviewLevel (beginner vs flagship)", () => {
+    const mid: RubricTaskRow[] = Array.from({ length: 5 }, (_, i) => ({
+      task: `Task ${i + 1}`,
+      desktopGrade: i < 3 ? 2 : 1, // 8/10
+      desktopNote: "Ok",
+      mobileGrade: i < 2 ? 2 : 1, // 7/10
+      mobileNote: "Ok",
+    }));
+    // combinedPct = (0.8*0.45 + 0.7*0.35 + (6/9)*0.2)*100 = 73.83%
+    expect(computeOverallScores(mid, 6, "beginner").grade).toBe("B");
+    expect(computeOverallScores(mid, 6, "flagship").grade).toBe("B");
+
+    const starter: RubricTaskRow[] = Array.from({ length: 5 }, (_, i) => ({
+      task: `Task ${i + 1}`,
+      desktopGrade: 1, // 5/10
+      desktopNote: "Starter",
+      mobileGrade: i === 0 ? 2 : 1, // 6/10
+      mobileNote: "Starter",
+    }));
+    // combinedPct = (0.5*0.45 + 0.6*0.35 + (5/9)*0.2)*100 = 54.6% -> C for intermediate/flagship, borderline B for beginner; test A threshold cleanly:
+    const strongBeginner: RubricTaskRow[] = Array.from({ length: 5 }, (_, i) => ({
+      task: `Task ${i + 1}`,
+      desktopGrade: i < 3 ? 2 : 1, // 8/10
+      desktopNote: "Solid",
+      mobileGrade: i < 3 ? 2 : 1, // 8/10
+      mobileNote: "Solid",
+    }));
+    // combinedPct = (0.8*0.45 + 0.8*0.35 + (6/9)*0.2)*100 = 77.33% -> A for beginner (>=74), B for senior/flagship (<86)
+    expect(computeOverallScores(strongBeginner, 6, "beginner").grade).toBe("A");
+    expect(computeOverallScores(strongBeginner, 6, "flagship").grade).toBe("B");
+    expect(computeOverallScores(starter, 4, "flagship").grade).toBe("C");
+  });
 });

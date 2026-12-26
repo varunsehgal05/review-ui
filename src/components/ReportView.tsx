@@ -643,6 +643,11 @@ export function ReportView({
                 <span className="rounded-full bg-[#141b33] text-[#f5d565] px-3 py-0.5 font-mono-meta text-[11px] font-semibold">
                   GRADE {report.diagnostics.scores?.grade ?? "B"}
                 </span>
+                {report.reviewLevel && (
+                  <span className="rounded-full bg-[#394982] text-[#faf9f4] px-2.5 py-0.5 font-mono-meta text-[11px] uppercase">
+                    {report.reviewLevel} level
+                  </span>
+                )}
                 <span className="rounded-full bg-[#eef1f8] border border-[#cbd0de] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#141b33]">
                   Desktop {report.diagnostics.scores?.desktopScore ?? sumRubric(report, "desktop")}/10
                 </span>

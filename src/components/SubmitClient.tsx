@@ -12,6 +12,7 @@ import {
 import type {
   ApiKeyRecord,
   ReportData,
+  ReviewLevel,
   ReviewRequestRecord,
   ScheduledMonitor,
   SiteCategory,
@@ -41,6 +42,33 @@ const CATEGORIES: Array<{ value: SiteCategory; label: string }> = [
   { value: "landing", label: "Landing page" },
   { value: "webapp", label: "Web app" },
   { value: "other", label: "Any site" },
+];
+
+const REVIEW_LEVELS: Array<{
+  value: ReviewLevel;
+  label: string;
+  hint: string;
+}> = [
+  {
+    value: "beginner",
+    label: "Beginner / Student",
+    hint: "Constructive basics & forgiving grading for first portfolios or class builds.",
+  },
+  {
+    value: "intermediate",
+    label: "Mid-Level / Growing",
+    hint: "Balanced portfolio & product review for hierarchy, proof, and mobile polish.",
+  },
+  {
+    value: "senior",
+    label: "Senior / Staff",
+    hint: "Strict design systems, measurable case-study impact, and zero a11y friction.",
+  },
+  {
+    value: "flagship",
+    label: "Startup / Flagship",
+    hint: "High conversion bar, fast LCP, complete OG tags, JSON-LD & /llms.txt readiness.",
+  },
 ];
 
 type AuthTab = "signin" | "register" | "magic";
@@ -85,10 +113,13 @@ export function SubmitClient({
   // Submission state
   const [url, setUrl] = useState(initialRereviewUrl);
   const [siteCategory, setSiteCategory] = useState<SiteCategory>("portfolio");
+  const [reviewLevel, setReviewLevel] = useState<ReviewLevel>("intermediate");
   const [targetRole, setTargetRole] = useState("");
   const [focusQuestion, setFocusQuestion] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [monitorNotice, setMonitorNotice] = useState<string | null>(null);
+  const [monitorActionId, setMonitorActionId] = useState<string | null>(null);
 
   // Lists & polling
   const [requests, setRequests] = useState<ReviewRequestRecord[]>(initialRequests);
@@ -334,6 +365,7 @@ export function SubmitClient({
   async function handleReviewSubmit(e: React.FormEvent) {
     e.preventDefault();
     setFormError(null);
+    setMonitorNotice(null);
     setSubmitting(true);
     try {
       const res = await fetch("/api/reviews", {
@@ -342,6 +374,7 @@ export function SubmitClient({
         body: JSON.stringify({
           url,
           siteCategory,
+          reviewLevel,
           targetRole,
           focusQuestion,
           previousReportSlug: initialRereviewSlug,
@@ -370,8 +403,13 @@ export function SubmitClient({
   }
 
   async function handleAddMonitor() {
-    if (!url.trim()) return;
     setFormError(null);
+    setMonitorNotice(null);
+    if (!url.trim()) {
+      setFormError("Enter a website URL above first to watch it automatically.");
+      document.getElementById("site-url")?.focus();
+      return;
+    }
     setMonitorBusy(true);
     try {
       const res = await fetch("/api/monitors", {
@@ -380,6 +418,7 @@ export function SubmitClient({
         body: JSON.stringify({
           url,
           siteCategory,
+          reviewLevel,
           targetRole,
           frequency: monitorFreq,
         }),
@@ -393,8 +432,57 @@ export function SubmitClient({
         return;
       }
       setMonitors((prev) => [data.monitor!, ...prev]);
+      setMonitorNotice(
+        `Watching ${data.monitor.url} (${data.monitor.frequency} monitor) ✓`
+      );
+    } catch {
+      setFormError("Network error while saving monitor.");
     } finally {
       setMonitorBusy(false);
+    }
+  }
+
+  async function handleToggleMonitor(id: string, enabled: boolean) {
+    setMonitorActionId(id);
+    try {
+      const res = await fetch("/api/monitors", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, enabled }),
+      });
+      if (res.ok) {
+        setMonitors((prev) =>
+          prev.map((m) => (m.id === id ? { ...m, enabled } : m))
+        );
+      }
+    } finally {
+      setMonitorActionId(null);
+    }
+  }
+
+  async function handleRunMonitorNow(id: string) {
+    setFormError(null);
+    setMonitorNotice(null);
+    setMonitorActionId(id);
+    try {
+      const res = await fetch("/api/monitors", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, runNow: true }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        request?: ReviewRequestRecord;
+      };
+      if (!res.ok || !data.request) {
+        setFormError(data.error || "Could not start monitor audit.");
+        return;
+      }
+      setRequests((prev) => [data.request!, ...prev]);
+      setActiveRequestId(data.request.id);
+      setMonitorNotice("Started live monitor re-audit ✓");
+    } finally {
+      setMonitorActionId(null);
     }
   }
 
@@ -952,24 +1040,51 @@ export function SubmitClient({
                       {monitors.map((m) => (
                         <div
                           key={m.id}
-                          className="rounded-[12px] border border-[#d4d8e4] bg-[#fffefa] px-4 py-3 flex items-center justify-between gap-3"
+                          className="rounded-[12px] border border-[#d4d8e4] bg-[#fffefa] px-4 py-3 flex flex-wrap items-center justify-between gap-3"
                         >
-                          <div className="min-w-0">
-                            <div className="text-[13px] font-medium truncate">
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="text-[13px] font-medium text-[#141b33] truncate">
                               {m.url}
                             </div>
                             <div className="font-mono-meta text-[11px] text-[#4a5572]">
                               {m.frequency.toUpperCase()} ·{" "}
+                              {(m.reviewLevel || "intermediate").toUpperCase()} ·{" "}
                               {m.enabled ? "Active" : "Paused"}
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteMonitor(m.id)}
-                            className="font-mono-meta text-[11px] text-[#963c29] hover:underline cursor-pointer"
-                          >
-                            Remove
-                          </button>
+                          <div className="flex flex-wrap items-center gap-2 font-mono-meta text-[11px]">
+                            <button
+                              type="button"
+                              disabled={monitorActionId === m.id || Boolean(activeJob)}
+                              onClick={() => void handleRunMonitorNow(m.id)}
+                              className="rounded-full bg-[#141b33] text-[#f5d565] px-2.5 py-1 hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-50"
+                            >
+                              {monitorActionId === m.id ? "…" : "Run now"}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={monitorActionId === m.id}
+                              onClick={() => void handleToggleMonitor(m.id, !m.enabled)}
+                              className="rounded-full border border-[#cbd0de] px-2.5 py-1 text-[#141b33] hover:bg-[#eef1f8] cursor-pointer"
+                            >
+                              {m.enabled ? "Pause" : "Resume"}
+                            </button>
+                            {m.lastReportSlug && (
+                              <Link
+                                href={`/r/${m.lastReportSlug}`}
+                                className="text-[#394982] underline underline-offset-4"
+                              >
+                                Last ↗
+                              </Link>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteMonitor(m.id)}
+                              className="text-[#963c29] hover:underline cursor-pointer"
+                            >
+                              Remove
+                            </button>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -1054,6 +1169,15 @@ export function SubmitClient({
                     </div>
                   )}
 
+                  {monitorNotice && (
+                    <div
+                      role="status"
+                      className="rounded-[10px] border border-[#b7dccd] bg-[#e3f2ec] px-4 py-2.5 text-[13px] text-[#245c4b]"
+                    >
+                      {monitorNotice}
+                    </div>
+                  )}
+
                   <div className="space-y-2">
                     <label
                       htmlFor="site-url"
@@ -1101,6 +1225,35 @@ export function SubmitClient({
                   </div>
 
                   <div className="space-y-2">
+                    <span className="block font-eyebrow text-[#394982]">
+                      Review bar / experience level
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {REVIEW_LEVELS.map((lvl) => {
+                        const active = reviewLevel === lvl.value;
+                        return (
+                          <button
+                            key={lvl.value}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setReviewLevel(lvl.value)}
+                            className={`rounded-full px-4 py-1.5 text-[13px] font-medium border transition-colors cursor-pointer ${
+                              active
+                                ? "bg-[#394982] text-[#faf9f4] border-[#394982]"
+                                : "bg-[#faf9f4] text-[#141b33] border-[#cbd0de] hover:bg-[#eef1f8]"
+                            }`}
+                          >
+                            {lvl.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="font-mono-meta text-[11px] text-[#4a5572]">
+                      {REVIEW_LEVELS.find((l) => l.value === reviewLevel)?.hint}
+                    </p>
+                  </div>
+
+                  <div className="space-y-2">
                     <label
                       htmlFor="target-role"
                       className="block font-eyebrow text-[#394982]"
@@ -1138,24 +1291,25 @@ export function SubmitClient({
                     />
                   </div>
 
-                  <div className="pt-2 flex flex-wrap items-center justify-between gap-4">
-                    <div className="flex flex-wrap items-center gap-2">
+                  <div className="pt-2 flex flex-wrap items-center justify-between gap-4 border-t border-[#e5e8f1]">
+                    <div className="flex flex-wrap items-center gap-2 pt-2">
                       <select
                         aria-label="Monitor cadence"
                         value={monitorFreq}
                         onChange={(e) =>
                           setMonitorFreq(e.target.value as "daily" | "weekly")
                         }
-                        className="rounded-full border border-[#cbd0de] bg-[#faf9f4] px-3 py-2 text-[12px]"
+                        className="rounded-full border border-[#cbd0de] bg-[#faf9f4] px-3.5 py-2 text-[12px] text-[#141b33]"
                       >
                         <option value="weekly">Weekly monitor</option>
                         <option value="daily">Daily monitor</option>
                       </select>
                       <button
                         type="button"
-                        disabled={monitorBusy || !url.trim()}
+                        disabled={monitorBusy}
                         onClick={() => void handleAddMonitor()}
-                        className="rounded-full border border-[#141b33] px-4 py-2 text-[13px] font-medium text-[#141b33] hover:bg-[#eef1f8] cursor-pointer disabled:opacity-50"
+                        title="Save this URL to run automated regression checks"
+                        className="rounded-full border border-[#141b33] bg-[#eef1f8] px-4 py-2 text-[13px] font-medium text-[#141b33] hover:bg-[#dfe6f5] transition-colors cursor-pointer disabled:opacity-60"
                       >
                         {monitorBusy ? "Saving..." : "+ Watch URL"}
                       </button>

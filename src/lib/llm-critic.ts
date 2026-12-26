@@ -7,6 +7,7 @@ import type {
   OverallScores,
   PinPoint,
   ReportData,
+  ReviewLevel,
   RubricTaskRow,
   SiteCategory,
 } from "@/types/review";
@@ -54,9 +55,28 @@ const RUBRIC_BY_CATEGORY: Record<SiteCategory, string[]> = {
   other: ["First look", "Clarity & hierarchy", "Navigation", "Evidence & proof", "Follow-up"],
 };
 
+export const REVIEW_LEVEL_LABELS: Record<ReviewLevel, string> = {
+  beginner: "Beginner / Student",
+  intermediate: "Mid-Level / Growing",
+  senior: "Senior / Staff",
+  flagship: "Startup / Flagship",
+};
+
+const REVIEW_LEVEL_GUIDANCE: Record<ReviewLevel, string> = {
+  beginner:
+    "Beginner / Student level: Judge fairly for an early-career builder or student project. Encourage good fundamentals (clear H1, readable layout, direct project links) and explain technical improvements gently without harsh enterprise penalties.",
+  intermediate:
+    "Mid-Level / Growing level: Expect solid UX hierarchy, clean responsive layout, working primary flows, clear value prop, and actionable case study or product proof.",
+  senior:
+    "Senior / Staff level: Apply a high craft standard—expect quantified impact, sharp architectural/UX decisions, sub-2s performance, zero accessibility friction, and strong server-rendered AI extractability.",
+  flagship:
+    "Startup / Flagship launch level: Strict production bar—expect instant 3-second positioning, conversion-focused CTAs, social proof, clean OpenGraph + Schema.org JSON-LD + /llms.txt readiness, and zero console/asset errors.",
+};
+
 export function computeOverallScores(
   tasks: RubricTaskRow[],
-  aiLoadedScore: number
+  aiLoadedScore: number,
+  reviewLevel: ReviewLevel = "intermediate"
 ): OverallScores {
   const desktopScore = tasks.reduce((sum, t) => sum + (t.desktopGrade ?? 0), 0);
   const mobileScore = tasks.reduce((sum, t) => sum + (t.mobileGrade ?? 0), 0);
@@ -66,10 +86,17 @@ export function computeOverallScores(
       (aiLoadedScore / 9) * 0.2) *
     100;
 
+  const thresholds =
+    reviewLevel === "beginner"
+      ? { a: 74, b: 56, c: 38 }
+      : reviewLevel === "senior" || reviewLevel === "flagship"
+        ? { a: 86, b: 70, c: 50 }
+        : { a: 82, b: 65, c: 45 };
+
   let grade: "A" | "B" | "C" | "D" = "C";
-  if (combinedPct >= 82) grade = "A";
-  else if (combinedPct >= 65) grade = "B";
-  else if (combinedPct >= 45) grade = "C";
+  if (combinedPct >= thresholds.a) grade = "A";
+  else if (combinedPct >= thresholds.b) grade = "B";
+  else if (combinedPct >= thresholds.c) grade = "C";
   else grade = "D";
 
   return {
@@ -561,13 +588,16 @@ function buildSystemPrompt(
   artifacts: AuditArtifacts,
   category: SiteCategory,
   targetRole: string,
-  focusQuestion: string
+  focusQuestion: string,
+  reviewLevel: ReviewLevel = "intermediate"
 ): string {
   const rubricTasks = RUBRIC_BY_CATEGORY[category] ?? RUBRIC_BY_CATEGORY.other;
+  const levelGuide = REVIEW_LEVEL_GUIDANCE[reviewLevel] ?? REVIEW_LEVEL_GUIDANCE.intermediate;
   return `You are a Principal UX Researcher, Accessibility Engineer, and AI-Readability Auditor writing an ultra-specific, evidence-backed critique for SiteScope.
 
 Target URL: ${artifacts.normalizedUrl}
 Category: ${category}
+Review Level / Standard: ${REVIEW_LEVEL_LABELS[reviewLevel]} — ${levelGuide}
 Target audience / role: ${targetRole || "General visitors"}
 Focus question from requester: ${focusQuestion || "General UX, performance, mobile ergonomics, and AI readability audit"}
 Journey pages inspected: ${JSON.stringify(artifacts.journeyPages)}
@@ -679,6 +709,7 @@ export async function generateReportFromAudit(params: {
   slug: string;
   ownerEmail: string;
   category: SiteCategory;
+  reviewLevel?: ReviewLevel;
   targetRole: string;
   focusQuestion: string;
   version: number;
@@ -691,6 +722,7 @@ export async function generateReportFromAudit(params: {
     slug,
     ownerEmail,
     category,
+    reviewLevel = "intermediate",
     targetRole,
     focusQuestion,
     version,
@@ -705,7 +737,7 @@ export async function generateReportFromAudit(params: {
 
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
   const openaiKey = process.env.OPENAI_API_KEY?.trim();
-  const prompt = buildSystemPrompt(artifacts, category, targetRole, focusQuestion);
+  const prompt = buildSystemPrompt(artifacts, category, targetRole, focusQuestion, reviewLevel);
 
   const frame1B64 = artifacts.images.desktop1?.toString("base64");
   const heroB64 = artifacts.images.desktop10?.toString("base64");
@@ -885,7 +917,7 @@ export async function generateReportFromAudit(params: {
   });
 
   const mergedModes = mergeSemanticAiFacts(artifacts.modes, critique.aiFactChecks);
-  const scores = computeOverallScores(normalizedTasks, mergedModes.rendered.score);
+  const scores = computeOverallScores(normalizedTasks, mergedModes.rendered.score, reviewLevel);
   const recommendedLlmsTxt = buildRecommendedLlmsTxt(artifacts, category, targetRole);
   const recommendedJsonLd = buildRecommendedJsonLd(artifacts, category, targetRole);
 
@@ -899,13 +931,14 @@ export async function generateReportFromAudit(params: {
     siteNameLast: last,
     siteHost: artifacts.host,
     siteCategory: category,
+    reviewLevel,
     targetRole: targetRole || "General visitor",
     focusQuestion,
     version,
     previousReportSlug,
     createdAt: new Date().toISOString(),
     hero: {
-      eyebrow: `${category.toUpperCase()} REVIEW / ${id.slice(0, 6).toUpperCase()}${version > 1 ? ` · V${version}` : ""}`,
+      eyebrow: `${category.toUpperCase()} REVIEW · ${reviewLevel.toUpperCase()} / ${id.slice(0, 6).toUpperCase()}${version > 1 ? ` · V${version}` : ""}`,
       lead: critique.lead,
       intro: critique.intro,
       glance: critique.glance.slice(0, 3),

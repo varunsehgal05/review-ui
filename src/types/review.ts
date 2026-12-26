@@ -1,5 +1,7 @@
 export type SiteCategory = "portfolio" | "saas" | "landing" | "webapp" | "other";
 
+export type ReviewLevel = "beginner" | "intermediate" | "senior" | "flagship";
+
 export type ReviewStatus =
   | "New"
   | "Reviewing"
@@ -182,6 +184,7 @@ export interface ScheduledMonitor {
   ownerEmail: string;
   url: string;
   siteCategory: SiteCategory;
+  reviewLevel?: ReviewLevel;
   targetRole: string;
   frequency: "daily" | "weekly";
   enabled: boolean;
@@ -204,6 +207,7 @@ export interface ReportData {
   siteNameLast: string;
   siteHost: string;
   siteCategory: SiteCategory;
+  reviewLevel?: ReviewLevel;
   targetRole: string;
   focusQuestion: string;
   version: number;
@@ -301,6 +305,7 @@ export interface ReviewRequestRecord {
   ownerEmail: string;
   url: string;
   siteCategory: SiteCategory;
+  reviewLevel?: ReviewLevel;
   targetRole: string;
   focusQuestion: string;
   status: ReviewStatus;

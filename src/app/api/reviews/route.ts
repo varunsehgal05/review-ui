@@ -12,11 +12,12 @@ import {
   listSharedReportsForEmail,
   saveRequest,
 } from "@/lib/storage";
-import type { ReviewRequestRecord, SiteCategory } from "@/types/review";
+import type { ReviewRequestRecord, ReviewLevel, SiteCategory } from "@/types/review";
 
 export const maxDuration = 300;
 
 const VALID_CATEGORIES: SiteCategory[] = ["portfolio", "saas", "landing", "webapp", "other"];
+const VALID_LEVELS: ReviewLevel[] = ["beginner", "intermediate", "senior", "flagship"];
 
 export async function GET() {
   const session = await auth();
@@ -55,6 +56,7 @@ export async function POST(request: Request) {
     const body = (await request.json()) as {
       url?: string;
       siteCategory?: SiteCategory;
+      reviewLevel?: ReviewLevel;
       targetRole?: string;
       focusQuestion?: string;
       previousReportSlug?: string;
@@ -64,6 +66,9 @@ export async function POST(request: Request) {
     const siteCategory: SiteCategory = VALID_CATEGORIES.includes(body.siteCategory as SiteCategory)
       ? (body.siteCategory as SiteCategory)
       : "portfolio";
+    const reviewLevel: ReviewLevel = VALID_LEVELS.includes(body.reviewLevel as ReviewLevel)
+      ? (body.reviewLevel as ReviewLevel)
+      : "intermediate";
     const targetRole = (body.targetRole || "").trim().slice(0, 80);
     const focusQuestion = (body.focusQuestion || "").trim().slice(0, 500);
 
@@ -83,6 +88,7 @@ export async function POST(request: Request) {
       ownerEmail: email.toLowerCase(),
       url: normalizedUrl,
       siteCategory,
+      reviewLevel,
       targetRole: targetRole || "General visitor",
       focusQuestion,
       status: "New",

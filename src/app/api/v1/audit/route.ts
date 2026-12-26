@@ -110,6 +110,7 @@ export async function POST(request: Request) {
     const body = (await request.json()) as {
       url?: string;
       siteCategory?: SiteCategory;
+      reviewLevel?: "beginner" | "intermediate" | "senior" | "flagship";
       targetRole?: string;
       focusQuestion?: string;
       visibility?: ReportVisibility;
@@ -120,6 +121,11 @@ export async function POST(request: Request) {
     const siteCategory: SiteCategory = VALID_CATEGORIES.includes(body.siteCategory as SiteCategory)
       ? (body.siteCategory as SiteCategory)
       : "webapp";
+    const reviewLevel = ["beginner", "intermediate", "senior", "flagship"].includes(
+      String(body.reviewLevel)
+    )
+      ? (body.reviewLevel as "beginner" | "intermediate" | "senior" | "flagship")
+      : "intermediate";
 
     const now = new Date().toISOString();
     const record: ReviewRequestRecord = {
@@ -127,6 +133,7 @@ export async function POST(request: Request) {
       ownerEmail: keyRecord.ownerEmail.toLowerCase(),
       url: normalizedUrl,
       siteCategory,
+      reviewLevel,
       targetRole: (body.targetRole || "").trim().slice(0, 80) || "PR Preview Reviewer",
       focusQuestion: (body.focusQuestion || "").trim().slice(0, 500),
       status: "New",

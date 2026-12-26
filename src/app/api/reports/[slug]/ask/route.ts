@@ -12,7 +12,7 @@ function buildGroundedReportContext(report: ReportData): string {
   const vitals = report.diagnostics.webVitals;
   const aiDisc = report.diagnostics.aiDiscovery;
   return [
-    `Site: ${report.siteTitle} (${report.targetUrl}) · Category: ${report.siteCategory} · Role: ${report.targetRole}`,
+    `Site: ${report.siteTitle} (${report.targetUrl}) · Category: ${report.siteCategory} · Level: ${report.reviewLevel || "intermediate"} · Role: ${report.targetRole}`,
     `Thesis: ${report.hero.lead}`,
     `Summary: ${report.hero.intro}`,
     `Scores: Grade ${scores?.grade ?? "B"}, Desktop ${scores?.desktopScore ?? "?"}/10, Mobile ${scores?.mobileScore ?? "?"}/10, Loaded AI ${scores?.aiScore ?? report.agents.modes.rendered.score}/9, Initial HTML AI ${report.agents.modes.raw.score}/9`,
