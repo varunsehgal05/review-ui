@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import type { Browser, Page } from "playwright-core";
 import AxeBuilder from "@axe-core/playwright";
 import type {
@@ -274,19 +275,21 @@ async function fetchRawHtmlSignals(url: string): Promise<ExtractedFactsSignals> 
 }
 
 async function launchBrowser(): Promise<Browser> {
+  const req = createRequire(import.meta.url);
   if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
-    const [{ chromium }, chromiumPkg] = await Promise.all([
-      import("playwright-core"),
-      import("@sparticuz/chromium"),
-    ]);
-    const executablePath = await chromiumPkg.default.executablePath();
+    const { chromium } = req("playwright-core") as typeof import("playwright-core");
+    const chromiumPkg = req("@sparticuz/chromium") as {
+      default?: typeof import("@sparticuz/chromium").default;
+    } & Partial<typeof import("@sparticuz/chromium").default>;
+    const sparticuz = (chromiumPkg.default ?? chromiumPkg) as typeof import("@sparticuz/chromium").default;
+    const executablePath = await sparticuz.executablePath();
     return chromium.launch({
-      args: chromiumPkg.default.args,
+      args: sparticuz.args,
       executablePath,
       headless: true,
     });
   }
-  const { chromium } = await import("playwright");
+  const { chromium } = req("playwright") as typeof import("playwright");
   return chromium.launch({ headless: true }) as unknown as Browser;
 }
 
