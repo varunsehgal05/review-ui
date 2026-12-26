@@ -7,8 +7,10 @@ import type {
   AgentModeKey,
   AxeViolationSummary,
   LinkHealthMetrics,
+  MobileUxMetrics,
   SeoOgMetadata,
   SiteCategory,
+  TargetElementBox,
   UxQualitySignals,
   WebVitalsMetrics,
 } from "@/types/review";
@@ -31,6 +33,12 @@ export interface ExtractedFactsSignals {
   hasToolsOrStack: boolean;
 }
 
+export interface AxeNodeSample {
+  ruleId: string;
+  target: string;
+  html: string;
+}
+
 export interface AuditArtifacts {
   normalizedUrl: string;
   host: string;
@@ -40,6 +48,7 @@ export interface AuditArtifacts {
   skipButtonText?: string;
   prefersReducedMotionSafe: boolean;
   horizontalOverflowMobile: boolean;
+  earlyTextLength: number;
   keyboardSummary: {
     tabStops: number;
     focusVisibleCount: number;
@@ -55,10 +64,14 @@ export interface AuditArtifacts {
   axeMobileViolations: number;
   axeSummary: AxeViolationSummary[];
   mobileAxeSummary: AxeViolationSummary[];
+  axeNodeSamples: AxeNodeSample[];
   webVitals: WebVitalsMetrics;
   seoOg: SeoOgMetadata;
   linkHealth: LinkHealthMetrics;
   uxSignals: UxQualitySignals;
+  mobileMetrics: MobileUxMetrics;
+  elementBoxes: TargetElementBox[];
+  journeyPages: string[];
   navLabels: string[];
 }
 
@@ -304,7 +317,8 @@ async function launchBrowser(): Promise<Browser> {
 export async function runPlaywrightAudit(
   rawUrl: string,
   category: SiteCategory,
-  onStage?: (stage: string) => Promise<void>
+  onStage?: (stage: string) => Promise<void>,
+  focusQuestion = ""
 ): Promise<AuditArtifacts> {
   const normalizedUrl = validateTargetUrl(rawUrl);
   const parsed = new URL(normalizedUrl);
@@ -375,9 +389,12 @@ export async function runPlaywrightAudit(
     const startTime = Date.now();
     await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
 
-    // Capture 1s frame
+    // Capture 1s frame & early text hydration check
     await page.waitForTimeout(700);
     images.desktop1 = await page.screenshot({ type: "jpeg", quality: 82 });
+    const earlyTextLength = await page
+      .evaluate(() => (document.body?.innerText || "").trim().length)
+      .catch(() => 0);
 
     // Capture 3s frame
     await page.waitForTimeout(1300);
@@ -456,18 +473,72 @@ export async function runPlaywrightAudit(
       }
     }
 
-    // Try clicking a primary project / feature / CTA element inside the page
+    // Focus-aware & category-aware multi-page / interactive journey
     let interactiveSignals = renderedSignals;
     let escapeClosedModal: boolean | null = null;
-    const candidateTrigger = page
-      .locator("main a, main button, article a, [role='button'], section a")
-      .filter({ hasNotText: /^(sign in|log in|login|subscribe)$/i })
-      .first();
+    const journeyPages: string[] = [normalizedUrl];
+
+    const categoryRegexByType: Record<SiteCategory, RegExp> = {
+      portfolio: /case|work|project|inspect|study|design|saas|portfolio|folder/i,
+      saas: /pricing|plan|product|feature|demo|start|docs|try/i,
+      landing: /pricing|demo|feature|about|how|start|learn/i,
+      webapp: /dashboard|explore|workspace|app|docs|template/i,
+      other: /about|work|product|pricing|docs|learn|explore/i,
+    };
+
+    const focusWords = focusQuestion
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 4);
+    const catPattern = categoryRegexByType[category] ?? categoryRegexByType.other;
+
+    const candidateIndex = await page.evaluate(
+      ({ focusWordsList, catPatternSource }) => {
+        const catRe = new RegExp(catPatternSource, "i");
+        const els = Array.from(
+          document.querySelectorAll("main a, main button, article a, [role='button'], section a, nav a")
+        ) as HTMLElement[];
+        let bestIdx = -1;
+        let bestScore = -1;
+        els.forEach((el, idx) => {
+          const r = el.getBoundingClientRect();
+          if (r.width < 12 || r.height < 12) return;
+          const txt = `${el.innerText || ""} ${el.getAttribute("aria-label") || ""} ${el.getAttribute("href") || ""}`.trim();
+          if (!txt || /^(sign in|log in|login|subscribe|skip)/i.test(txt)) return;
+          let score = 1;
+          if (catRe.test(txt)) score += 5;
+          for (const fw of focusWordsList) {
+            if (txt.toLowerCase().includes(fw)) score += 6;
+          }
+          if (r.top > 80 && r.top < 1200) score += 2;
+          if (score > bestScore) {
+            bestScore = score;
+            bestIdx = idx;
+          }
+        });
+        return bestIdx;
+      },
+      { focusWordsList: focusWords, catPatternSource: catPattern.source }
+    );
+
+    const allCandidates = page.locator(
+      "main a, main button, article a, [role='button'], section a, nav a"
+    );
+    const candidateTrigger =
+      candidateIndex >= 0
+        ? allCandidates.nth(candidateIndex)
+        : page
+            .locator("main a, main button, article a, [role='button'], section a")
+            .filter({ hasNotText: /^(sign in|log in|login|subscribe)$/i })
+            .first();
 
     if (await candidateTrigger.isVisible().catch(() => false)) {
       const beforeUrl = page.url();
       await candidateTrigger.click({ timeout: 3000 }).catch(() => {});
       await page.waitForTimeout(1000);
+      if (page.url() !== beforeUrl && !journeyPages.includes(page.url())) {
+        journeyPages.push(page.url());
+      }
       images.desktopproject = await page.screenshot({ type: "jpeg", quality: 84 });
 
       // Check Escape key behavior if a modal/dialog opened
@@ -606,6 +677,37 @@ export async function runPlaywrightAudit(
       const hasLangAttr = Boolean(document.documentElement.getAttribute("lang")?.trim());
       const hasViewportMeta = Boolean(document.querySelector('meta[name="viewport"]'));
 
+      // Grounded bounding boxes (%) for pin placement accuracy
+      const vw = window.innerWidth || 1440;
+      const vh = window.innerHeight || 900;
+      const boxFor = (el: Element | null, role: string, label: string) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        if (r.width < 10 || r.height < 10 || r.bottom < 0 || r.top > vh) return null;
+        const xPct = Math.max(6, Math.min(94, Math.round(((r.left + r.width / 2) / vw) * 100)));
+        const yPct = Math.max(6, Math.min(94, Math.round(((r.top + r.height / 2) / vh) * 100)));
+        return { role, label: label.slice(0, 40), xPct, yPct };
+      };
+
+      const elementBoxes = [
+        boxFor(h1El, "h1", h1El?.textContent?.trim() || "Primary heading"),
+        boxFor(document.querySelector("header nav, nav"), "nav", "Top navigation"),
+        boxFor(
+          interactiveEls.find((el) => {
+            const r = el.getBoundingClientRect();
+            return r.width > 40 && r.height > 24 && r.top > 100 && r.top < 820;
+          }) || null,
+          "cta",
+          aboveFoldCtaLabels[0] || "Primary CTA"
+        ),
+        boxFor(
+          document.querySelector("main article, main section:nth-of-type(2), [data-card], .card") ||
+            document.querySelector("main"),
+          "featured",
+          "Featured content region"
+        ),
+      ].filter((b): b is { role: string; label: string; xPct: number; yPct: number } => Boolean(b));
+
       return {
         webVitals: { ttfbMs, fcpMs, lcpMs, cls },
         seoOg,
@@ -621,6 +723,7 @@ export async function runPlaywrightAudit(
           hasLangAttr,
           hasViewportMeta,
         },
+        elementBoxes,
         navLabels,
       };
     }, normalizedUrl);
@@ -662,6 +765,7 @@ export async function runPlaywrightAudit(
     await onStage?.("Running accessibility & contrast diagnostics");
     let axeDesktopViolations = 0;
     const axeSummary: AxeViolationSummary[] = [];
+    const axeNodeSamples: AxeNodeSample[] = [];
     try {
       const axeDesktop = await new AxeBuilder({ page }).analyze();
       axeDesktopViolations = axeDesktop.violations.length;
@@ -672,6 +776,14 @@ export async function runPlaywrightAudit(
           description: v.help,
           nodes: v.nodes.length,
         });
+        const firstNode = v.nodes[0];
+        if (firstNode && axeNodeSamples.length < 4) {
+          axeNodeSamples.push({
+            ruleId: v.id,
+            target: String(firstNode.target?.[0] ?? ""),
+            html: String(firstNode.html ?? "").slice(0, 140),
+          });
+        }
       }
     } catch {
       // ignore if CSP blocks axe script injection
@@ -690,9 +802,40 @@ export async function runPlaywrightAudit(
     await mobilePage.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
     images.mobile3 = await mobilePage.screenshot({ type: "jpeg", quality: 82 });
 
-    const horizontalOverflowMobile = await mobilePage.evaluate(() => {
-      return document.documentElement.scrollWidth > window.innerWidth + 4;
+    const mobileAudit = await mobilePage.evaluate(() => {
+      const horizontalOverflow =
+        document.documentElement.scrollWidth > window.innerWidth + 4;
+      const tapTargets = Array.from(
+        document.querySelectorAll('a, button, [role="button"], input[type="submit"]')
+      ) as HTMLElement[];
+      const visibleTaps = tapTargets.filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && r.top >= 0 && r.top < 1600;
+      });
+      const smallTapTargetCount = visibleTaps.filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width < 44 || r.height < 44;
+      }).length;
+
+      const textEls = Array.from(document.querySelectorAll("p, li, span, a")) as HTMLElement[];
+      const smallTextNodes = textEls.filter((el) => {
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0 || (el.innerText || "").trim().length < 4) {
+          return false;
+        }
+        const fs = parseFloat(window.getComputedStyle(el).fontSize) || 16;
+        return fs < 13;
+      }).length;
+
+      return {
+        horizontalOverflow,
+        smallTapTargetCount,
+        totalTapTargets: visibleTaps.length,
+        smallTextNodes,
+      };
     });
+
+    const horizontalOverflowMobile = mobileAudit.horizontalOverflow;
 
     await mobilePage.evaluate(() => {
       window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.35, 700), behavior: "instant" });
@@ -780,6 +923,7 @@ export async function runPlaywrightAudit(
       skipButtonText,
       prefersReducedMotionSafe,
       horizontalOverflowMobile,
+      earlyTextLength,
       keyboardSummary: {
         tabStops: workedLabels.length,
         focusVisibleCount,
@@ -795,6 +939,7 @@ export async function runPlaywrightAudit(
       axeMobileViolations,
       axeSummary,
       mobileAxeSummary,
+      axeNodeSamples,
       webVitals: {
         ...extraAudit.webVitals,
         lcpMs: extraAudit.webVitals.lcpMs || loadTimeMs,
@@ -802,6 +947,9 @@ export async function runPlaywrightAudit(
       seoOg: extraAudit.seoOg,
       linkHealth,
       uxSignals: extraAudit.uxSignals,
+      mobileMetrics: mobileAudit,
+      elementBoxes: extraAudit.elementBoxes,
+      journeyPages,
       navLabels: extraAudit.navLabels,
     };
   } finally {

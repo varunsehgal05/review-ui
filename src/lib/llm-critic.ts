@@ -29,6 +29,9 @@ interface LlmCritiqueShape {
     title: string;
     body: string;
     recommendation: string;
+    rewriteBefore?: string;
+    rewriteAfter?: string;
+    codeFix?: string;
     pinX: number;
     pinY: number;
     pinLabel: string;
@@ -71,6 +74,56 @@ export function computeOverallScores(
   };
 }
 
+export function calibrateTasks(
+  tasks: RubricTaskRow[],
+  signals: {
+    hasH1: boolean;
+    lcpMs: number;
+    aboveFoldCtaCount: number;
+    horizontalOverflowMobile: boolean;
+    smallTapTargetCount: number;
+    axeMobileViolations: number;
+  }
+): RubricTaskRow[] {
+  return tasks.map((row, idx) => {
+    let dGrade = row.desktopGrade ?? 1;
+    let mGrade = row.mobileGrade ?? 1;
+
+    if (idx === 0) {
+      if (!signals.hasH1 || signals.lcpMs > 4000) {
+        dGrade = Math.min(dGrade, 1) as GradeLevel;
+      }
+      if (signals.horizontalOverflowMobile) {
+        mGrade = Math.min(mGrade, 1) as GradeLevel;
+      } else if (mGrade === 0 && signals.axeMobileViolations <= 2) {
+        mGrade = 1;
+      }
+    }
+
+    if (idx === 2 || idx === 4) {
+      if (signals.smallTapTargetCount > 4) {
+        mGrade = Math.min(mGrade, 1) as GradeLevel;
+      } else if (
+        mGrade === 0 &&
+        !signals.horizontalOverflowMobile &&
+        signals.smallTapTargetCount <= 3
+      ) {
+        mGrade = 1;
+      }
+    }
+
+    if (idx === 4 && signals.aboveFoldCtaCount === 0) {
+      dGrade = Math.min(dGrade, 1) as GradeLevel;
+    }
+
+    return {
+      ...row,
+      desktopGrade: dGrade,
+      mobileGrade: mGrade,
+    };
+  });
+}
+
 function splitSiteName(siteTitle: string): { first: string; last: string } {
   const words = siteTitle.trim().split(/\s+/).filter(Boolean);
   if (words.length <= 1) {
@@ -95,15 +148,17 @@ function buildHeuristicCritique(
 ): LlmCritiqueShape {
   const {
     renderedSignals,
-    rawSignals,
     modes,
     axeDesktopViolations,
     axeMobileViolations,
+    axeNodeSamples,
     horizontalOverflowMobile,
     webVitals,
     seoOg,
     linkHealth,
     uxSignals,
+    mobileMetrics,
+    elementBoxes,
     navLabels,
   } = artifacts;
 
@@ -112,8 +167,14 @@ function buildHeuristicCritique(
   const interactiveScore = modes.interactive.score;
   const isSpaHeavy = rawScore + 2 <= renderedScore;
   const topViolation = artifacts.axeSummary[0];
+  const topNode = axeNodeSamples[0];
   const rubricTasks = RUBRIC_BY_CATEGORY[category] ?? RUBRIC_BY_CATEGORY.other;
   const ctaPreview = uxSignals.aboveFoldCtaLabels.slice(0, 2).join('", "');
+
+  const h1Box = elementBoxes.find((b) => b.role === "h1");
+  const navBox = elementBoxes.find((b) => b.role === "nav");
+  const ctaBox = elementBoxes.find((b) => b.role === "cta");
+  const featBox = elementBoxes.find((b) => b.role === "featured");
 
   const lead = isSpaHeavy
     ? `What if ${artifacts.siteTitle} answered visitors before scripts finished?`
@@ -143,8 +204,8 @@ function buildHeuristicCritique(
       focus: "Navigation & links",
       human:
         navLabels.length >= 2
-          ? `Top navigation exposes ${navLabels.slice(0, 4).join(", ")}; ${uxSignals.aboveFoldCtaCount} actions visible above the fold.`
-          : "Minimal top navigation — visitors rely on scrolling or secondary interactions to explore.",
+          ? `Top navigation exposes ${navLabels.slice(0, 4).join(", ")}; ${mobileMetrics.smallTapTargetCount} small tap targets (<44px) on mobile.`
+          : `Minimal top navigation; ${mobileMetrics.smallTapTargetCount} tap targets under 44px on mobile.`,
       ai:
         linkHealth.brokenLinks.length > 0
           ? `Detected ${linkHealth.brokenLinks.length} broken link(s) out of ${linkHealth.totalChecked} sampled URLs.`
@@ -181,10 +242,12 @@ function buildHeuristicCritique(
         : webVitals.cls > 0.1
           ? `Layout shift (CLS ${webVitals.cls}) disrupts reading stability.`
           : `Calm motion and low layout shift (CLS ${webVitals.cls}) keep attention steady.`,
-      mobileGrade: uxSignals.hasViewportMeta ? 2 : 0,
-      mobileNote: uxSignals.hasViewportMeta
-        ? "Responsive viewport meta is configured cleanly for touch screens."
-        : "Missing <meta name='viewport'> tag on mobile.",
+      mobileGrade: uxSignals.hasViewportMeta && mobileMetrics.smallTextNodes <= 3 ? 2 : 1,
+      mobileNote: !uxSignals.hasViewportMeta
+        ? "Missing <meta name='viewport'> tag on mobile."
+        : mobileMetrics.smallTextNodes > 3
+          ? `${mobileMetrics.smallTextNodes} mobile text nodes render under 13px.`
+          : "Responsive viewport and readable mobile typography.",
     },
     {
       task: rubricTasks[2],
@@ -196,8 +259,11 @@ function buildHeuristicCritique(
         linkHealth.brokenLinks.length > 0
           ? `Broken link detected (${linkHealth.brokenLinks[0].url} → HTTP ${linkHealth.brokenLinks[0].status}).`
           : `${renderedSignals.directProjectLinks} direct <a href> routes guide visitors deeper.`,
-      mobileGrade: renderedSignals.directProjectLinks >= 3 ? 2 : 1,
-      mobileNote: "Primary navigation remains reachable across scrolled mobile sections.",
+      mobileGrade: mobileMetrics.smallTapTargetCount <= 3 ? 2 : 1,
+      mobileNote:
+        mobileMetrics.smallTapTargetCount > 3
+          ? `${mobileMetrics.smallTapTargetCount}/${mobileMetrics.totalTapTargets} mobile controls are smaller than 44×44px.`
+          : `Primary mobile tap targets meet comfortable sizing (${mobileMetrics.smallTapTargetCount} small).`,
     },
     {
       task: rubricTasks[3],
@@ -231,21 +297,26 @@ function buildHeuristicCritique(
         uxSignals.h1BodyRatio < 1.8
           ? "Increase H1 contrast/scale to at least 2× body text and pair it with a 1-line subtitle above the fold."
           : "Keep the strong heading scale and ensure raw HTML ships the same headline before hydration.",
-      pinX: 28,
-      pinY: 32,
+      rewriteBefore: renderedSignals.h1 || "(Missing H1)",
+      rewriteAfter: renderedSignals.h1
+        ? `${renderedSignals.h1.slice(0, 48)} — built for measurable speed & clarity`
+        : `${artifacts.siteTitle}: Clear value proposition + target outcome in 8 words`,
+      pinX: h1Box?.xPct ?? 28,
+      pinY: h1Box?.yPct ?? 32,
       pinLabel: "H1 scale & opening clarity",
     },
     {
-      title: "Above-the-fold CTA & navigation",
+      title: "Above-the-fold CTA & mobile tap targets",
       body:
         uxSignals.aboveFoldCtaCount > 0
-          ? `Found ${uxSignals.aboveFoldCtaCount} interactive controls above 850px${ctaPreview ? ` (e.g. "${ctaPreview}")` : ""}. Making one primary action unmistakably dominant prevents choice paralysis.`
+          ? `Found ${uxSignals.aboveFoldCtaCount} interactive controls above 850px${ctaPreview ? ` (e.g. "${ctaPreview}")` : ""}. On mobile, ${mobileMetrics.smallTapTargetCount} of ${mobileMetrics.totalTapTargets} controls are smaller than 44×44px.`
           : "No primary CTA button or link appeared in the opening 850px viewport.",
       recommendation:
-        "Highlight a single high-contrast primary action button above the fold and keep top nav concise.",
-      pinX: 70,
-      pinY: 22,
-      pinLabel: "Primary CTA & header hierarchy",
+        "Make one primary action button dominant above the fold and ensure mobile buttons/links have at least 44×44px touch area.",
+      codeFix: `a, button {\n  min-height: 44px;\n  min-width: 44px;\n  padding: 0.625rem 1rem;\n}`,
+      pinX: ctaBox?.xPct ?? navBox?.xPct ?? 70,
+      pinY: ctaBox?.yPct ?? navBox?.yPct ?? 22,
+      pinLabel: "Primary CTA & touch targets",
     },
     {
       title: "Keyboard & WCAG accessibility",
@@ -253,28 +324,32 @@ function buildHeuristicCritique(
       recommendation: topViolation
         ? `Fix "${topViolation.id}" (${topViolation.description}) and audit all ${linkHealth.missingAltImages} images missing alt attributes.`
         : "Ensure every button/link displays a clear :focus-visible outline and Escape closes open overlays.",
-      pinX: 22,
-      pinY: 54,
+      codeFix: topNode
+        ? `/* Target: ${topNode.target} (${topNode.ruleId}) */\n/* Current: ${topNode.html} */\n/* Ensure aria-label matches visible text and elements live inside <main> */`
+        : `:focus-visible {\n  outline: 3px solid #e36d43;\n  outline-offset: 2px;\n}`,
+      pinX: navBox?.xPct ?? 22,
+      pinY: navBox?.yPct ?? 54,
       pinLabel: "Keyboard focus & axe-core fixes",
     },
     {
       title: "AI readability & OpenGraph metadata",
-      body: `Initial HTML scored ${rawScore}/9 vs ${interactiveScore}/9 interactive. ${!seoOg.ogImage || !seoOg.ogDescription ? "OpenGraph tags (og:image / og:description) are incomplete for social/AI previews." : "OpenGraph title, description, and image are present."}`,
+      body: `Initial HTML scored ${rawScore}/9 vs ${interactiveScore}/9 interactive (1s early text: ${artifacts.earlyTextLength} chars → settled: ${renderedSignals.textLength} chars). ${!seoOg.ogImage || !seoOg.ogDescription ? "OpenGraph tags (og:image / og:description) are incomplete for social/AI previews." : "OpenGraph title, description, and image are present."}`,
       recommendation:
         "Server-render key summary copy and <a href> links in raw HTML, and include complete og:title, og:description, and og:image tags.",
-      pinX: 50,
-      pinY: 66,
+      codeFix: `<meta property="og:title" content="${artifacts.siteTitle}" />\n<meta property="og:description" content="Concise 1-sentence summary of what you offer." />\n<meta property="og:image" content="https://${artifacts.host}/og.png" />`,
+      pinX: featBox?.xPct ?? 50,
+      pinY: featBox?.yPct ?? 66,
       pinLabel: "Raw HTML & OG preview completeness",
     },
     {
       title: "Performance, stability & link health",
-      body: `Measured TTFB ${webVitals.ttfbMs}ms, FCP ${webVitals.fcpMs}ms, LCP ${webVitals.lcpMs}ms, and CLS ${webVitals.cls}. Sampled ${linkHealth.totalChecked} links (${linkHealth.brokenLinks.length} broken).`,
+      body: `Measured TTFB ${webVitals.ttfbMs}ms, FCP ${webVitals.fcpMs}ms, LCP ${webVitals.lcpMs}ms, and CLS ${webVitals.cls}. Sampled ${linkHealth.totalChecked} links across ${artifacts.journeyPages.length} inspected view(s) (${linkHealth.brokenLinks.length} broken).`,
       recommendation:
         linkHealth.brokenLinks.length > 0
           ? `Repair broken URL ${linkHealth.brokenLinks[0].url} (HTTP ${linkHealth.brokenLinks[0].status}) and preload the hero LCP element.`
           : webVitals.lcpMs > 2500
             ? "Optimize hero assets and fonts to bring LCP under 2,500ms."
-            : "Maintain sub-2.5s LCP and add automated weekly checks to prevent regressions.",
+            : "Maintain sub-2.5s LCP and monitor weekly to catch accessibility or layout regressions.",
       pinX: 64,
       pinY: 44,
       pinLabel: "Web Vitals & link health",
@@ -283,11 +358,11 @@ function buildHeuristicCritique(
 
   const promptText = `Before editing
 - Inspect ${artifacts.normalizedUrl} (${category}, audience: ${targetRole || "general visitor"}).
-- Observed telemetry: LCP ${webVitals.lcpMs}ms, CLS ${webVitals.cls}, AI readability ${rawScore}/9 raw HTML -> ${interactiveScore}/9 interactive, ${axeDesktopViolations} desktop / ${axeMobileViolations} mobile axe-core issues.
+- Observed telemetry: LCP ${webVitals.lcpMs}ms, CLS ${webVitals.cls}, Mobile small tap targets ${mobileMetrics.smallTapTargetCount}/${mobileMetrics.totalTapTargets}, AI readability ${rawScore}/9 raw HTML -> ${interactiveScore}/9 interactive, ${axeDesktopViolations} desktop / ${axeMobileViolations} mobile axe-core issues.
 
 1. Sharpen opening hierarchy & CTA
 - Ensure a clear <h1> (currently: "${renderedSignals.h1 || "missing"}") at >=2× body size and a high-contrast primary CTA above 850px.
-- Respect prefers-reduced-motion: reduce and allow instant dismissal of any entry overlay.
+- Ensure mobile interactive controls have >= 44×44px tap targets and body copy >= 14px.
 
 2. Fix accessibility & semantic HTML (${axeDesktopViolations} desktop / ${axeMobileViolations} mobile axe findings)
 ${
@@ -297,8 +372,8 @@ ${
         .join("\n")
     : "- Verify accessible button/link labels and visible :focus-visible outlines."
 }
+${topNode ? `- Example flagged selector: ${topNode.target} -> ${topNode.html}` : ""}
 ${linkHealth.missingAltImages > 0 ? `- Add descriptive alt attributes to ${linkHealth.missingAltImages} image(s) missing alt.` : ""}
-${!uxSignals.hasLangAttr ? `- Add lang="en" (or appropriate language) on <html>.` : ""}
 
 3. Improve AI & social share readability
 - Server-render featured items, outcomes, and direct <a href> links in initial HTML.
@@ -335,7 +410,7 @@ Acceptance
       },
       {
         label: topViolation
-          ? `Fix ${topViolation.id} & keyboard focus`
+          ? `Fix ${topViolation.id} & mobile tap targets`
           : "Verify keyboard focus & Escape handling",
         tag: "HUMAN · ACCESSIBILITY",
       },
@@ -350,23 +425,27 @@ function buildSystemPrompt(
   focusQuestion: string
 ): string {
   const rubricTasks = RUBRIC_BY_CATEGORY[category] ?? RUBRIC_BY_CATEGORY.other;
-  return `You are an expert UX researcher, accessibility engineer, and AI-readability critic writing a sharp, evidence-backed review for SiteScope.
+  return `You are a Principal UX Researcher, Accessibility Engineer, and AI-Readability Auditor writing an ultra-specific, evidence-backed critique for SiteScope.
 
 Target URL: ${artifacts.normalizedUrl}
 Category: ${category}
 Target audience / role: ${targetRole || "General visitors"}
-Focus question from requester: ${focusQuestion || "General UX, performance, and AI readability audit"}
+Focus question from requester: ${focusQuestion || "General UX, performance, mobile ergonomics, and AI readability audit"}
+Journey pages inspected: ${JSON.stringify(artifacts.journeyPages)}
 
-Measured telemetry (CITE REAL NUMBERS & TEXT FROM THIS TELEMETRY):
+Measured telemetry (CITE REAL NUMBERS, TEXT & SELECTORS):
 - Web Vitals: TTFB=${artifacts.webVitals.ttfbMs}ms, FCP=${artifacts.webVitals.fcpMs}ms, LCP=${artifacts.webVitals.lcpMs}ms, CLS=${artifacts.webVitals.cls}
-- Typography & Layout: H1=${artifacts.uxSignals.h1FontSizePx}px, Body=${artifacts.uxSignals.bodyFontSizePx}px (Ratio ${artifacts.uxSignals.h1BodyRatio}x), Mobile overflow=${artifacts.horizontalOverflowMobile}
-- Above-the-fold CTAs (<850px): ${artifacts.uxSignals.aboveFoldCtaCount} (${JSON.stringify(artifacts.uxSignals.aboveFoldCtaLabels)})
+- Arrival hydration delta: 1s early text=${artifacts.earlyTextLength} chars -> settled=${artifacts.renderedSignals.textLength} chars
+- Typography & Desktop UX: H1=${artifacts.uxSignals.h1FontSizePx}px, Body=${artifacts.uxSignals.bodyFontSizePx}px (Ratio ${artifacts.uxSignals.h1BodyRatio}x), above-fold CTAs=${artifacts.uxSignals.aboveFoldCtaCount} (${JSON.stringify(artifacts.uxSignals.aboveFoldCtaLabels)})
+- Mobile (390x844) UX: overflow=${artifacts.horizontalOverflowMobile}, smallTapTargets(<44px)=${artifacts.mobileMetrics.smallTapTargetCount}/${artifacts.mobileMetrics.totalTapTargets}, smallText(<13px)=${artifacts.mobileMetrics.smallTextNodes}
+- Grounded DOM bounding-box coordinates (% x/y on Desktop 1440x900): ${JSON.stringify(artifacts.elementBoxes)}
 - Navigation links: ${JSON.stringify(artifacts.navLabels)}
 - Skip/overlay detected: ${artifacts.hasSkipOrOverlay ? artifacts.skipButtonText : "No"} | Reduced-motion safe: ${artifacts.prefersReducedMotionSafe}
 - Keyboard Tab stops: ${artifacts.keyboardSummary.tabStops} (visible focus: ${artifacts.keyboardSummary.focusVisibleCount})
 - Axe-core violations: Desktop=${artifacts.axeDesktopViolations}, Mobile=${artifacts.axeMobileViolations}
 - Desktop axe findings: ${JSON.stringify(artifacts.axeSummary)}
 - Mobile axe findings: ${JSON.stringify(artifacts.mobileAxeSummary)}
+- Flagged axe DOM nodes: ${JSON.stringify(artifacts.axeNodeSamples)}
 - SEO / OG tags: title="${artifacts.seoOg.title}", ogTitle="${artifacts.seoOg.ogTitle}", hasOgImage=${Boolean(artifacts.seoOg.ogImage)}, twitterCard="${artifacts.seoOg.twitterCard}"
 - Link health: checked=${artifacts.linkHealth.totalChecked}, broken=${JSON.stringify(artifacts.linkHealth.brokenLinks)}, missingAlt=${artifacts.linkHealth.missingAltImages}/${artifacts.linkHealth.totalImages}
 - 4-mode AI readability: raw=${artifacts.modes.raw.score}/9, nojs=${artifacts.modes.nojs.score}/9, rendered=${artifacts.modes.rendered.score}/9, interactive=${artifacts.modes.interactive.score}/9
@@ -374,7 +453,14 @@ Measured telemetry (CITE REAL NUMBERS & TEXT FROM THIS TELEMETRY):
 - Rendered headings: ${JSON.stringify(artifacts.renderedSignals.headings.slice(0, 8))}
 - Rendered text excerpt: ${artifacts.renderedSignals.textSample.slice(0, 1200)}
 
-Inspect the attached screenshots (Desktop home, Desktop interactive/scrolled view, Mobile view) and return ONLY valid JSON matching this schema:
+Scoring anchors (BE CONSISTENT AND FAIR across Desktop & Mobile):
+- 2 (Clear): Strong clarity/ergonomics; no major blocker (e.g. mobile has no overflow, <=3 small tap targets, <=2 axe findings).
+- 1 (Friction): Usable but has measurable friction (e.g. small tap targets >3, minor axe findings, weak H1 ratio, or slow LCP >2.5s).
+- 0 (Missing): Core signal completely absent, broken flow, severe horizontal overflow, or completely unreadable on that viewport.
+
+Attached screenshots in order: (1) Desktop 1s arrival, (2) Desktop 10s hero, (3) Desktop interactive/clicked view, (4) Mobile 3s arrival, (5) Mobile scrolled detail.
+
+Return ONLY valid JSON matching this schema:
 {
   "lead": "Short punchy editorial thesis question or statement (<14 words)",
   "intro": "2 concise sentences referencing specific observed elements, LCP/metrics, or copy from this site.",
@@ -389,7 +475,7 @@ Inspect the attached screenshots (Desktop home, Desktop interactive/scrolled vie
     { "number": 3, "x": 24, "y": 48, "label": "Note 3 — ...", "noteIndex": 2 }
   ],
   "arrivalHeading": "The first 30 seconds",
-  "arrivalSummary": "1-2 sentences describing arrival speed (LCP), motion control, and mobile transition.",
+  "arrivalSummary": "1-2 sentences comparing Desktop 1s->10s arrival (LCP) and Mobile transition.",
   "tasks": [
     { "task": "${rubricTasks[0]}", "desktopGrade": 0|1|2, "desktopNote": "...", "mobileGrade": 0|1|2, "mobileNote": "..." },
     { "task": "${rubricTasks[1]}", "desktopGrade": 0|1|2, "desktopNote": "...", "mobileGrade": 0|1|2, "mobileNote": "..." },
@@ -398,20 +484,20 @@ Inspect the attached screenshots (Desktop home, Desktop interactive/scrolled vie
     { "task": "${rubricTasks[4]}", "desktopGrade": 0|1|2, "desktopNote": "...", "mobileGrade": 0|1|2, "mobileNote": "..." }
   ],
   "notes": [
-    { "title": "...", "body": "...", "recommendation": "...", "pinX": 42, "pinY": 55, "pinLabel": "..." },
-    { "title": "...", "body": "...", "recommendation": "...", "pinX": 78, "pinY": 22, "pinLabel": "..." },
-    { "title": "...", "body": "...", "recommendation": "...", "pinX": 24, "pinY": 48, "pinLabel": "..." },
-    { "title": "...", "body": "...", "recommendation": "...", "pinX": 52, "pinY": 40, "pinLabel": "..." },
-    { "title": "...", "body": "...", "recommendation": "...", "pinX": 35, "pinY": 30, "pinLabel": "..." }
+    { "title": "...", "body": "...", "recommendation": "...", "rewriteBefore": "optional existing headline/copy", "rewriteAfter": "optional stronger rewrite", "codeFix": "optional exact CSS/ARIA snippet", "pinX": 42, "pinY": 55, "pinLabel": "..." },
+    { "title": "...", "body": "...", "recommendation": "...", "rewriteBefore": "...", "rewriteAfter": "...", "codeFix": "...", "pinX": 78, "pinY": 22, "pinLabel": "..." },
+    { "title": "...", "body": "...", "recommendation": "...", "codeFix": "...", "pinX": 24, "pinY": 48, "pinLabel": "..." },
+    { "title": "...", "body": "...", "recommendation": "...", "codeFix": "...", "pinX": 52, "pinY": 40, "pinLabel": "..." },
+    { "title": "...", "body": "...", "recommendation": "...", "codeFix": "...", "pinX": 35, "pinY": 30, "pinLabel": "..." }
   ],
-  "promptText": "Actionable coding-agent implementation brief referencing real selectors, axe-core rules, OG tags, and Web Vitals.",
+  "promptText": "Actionable coding-agent implementation brief referencing real selectors, axe-core rules, OG tags, mobile tap targets, and Web Vitals.",
   "planTasks": [
     { "label": "Short action 1", "tag": "HUMAN · ..." },
     { "label": "Short action 2", "tag": "HUMAN + AI · ..." },
     { "label": "Short action 3", "tag": "HUMAN · ..." }
   ]
 }
-Pin x/y coordinates must be percentages (10..90) pointing to real regions on the attached screenshots. Keep heroPins[i] aligned 1:1 with notes[i].`;
+Use the provided elementBoxes coordinates to ground pinX/pinY accurately, and keep heroPins[i] aligned 1:1 with notes[i].`;
 }
 
 function parseJsonResponse(raw: string): LlmCritiqueShape | null {
@@ -468,9 +554,12 @@ export async function generateReportFromAudit(params: {
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
   const openaiKey = process.env.OPENAI_API_KEY?.trim();
   const prompt = buildSystemPrompt(artifacts, category, targetRole, focusQuestion);
+
+  const frame1B64 = artifacts.images.desktop1?.toString("base64");
   const heroB64 = artifacts.images.desktop10?.toString("base64");
   const projB64 = artifacts.images.desktopproject?.toString("base64");
   const mobB64 = artifacts.images.mobile3?.toString("base64");
+  const mobCaseB64 = artifacts.images.mobilecase?.toString("base64");
 
   if (geminiKey && heroB64) {
     try {
@@ -478,12 +567,13 @@ export async function generateReportFromAudit(params: {
       const parts: Array<{
         text?: string;
         inlineData?: { mimeType: string; data: string };
-      }> = [
-        { text: prompt },
-        { inlineData: { mimeType: "image/jpeg", data: heroB64 } },
-      ];
+      }> = [{ text: prompt }];
+
+      if (frame1B64) parts.push({ inlineData: { mimeType: "image/jpeg", data: frame1B64 } });
+      parts.push({ inlineData: { mimeType: "image/jpeg", data: heroB64 } });
       if (projB64) parts.push({ inlineData: { mimeType: "image/jpeg", data: projB64 } });
       if (mobB64) parts.push({ inlineData: { mimeType: "image/jpeg", data: mobB64 } });
+      if (mobCaseB64) parts.push({ inlineData: { mimeType: "image/jpeg", data: mobCaseB64 } });
 
       const response = await ai.models.generateContent({
         model: "gemini-2.5-flash",
@@ -523,6 +613,12 @@ export async function generateReportFromAudit(params: {
         content.push({
           type: "image_url",
           image_url: { url: `data:image/jpeg;base64,${mobB64}`, detail: "low" },
+        });
+      }
+      if (mobCaseB64) {
+        content.push({
+          type: "image_url",
+          image_url: { url: `data:image/jpeg;base64,${mobCaseB64}`, detail: "low" },
         });
       }
       const res = await openai.chat.completions.create({
@@ -565,6 +661,9 @@ export async function generateReportFromAudit(params: {
       title: n.title,
       body: n.body,
       recommendation: n.recommendation,
+      rewriteBefore: n.rewriteBefore?.trim() || undefined,
+      rewriteAfter: n.rewriteAfter?.trim() || undefined,
+      codeFix: n.codeFix?.trim() || undefined,
       figureLabel: figLabel,
       image: imageUrls[imgKey] || imageUrls.desktop10,
       pins: [
@@ -595,7 +694,7 @@ export async function generateReportFromAudit(params: {
   });
 
   const expectedTasks = RUBRIC_BY_CATEGORY[category] ?? RUBRIC_BY_CATEGORY.other;
-  const normalizedTasks: RubricTaskRow[] = critique.tasks.slice(0, 5).map((t, idx) => ({
+  const rawTasks: RubricTaskRow[] = critique.tasks.slice(0, 5).map((t, idx) => ({
     task: t.task || expectedTasks[idx] || `Check ${idx + 1}`,
     desktopGrade: [0, 1, 2].includes(Number(t.desktopGrade))
       ? (Number(t.desktopGrade) as GradeLevel)
@@ -606,6 +705,15 @@ export async function generateReportFromAudit(params: {
       : 1,
     mobileNote: t.mobileNote,
   }));
+
+  const normalizedTasks = calibrateTasks(rawTasks, {
+    hasH1: Boolean(artifacts.renderedSignals.h1),
+    lcpMs: artifacts.webVitals.lcpMs,
+    aboveFoldCtaCount: artifacts.uxSignals.aboveFoldCtaCount,
+    horizontalOverflowMobile: artifacts.horizontalOverflowMobile,
+    smallTapTargetCount: artifacts.mobileMetrics.smallTapTargetCount,
+    axeMobileViolations: artifacts.axeMobileViolations,
+  });
 
   const scores = computeOverallScores(normalizedTasks, artifacts.modes.rendered.score);
 
@@ -645,7 +753,7 @@ export async function generateReportFromAudit(params: {
               label: "1s",
               time: "00:01",
               title: "Initial document paint",
-              caption: "First frame captured shortly after DOM content loaded.",
+              caption: `Early arrival captured (${artifacts.earlyTextLength} visible chars at 1s).`,
               image: imageUrls.desktop1 || imageUrls.desktop10,
             },
             {
@@ -673,7 +781,7 @@ export async function generateReportFromAudit(params: {
               label: "30s",
               time: "00:30",
               title: "Interactive follow-through",
-              caption: "Clicking the first prominent interactive element and scrolling into details.",
+              caption: `Explored ${artifacts.journeyPages.length} view(s) matching ${category} intent.`,
               image: imageUrls.desktop30 || imageUrls.desktop10,
             },
           ],
@@ -698,7 +806,7 @@ export async function generateReportFromAudit(params: {
           ],
         },
         mobile: {
-          meta: "390 × 844 / Emulated touch viewport",
+          meta: `390 × 844 / ${artifacts.mobileMetrics.smallTapTargetCount} small tap targets (<44px)`,
           defaultIndex: 0,
           steps: [
             {
@@ -731,7 +839,7 @@ export async function generateReportFromAudit(params: {
     review: {
       eyebrow: "02 / HUMAN REVIEW",
       heading: "How the visit went",
-      rubricSubtitle: `${category.toUpperCase()} rubric · SiteScope 0.3`,
+      rubricSubtitle: `${category.toUpperCase()} rubric · SiteScope 0.4`,
       tasks: normalizedTasks,
       keyboardNote:
         artifacts.keyboardSummary.workedLabels.length > 0
@@ -776,6 +884,8 @@ export async function generateReportFromAudit(params: {
       seoOg: artifacts.seoOg,
       linkHealth: artifacts.linkHealth,
       uxSignals: artifacts.uxSignals,
+      mobileMetrics: artifacts.mobileMetrics,
+      journeyPages: artifacts.journeyPages,
       scores,
     },
   };

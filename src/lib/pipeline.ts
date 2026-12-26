@@ -26,7 +26,8 @@ export async function runReviewPipeline(
           status: "Reviewing",
           progressStage: stage,
         });
-      }
+      },
+      record.focusQuestion
     );
 
     await updateRequest(record.id, {

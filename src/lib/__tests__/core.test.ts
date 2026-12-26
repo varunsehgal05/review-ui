@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { validateTargetUrl } from "@/lib/auditor";
 import { isAdminEmail } from "@/lib/admin";
-import { computeOverallScores } from "@/lib/llm-critic";
+import { calibrateTasks, computeOverallScores } from "@/lib/llm-critic";
 import { slugifyReportName } from "@/lib/storage";
 import type { RubricTaskRow } from "@/types/review";
 
@@ -53,5 +53,31 @@ describe("SiteScope core helpers", () => {
     expect(scoreD.desktopScore).toBe(0);
     expect(scoreD.mobileScore).toBe(5);
     expect(scoreD.grade).toBe("D");
+  });
+
+  it("calibrates desktop and mobile rubric scores consistently against telemetry", () => {
+    const raw: RubricTaskRow[] = Array.from({ length: 5 }, (_, i) => ({
+      task: `Task ${i + 1}`,
+      desktopGrade: 2,
+      desktopNote: "Good",
+      mobileGrade: 0,
+      mobileNote: "Low",
+    }));
+
+    const calibrated = calibrateTasks(raw, {
+      hasH1: false,
+      lcpMs: 1200,
+      aboveFoldCtaCount: 0,
+      horizontalOverflowMobile: false,
+      smallTapTargetCount: 1,
+      axeMobileViolations: 1,
+    });
+
+    // Missing H1 caps desktop task 0 at 1; missing CTA caps desktop task 4 at 1;
+    // clean mobile layout raises mobile 0 -> 1 floor
+    expect(calibrated[0].desktopGrade).toBe(1);
+    expect(calibrated[4].desktopGrade).toBe(1);
+    expect(calibrated[0].mobileGrade).toBe(1);
+    expect(calibrated[2].mobileGrade).toBe(1);
   });
 });

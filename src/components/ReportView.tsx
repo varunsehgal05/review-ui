@@ -127,6 +127,7 @@ export function ReportView({
   const [comments, setComments] = useState<NoteComment[]>(initialComments);
   const [commentInput, setCommentInput] = useState<Record<string, string>>({});
   const [commentBusy, setCommentBusy] = useState(false);
+  const [copiedFixIdx, setCopiedFixIdx] = useState<string | null>(null);
 
   // Share state
   const [visibility, setVisibility] = useState<ReportVisibility>(
@@ -1131,6 +1132,50 @@ export function ReportView({
                             <strong>Recommendation:</strong> {note.recommendation}
                           </p>
 
+                          {(note.rewriteBefore || note.rewriteAfter) && (
+                            <div className="rounded-[10px] border border-[#cbd0de] bg-[#fffefa] p-3.5 space-y-2 text-[13px]">
+                              <div className="font-eyebrow text-[#394982]">
+                                BEFORE → SUGGESTED REWRITE
+                              </div>
+                              {note.rewriteBefore && (
+                                <div className="text-[#963c29] line-through">
+                                  {note.rewriteBefore}
+                                </div>
+                              )}
+                              {note.rewriteAfter && (
+                                <div className="font-medium text-[#245c4b]">
+                                  {note.rewriteAfter}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {note.codeFix && (
+                            <div className="rounded-[10px] border border-[#cbd0de] bg-[#141b33] text-[#faf9f4] p-3.5 space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-eyebrow text-[#f5d565]">
+                                  SUGGESTED CODE / ARIA FIX
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    navigator.clipboard
+                                      .writeText(note.codeFix || "")
+                                      .catch(() => {});
+                                    setCopiedFixIdx(note.index);
+                                    setTimeout(() => setCopiedFixIdx(null), 2000);
+                                  }}
+                                  className="no-print rounded-full border border-[#3a4773] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#f5d565] cursor-pointer"
+                                >
+                                  {copiedFixIdx === note.index ? "Copied ✓" : "Copy fix"}
+                                </button>
+                              </div>
+                              <pre className="whitespace-pre-wrap font-mono-meta text-[12px] text-[#e8ecf5] overflow-x-auto">
+                                {note.codeFix}
+                              </pre>
+                            </div>
+                          )}
+
                           {/* Resolution & Discussion */}
                           <div className="no-print pt-3 border-t border-[#e5e8f1] space-y-3">
                             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1369,6 +1414,19 @@ export function ReportView({
                           Missing alt tags: {linkHealth.missingAltImages}/
                           {linkHealth.totalImages}
                         </span>
+                        {report.diagnostics.mobileMetrics && (
+                          <span>
+                            Mobile tap targets &lt;44px:{" "}
+                            {report.diagnostics.mobileMetrics.smallTapTargetCount}/
+                            {report.diagnostics.mobileMetrics.totalTapTargets}
+                          </span>
+                        )}
+                        {report.diagnostics.journeyPages && (
+                          <span>
+                            Views inspected:{" "}
+                            {report.diagnostics.journeyPages.length}
+                          </span>
+                        )}
                       </div>
                       {linkHealth.brokenLinks.length > 0 && (
                         <ul className="space-y-1 text-[12px] text-[#963c29] font-mono-meta">

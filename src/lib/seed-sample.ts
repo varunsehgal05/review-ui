@@ -197,6 +197,8 @@ export const SAMPLE_REPORT: ReportData = {
         body: "Desktop folders look playful and distinct, but a first-time recruiter cannot tell which folder holds your strongest Enterprise SaaS work without clicking through.",
         recommendation:
           "Pin your flagship Enterprise SaaS Dashboard card right on the initial surface with a 1-line outcome summary.",
+        rewriteBefore: "Selected Work (Folder icon)",
+        rewriteAfter: "Enterprise SaaS Dashboard — Cut filter workflow steps by 40% →",
         figureLabel: "FIG. 01 / Portfolio home",
         image: "/api/images/sample/desktop10",
         pins: [{ number: 1, x: 43, y: 65, label: "Folder row needs outcome previews" }],
@@ -217,6 +219,7 @@ export const SAMPLE_REPORT: ReportData = {
         body: "Tabbing reaches Skip, folder buttons, and Read Full Case Study reliably, but pressing Escape inside an open case study modal leaves it open.",
         recommendation:
           "Bind Escape to close the active case study drawer and return focus to the triggering folder.",
+        codeFix: `useEffect(() => {\n  const onKeyDown = (e: KeyboardEvent) => e.key === "Escape" && closeCase();\n  window.addEventListener("keydown", onKeyDown);\n  return () => window.removeEventListener("keydown", onKeyDown);\n}, []);`,
         figureLabel: "FIG. 02 / Project folder",
         image: "/api/images/sample/desktopproject",
         pins: [{ number: 3, x: 23, y: 47, label: "Return focus on Escape" }],
@@ -406,6 +409,13 @@ Acceptance and delivery
       missingAltImages: 1,
       totalImages: 8,
     },
+    mobileMetrics: {
+      smallTapTargetCount: 1,
+      totalTapTargets: 9,
+      smallTextNodes: 2,
+      horizontalOverflow: false,
+    },
+    journeyPages: ["https://varunsehgal.runs-on.dev/"],
     scores: {
       desktopScore: 7,
       mobileScore: 8,

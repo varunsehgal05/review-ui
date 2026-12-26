@@ -52,6 +52,9 @@ export interface DesignNote {
   image: string;
   pins: PinPoint[];
   resolved?: boolean;
+  rewriteBefore?: string;
+  rewriteAfter?: string;
+  codeFix?: string;
 }
 
 export interface AgentFact {
@@ -107,6 +110,20 @@ export interface UxQualitySignals {
   aboveFoldCtaLabels: string[];
   hasLangAttr: boolean;
   hasViewportMeta: boolean;
+}
+
+export interface MobileUxMetrics {
+  smallTapTargetCount: number;
+  totalTapTargets: number;
+  smallTextNodes: number;
+  horizontalOverflow: boolean;
+}
+
+export interface TargetElementBox {
+  role: string;
+  label: string;
+  xPct: number;
+  yPct: number;
 }
 
 export interface OverallScores {
@@ -227,6 +244,8 @@ export interface ReportData {
     seoOg?: SeoOgMetadata;
     linkHealth?: LinkHealthMetrics;
     uxSignals?: UxQualitySignals;
+    mobileMetrics?: MobileUxMetrics;
+    journeyPages?: string[];
     scores?: OverallScores;
   };
 }
