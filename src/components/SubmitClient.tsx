@@ -13,10 +13,13 @@ import type {
 
 interface SubmitClientProps {
   userEmail: string | null;
+  userName?: string | null;
   hasGoogleAuth: boolean;
   magicTokenFromUrl?: string;
+  callbackUrl?: string;
   initialRequests: ReviewRequestRecord[];
   initialReports: ReportData[];
+  initialSharedReports: ReportData[];
   initialRereviewUrl?: string;
   initialRereviewSlug?: string;
 }
@@ -29,18 +32,32 @@ const CATEGORIES: Array<{ value: SiteCategory; label: string }> = [
   { value: "other", label: "Any site" },
 ];
 
+type AuthTab = "signin" | "register" | "magic";
+
 export function SubmitClient({
   userEmail,
+  userName,
   hasGoogleAuth,
   magicTokenFromUrl,
+  callbackUrl,
   initialRequests,
   initialReports,
+  initialSharedReports,
   initialRereviewUrl = "",
   initialRereviewSlug,
 }: SubmitClientProps) {
   const router = useRouter();
+  const safeCallback =
+    callbackUrl && callbackUrl.startsWith("/") ? callbackUrl : null;
 
+  // Auth state
+  const [authTab, setAuthTab] = useState<AuthTab>("signin");
+  const [nameInput, setNameInput] = useState("");
   const [emailInput, setEmailInput] = useState("");
+  const [passwordInput, setPasswordInput] = useState("");
+  const [quickEmail, setQuickEmail] = useState("varun@sitescope.local");
+  const [showQuickPicker, setShowQuickPicker] = useState(false);
+
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [magicStatus, setMagicStatus] = useState<{
@@ -48,6 +65,7 @@ export function SubmitClient({
     devLink?: string;
   } | null>(null);
 
+  // Submission state
   const [url, setUrl] = useState(initialRereviewUrl);
   const [siteCategory, setSiteCategory] = useState<SiteCategory>("portfolio");
   const [targetRole, setTargetRole] = useState("");
@@ -55,8 +73,11 @@ export function SubmitClient({
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
+  // Lists & polling
   const [requests, setRequests] = useState<ReviewRequestRecord[]>(initialRequests);
   const [reports, setReports] = useState<ReportData[]>(initialReports);
+  const [sharedReports, setSharedReports] =
+    useState<ReportData[]>(initialSharedReports);
   const [activeRequestId, setActiveRequestId] = useState<string | null>(() => {
     const running = initialRequests.find(
       (r) => r.status === "New" || r.status === "Reviewing"
@@ -64,6 +85,7 @@ export function SubmitClient({
     return running?.id ?? null;
   });
 
+  // Magic token auto-complete
   useEffect(() => {
     if (!magicTokenFromUrl || userEmail) return;
     let cancelled = false;
@@ -77,6 +99,9 @@ export function SubmitClient({
         if (res?.error) {
           setAuthError("That sign-in link has expired or was already used.");
           setAuthBusy(false);
+        } else if (safeCallback) {
+          router.replace(safeCallback);
+          router.refresh();
         } else {
           router.replace("/submit");
           router.refresh();
@@ -86,8 +111,9 @@ export function SubmitClient({
     return () => {
       cancelled = true;
     };
-  }, [magicTokenFromUrl, userEmail, router]);
+  }, [magicTokenFromUrl, userEmail, safeCallback, router]);
 
+  // Poll active review job
   useEffect(() => {
     if (!activeRequestId || !userEmail) return;
     const timer = setInterval(async () => {
@@ -111,9 +137,11 @@ export function SubmitClient({
             const listData = (await listRes.json()) as {
               requests: ReviewRequestRecord[];
               reports: ReportData[];
+              sharedReports?: ReportData[];
             };
             setRequests(listData.requests);
             setReports(listData.reports);
+            if (listData.sharedReports) setSharedReports(listData.sharedReports);
           }
           router.push(`/r/${updated.reportSlug}`);
         } else if (updated.status === "Failed") {
@@ -127,23 +155,75 @@ export function SubmitClient({
     return () => clearInterval(timer);
   }, [activeRequestId, userEmail, router]);
 
-  async function handleGoogleSignIn() {
+  function finishSignInRedirect() {
+    if (safeCallback) {
+      router.push(safeCallback);
+    }
+    router.refresh();
+  }
+
+  async function handleGoogleSignIn(customEmail?: string) {
     setAuthError(null);
     setAuthBusy(true);
     if (hasGoogleAuth) {
-      await signIn("google", { callbackUrl: "/submit" });
+      await signIn("google", { callbackUrl: safeCallback || "/submit" });
       return;
     }
+    const targetEmail = (customEmail || quickEmail).trim() || "varun@sitescope.local";
     const res = await signIn("email-link", {
       mode: "demo-google",
-      demoEmail: "varun@sitescope.local",
+      demoEmail: targetEmail,
       redirect: false,
     });
     if (res?.error) {
-      setAuthError("Could not complete local Google sign-in.");
+      setAuthError("Could not sign in with quick account.");
       setAuthBusy(false);
     } else {
-      router.refresh();
+      finishSignInRedirect();
+    }
+  }
+
+  async function handlePasswordAuth(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthError(null);
+    setAuthBusy(true);
+    try {
+      if (authTab === "register") {
+        const regRes = await fetch("/api/auth/register", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name: nameInput,
+            email: emailInput,
+            password: passwordInput,
+          }),
+        });
+        const regData = (await regRes.json()) as { error?: string };
+        if (!regRes.ok) {
+          setAuthError(regData.error || "Could not create account.");
+          setAuthBusy(false);
+          return;
+        }
+      }
+
+      const res = await signIn("password", {
+        email: emailInput,
+        password: passwordInput,
+        redirect: false,
+      });
+      if (res?.error) {
+        setAuthError(
+          authTab === "register"
+            ? "Account created, but automatic sign-in failed. Try signing in."
+            : "Invalid email or password."
+        );
+        setAuthBusy(false);
+      } else {
+        finishSignInRedirect();
+      }
+    } catch {
+      setAuthError("Authentication error. Please try again.");
+      setAuthBusy(false);
     }
   }
 
@@ -156,7 +236,10 @@ export function SubmitClient({
       const res = await fetch("/api/auth/magic-link", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: emailInput }),
+        body: JSON.stringify({
+          email: emailInput,
+          callbackUrl: safeCallback || undefined,
+        }),
       });
       const data = (await res.json()) as {
         error?: string;
@@ -238,26 +321,64 @@ export function SubmitClient({
               onClick={() => signOut({ callbackUrl: "/submit" })}
               className="text-[#4a5572] hover:text-[#141b33] underline underline-offset-4 cursor-pointer"
             >
-              Sign out
+              Sign out ({userEmail})
             </button>
           )}
         </div>
       </header>
 
-      <main className="flex-1 wrap-landing py-14 lg:py-20">
+      <main className="flex-1 wrap-landing py-12 lg:py-16">
         {!userEmail ? (
-          <div className="max-w-[440px] mx-auto pt-6 border-t-2 border-[#141b33] space-y-6">
-            <div className="space-y-3">
+          <div className="max-w-[480px] mx-auto rounded-[18px] border border-[#cbd0de] bg-[#fffefa] p-6 sm:p-8 shadow-xs space-y-6">
+            <div className="space-y-2 border-b border-[#e5e8f1] pb-5">
               <p className="font-eyebrow text-[#394982]">
-                OPEN PILOT · 01 OF 02
+                ACCOUNT ACCESS · 01 OF 02
               </p>
-              <h1 className="editorial-h1 text-[44px] text-[#141b33]">
-                Sign in to <em className="editorial-em">start a review.</em>
+              <h1 className="editorial-h1 text-[40px] text-[#141b33]">
+                Sign in to <em className="editorial-em">SiteScope.</em>
               </h1>
-              <p className="text-[15px] leading-[1.6] text-[#4a5572]">
-                Sign in to submit any website URL or open your past reports.
-                Reports stay private to your account.
+              <p className="text-[14px] leading-[1.6] text-[#4a5572]">
+                {safeCallback
+                  ? "Sign in or create an account to view the shared review or submit your own site."
+                  : "Create an account or sign in to audit any website and share private reviews with others."}
               </p>
+            </div>
+
+            {/* Auth Mode Tabs */}
+            <div
+              role="tablist"
+              aria-label="Authentication method"
+              className="grid grid-cols-3 rounded-full bg-[#eef1f8] p-1 text-[13px] font-medium"
+            >
+              {(
+                [
+                  { key: "signin", label: "Sign in" },
+                  { key: "register", label: "Create account" },
+                  { key: "magic", label: "Email link" },
+                ] as const
+              ).map((tab) => {
+                const active = authTab === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => {
+                      setAuthTab(tab.key);
+                      setAuthError(null);
+                      setMagicStatus(null);
+                    }}
+                    className={`rounded-full py-1.5 transition-colors cursor-pointer ${
+                      active
+                        ? "bg-[#141b33] text-[#f5d565]"
+                        : "text-[#4a5572] hover:text-[#141b33]"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
             </div>
 
             {authError && (
@@ -269,54 +390,111 @@ export function SubmitClient({
               </div>
             )}
 
-            <button
-              type="button"
-              disabled={authBusy}
-              onClick={handleGoogleSignIn}
-              className="w-full rounded-full border border-[#141b33] bg-[#fffefa] px-5 py-3 text-[15px] font-medium text-[#141b33] hover:bg-[#eef1f8] transition-colors flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-60"
-            >
-              <span>
-                {hasGoogleAuth
-                  ? "Continue with Google"
-                  : "Continue with Google (Local Dev Account)"}
-              </span>
-            </button>
+            {authTab === "magic" ? (
+              <form onSubmit={handleMagicLinkSubmit} className="space-y-4">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="magic-email"
+                    className="block font-eyebrow text-[#394982]"
+                  >
+                    Email address
+                  </label>
+                  <input
+                    id="magic-email"
+                    type="email"
+                    required
+                    value={emailInput}
+                    onChange={(e) => setEmailInput(e.target.value)}
+                    placeholder="you@domain.com"
+                    className="w-full rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-4 py-3 text-[15px] text-[#141b33] placeholder:text-[#8690a9]"
+                  />
+                </div>
 
-            <div className="relative flex items-center py-1">
-              <div className="flex-grow border-t border-[#d4d8e4]" />
-              <span className="mx-3 font-mono-meta text-[11px] uppercase tracking-wider text-[#4a5572]">
-                or use an email link
-              </span>
-              <div className="flex-grow border-t border-[#d4d8e4]" />
-            </div>
-
-            <form onSubmit={handleMagicLinkSubmit} className="space-y-4">
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="auth-email"
-                  className="block font-eyebrow text-[#394982]"
+                <button
+                  type="submit"
+                  disabled={authBusy}
+                  className="w-full rounded-full bg-[#141b33] px-6 py-3 text-[15px] font-medium text-[#faf9f4] hover:bg-[#1f2a4d] transition-colors cursor-pointer disabled:opacity-60"
                 >
-                  Email address
-                </label>
-                <input
-                  id="auth-email"
-                  type="email"
-                  required
-                  value={emailInput}
-                  onChange={(e) => setEmailInput(e.target.value)}
-                  placeholder="you@domain.com"
-                  className="w-full rounded-[10px] border border-[#cbd0de] bg-[#fffefa] px-4 py-3 text-[15px] text-[#141b33] placeholder:text-[#8690a9]"
-                />
-              </div>
+                  {authBusy ? "Preparing link..." : "Send sign-in link"}
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handlePasswordAuth} className="space-y-4">
+                {authTab === "register" && (
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="auth-name"
+                      className="block font-eyebrow text-[#394982]"
+                    >
+                      Your name
+                    </label>
+                    <input
+                      id="auth-name"
+                      type="text"
+                      required
+                      maxLength={80}
+                      value={nameInput}
+                      onChange={(e) => setNameInput(e.target.value)}
+                      placeholder="Alex Rivera"
+                      className="w-full rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-4 py-3 text-[15px] text-[#141b33] placeholder:text-[#8690a9]"
+                    />
+                  </div>
+                )}
 
-              <button
-                type="submit"
-                disabled={authBusy}
-                className="w-full rounded-full bg-[#141b33] px-6 py-3 text-[15px] font-medium text-[#faf9f4] hover:bg-[#1f2a4d] transition-colors cursor-pointer disabled:opacity-60"
-              >
-                {authBusy ? "Preparing link..." : "Send sign-in link"}
-              </button>
-            </form>
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="auth-email"
+                    className="block font-eyebrow text-[#394982]"
+                  >
+                    Email address
+                  </label>
+                  <input
+                    id="auth-email"
+                    type="email"
+                    required
+                    value={emailInput}
+                    onChange={(e) => setEmailInput(e.target.value)}
+                    placeholder="you@domain.com"
+                    className="w-full rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-4 py-3 text-[15px] text-[#141b33] placeholder:text-[#8690a9]"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="auth-password"
+                    className="block font-eyebrow text-[#394982]"
+                  >
+                    Password
+                  </label>
+                  <input
+                    id="auth-password"
+                    type="password"
+                    required
+                    minLength={6}
+                    value={passwordInput}
+                    onChange={(e) => setPasswordInput(e.target.value)}
+                    placeholder={
+                      authTab === "register"
+                        ? "At least 6 characters"
+                        : "Enter your password"
+                    }
+                    className="w-full rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-4 py-3 text-[15px] text-[#141b33] placeholder:text-[#8690a9]"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={authBusy}
+                  className="w-full rounded-full bg-[#141b33] px-6 py-3 text-[15px] font-medium text-[#faf9f4] hover:bg-[#1f2a4d] transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {authBusy
+                    ? "Signing in..."
+                    : authTab === "register"
+                      ? "Create account & continue"
+                      : "Sign in"}
+                </button>
+              </form>
+            )}
 
             {magicStatus && (
               <div className="rounded-[12px] border border-[#b9c3dc] bg-[#e8ecf5] p-4 space-y-2 text-[14px]">
@@ -331,235 +509,350 @@ export function SubmitClient({
                 )}
               </div>
             )}
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-start">
-            <div className="lg:col-span-5 space-y-8">
-              <div className="space-y-4">
-                <p className="font-eyebrow text-[#394982]">
-                  SITE REVIEW / 02 OF 02
-                </p>
-                <h1 className="editorial-h1 text-[48px] sm:text-[58px] text-[#141b33]">
-                  Share your <em className="editorial-em">work.</em>
-                </h1>
-                <p className="text-[16px] leading-[1.6] text-[#4a5572]">
-                  Paste any live URL. Headless Chromium opens the site across
-                  Desktop (1440×900) and Mobile (390×844), checks keyboard and
-                  accessibility, compares 4 AI crawl modes, and builds your
-                  annotated report.
-                </p>
-              </div>
 
-              {activeJob && (
-                <div
-                  role="status"
-                  aria-live="polite"
-                  className="rounded-[14px] border border-[#394982] bg-[#e8ecf5] p-5 space-y-3"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-eyebrow text-[#394982]">
-                      LIVE AUDIT · {activeJob.status}
-                    </span>
-                    <span className="inline-block w-2.5 h-2.5 rounded-full bg-[#e36d43] animate-pulse" />
-                  </div>
-                  <div className="font-editorial text-[22px] text-[#141b33] break-all">
-                    {activeJob.url}
-                  </div>
-                  <p className="text-[14px] text-[#4a5572]">
-                    {activeJob.progressStage}…
-                  </p>
-                </div>
-              )}
-
-              {requests.length > 0 && (
-                <div className="space-y-3 pt-2 border-t border-[#d4d8e4]">
-                  <h2 className="font-eyebrow text-[#394982]">
-                    Your review history ({requests.length})
-                  </h2>
-                  <div className="space-y-2.5">
-                    {requests.slice(0, 6).map((req) => {
-                      const matchedReport = reports.find(
-                        (rep) => rep.slug === req.reportSlug
-                      );
-                      return (
-                        <div
-                          key={req.id}
-                          className="rounded-[12px] border border-[#d4d8e4] bg-[#fffefa] p-4 flex flex-wrap items-center justify-between gap-3"
-                        >
-                          <div className="min-w-0 flex-1 space-y-0.5">
-                            <div className="text-[14px] font-medium text-[#141b33] truncate">
-                              {req.url}
-                            </div>
-                            <div className="font-mono-meta text-[11px] text-[#4a5572]">
-                              {req.siteCategory.toUpperCase()} · v{req.version} ·{" "}
-                              {req.status === "Completed"
-                                ? "Review complete"
-                                : req.status === "Failed"
-                                  ? req.errorMessage || "Failed"
-                                  : req.progressStage}
-                            </div>
-                          </div>
-
-                          {req.status === "Completed" && req.reportSlug && (
-                            <div className="flex items-center gap-2">
-                              <Link
-                                href={`/r/${req.reportSlug}`}
-                                className="rounded-full bg-[#141b33] text-[#f5d565] px-3.5 py-1.5 text-[12px] font-medium hover:bg-[#1f2a4d]"
-                              >
-                                Open report ↗
-                              </Link>
-                              {matchedReport && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setUrl(matchedReport.targetUrl);
-                                    setSiteCategory(matchedReport.siteCategory);
-                                    setTargetRole(matchedReport.targetRole);
-                                  }}
-                                  className="rounded-full border border-[#cbd0de] px-3 py-1.5 text-[12px] text-[#141b33] hover:bg-[#eef1f8] cursor-pointer"
-                                >
-                                  Fill URL
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+            <div className="relative flex items-center py-1">
+              <div className="flex-grow border-t border-[#d4d8e4]" />
+              <span className="mx-3 font-mono-meta text-[11px] uppercase tracking-wider text-[#4a5572]">
+                or quick continue
+              </span>
+              <div className="flex-grow border-t border-[#d4d8e4]" />
             </div>
 
-            <div className="lg:col-span-7">
-              <form
-                onSubmit={handleReviewSubmit}
-                className="rounded-[18px] border border-[#cbd0de] bg-[#fffefa] p-6 sm:p-9 space-y-6 shadow-xs"
+            {hasGoogleAuth ? (
+              <button
+                type="button"
+                disabled={authBusy}
+                onClick={() => handleGoogleSignIn()}
+                className="w-full rounded-full border border-[#141b33] bg-[#fffefa] px-5 py-3 text-[14px] font-medium text-[#141b33] hover:bg-[#eef1f8] transition-colors cursor-pointer disabled:opacity-60"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[#e5e8f1]">
-                  <span className="font-eyebrow text-[#394982]">
-                    {initialRereviewSlug
-                      ? "FOLLOW-UP RE-REVIEW"
-                      : "NEW SITE AUDIT"}
-                  </span>
-                  <span className="font-mono-meta text-[12px] text-[#4a5572]">
-                    Signed in as {userEmail}
-                  </span>
+                Continue with Google
+              </button>
+            ) : (
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={() => handleGoogleSignIn()}
+                  className="w-full rounded-full border border-[#141b33] bg-[#fffefa] px-5 py-2.5 text-[14px] font-medium text-[#141b33] hover:bg-[#eef1f8] transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  Quick sign in as {quickEmail}
+                </button>
+
+                <div className="text-center">
+                  <button
+                    type="button"
+                    onClick={() => setShowQuickPicker((v) => !v)}
+                    className="font-mono-meta text-[11px] text-[#4a5572] underline underline-offset-4 hover:text-[#141b33] cursor-pointer"
+                  >
+                    {showQuickPicker
+                      ? "Hide custom test email"
+                      : "Or enter another quick test email"}
+                  </button>
                 </div>
 
-                {formError && (
+                {showQuickPicker && (
+                  <div className="flex gap-2">
+                    <input
+                      type="email"
+                      value={quickEmail}
+                      onChange={(e) => setQuickEmail(e.target.value)}
+                      placeholder="friend@sitescope.local"
+                      className="flex-1 rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-3 py-2 text-[13px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleGoogleSignIn(quickEmail)}
+                      className="rounded-full bg-[#394982] text-[#faf9f4] px-4 py-2 text-[12px] font-medium cursor-pointer"
+                    >
+                      Go
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-8">
+            {safeCallback && (
+              <div className="rounded-[12px] border border-[#394982] bg-[#e8ecf5] px-5 py-4 flex flex-wrap items-center justify-between gap-3">
+                <span className="text-[14px] font-medium text-[#141b33]">
+                  Signed in as {userName || userEmail}. Ready to open your link?
+                </span>
+                <Link
+                  href={safeCallback}
+                  className="rounded-full bg-[#141b33] text-[#f5d565] px-4 py-2 text-[13px] font-medium"
+                >
+                  Open requested review ↗
+                </Link>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-start">
+              <div className="lg:col-span-5 space-y-8">
+                <div className="space-y-4">
+                  <p className="font-eyebrow text-[#394982]">
+                    SITE REVIEW / 02 OF 02
+                  </p>
+                  <h1 className="editorial-h1 text-[48px] sm:text-[58px] text-[#141b33]">
+                    Share your <em className="editorial-em">work.</em>
+                  </h1>
+                  <p className="text-[16px] leading-[1.6] text-[#4a5572]">
+                    Paste any live URL. Headless Chromium opens the site across
+                    Desktop (1440×900) and Mobile (390×844), checks keyboard and
+                    accessibility, compares 4 AI crawl modes, and builds a
+                    shareable report.
+                  </p>
+                </div>
+
+                {activeJob && (
                   <div
-                    role="alert"
-                    className="rounded-[10px] border border-[#963c29]/30 bg-[#963c29]/5 px-4 py-3 text-[14px] text-[#963c29]"
+                    role="status"
+                    aria-live="polite"
+                    className="rounded-[14px] border border-[#394982] bg-[#e8ecf5] p-5 space-y-3"
                   >
-                    {formError}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-eyebrow text-[#394982]">
+                        LIVE AUDIT · {activeJob.status}
+                      </span>
+                      <span className="inline-block w-2.5 h-2.5 rounded-full bg-[#e36d43] animate-pulse" />
+                    </div>
+                    <div className="font-editorial text-[22px] text-[#141b33] break-all">
+                      {activeJob.url}
+                    </div>
+                    <p className="text-[14px] text-[#4a5572]">
+                      {activeJob.progressStage}…
+                    </p>
                   </div>
                 )}
 
-                <div className="space-y-2">
-                  <label
-                    htmlFor="site-url"
-                    className="block font-eyebrow text-[#394982]"
-                  >
-                    Website URL
-                  </label>
-                  <input
-                    id="site-url"
-                    name="url"
-                    type="text"
-                    required
-                    maxLength={500}
-                    value={url}
-                    onChange={(e) => setUrl(e.target.value)}
-                    placeholder="https://your-site.com"
-                    className="w-full rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-4 py-3 text-[15px] text-[#141b33] placeholder:text-[#8690a9]"
-                  />
-                </div>
+                {/* Your Review History */}
+                {requests.length > 0 && (
+                  <div className="space-y-3 pt-2 border-t border-[#d4d8e4]">
+                    <h2 className="font-eyebrow text-[#394982]">
+                      Your reviews ({requests.length})
+                    </h2>
+                    <div className="space-y-2.5">
+                      {requests.slice(0, 6).map((req) => {
+                        const matchedReport = reports.find(
+                          (rep) => rep.slug === req.reportSlug
+                        );
+                        return (
+                          <div
+                            key={req.id}
+                            className="rounded-[12px] border border-[#d4d8e4] bg-[#fffefa] p-4 flex flex-wrap items-center justify-between gap-3"
+                          >
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="text-[14px] font-medium text-[#141b33] truncate">
+                                {req.url}
+                              </div>
+                              <div className="font-mono-meta text-[11px] text-[#4a5572]">
+                                {req.siteCategory.toUpperCase()} · v{req.version} ·{" "}
+                                {req.status === "Completed"
+                                  ? "Review complete"
+                                  : req.status === "Failed"
+                                    ? req.errorMessage || "Failed"
+                                    : req.progressStage}
+                              </div>
+                            </div>
 
-                <div className="space-y-2">
-                  <span className="block font-eyebrow text-[#394982]">
-                    Site type
-                  </span>
-                  <div className="flex flex-wrap gap-2">
-                    {CATEGORIES.map((cat) => {
-                      const active = siteCategory === cat.value;
-                      return (
-                        <button
-                          key={cat.value}
-                          type="button"
-                          aria-pressed={active}
-                          onClick={() => setSiteCategory(cat.value)}
-                          className={`rounded-full px-4 py-1.5 text-[13px] font-medium border transition-colors cursor-pointer ${
-                            active
-                              ? "bg-[#141b33] text-[#f5d565] border-[#141b33]"
-                              : "bg-[#faf9f4] text-[#141b33] border-[#cbd0de] hover:bg-[#eef1f8]"
-                          }`}
-                        >
-                          {cat.label}
-                        </button>
-                      );
-                    })}
+                            {req.status === "Completed" && req.reportSlug && (
+                              <div className="flex items-center gap-2">
+                                <Link
+                                  href={`/r/${req.reportSlug}`}
+                                  className="rounded-full bg-[#141b33] text-[#f5d565] px-3.5 py-1.5 text-[12px] font-medium hover:bg-[#1f2a4d]"
+                                >
+                                  Open report ↗
+                                </Link>
+                                {matchedReport && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setUrl(matchedReport.targetUrl);
+                                      setSiteCategory(matchedReport.siteCategory);
+                                      setTargetRole(matchedReport.targetRole);
+                                    }}
+                                    className="rounded-full border border-[#cbd0de] px-3 py-1.5 text-[12px] text-[#141b33] hover:bg-[#eef1f8] cursor-pointer"
+                                  >
+                                    Fill URL
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
+                )}
 
-                <div className="space-y-2">
-                  <label
-                    htmlFor="target-role"
-                    className="block font-eyebrow text-[#394982]"
-                  >
-                    Target role or audience
-                  </label>
-                  <input
-                    id="target-role"
-                    name="role"
-                    type="text"
-                    maxLength={80}
-                    value={targetRole}
-                    onChange={(e) => setTargetRole(e.target.value)}
-                    placeholder="e.g. Product designer, Hiring manager, or B2B teams"
-                    className="w-full rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-4 py-3 text-[15px] text-[#141b33] placeholder:text-[#8690a9]"
-                  />
+                {/* Shared With You */}
+                <div className="space-y-3 pt-2 border-t border-[#d4d8e4]">
+                  <h2 className="font-eyebrow text-[#394982]">
+                    Shared with you ({sharedReports.length})
+                  </h2>
+                  {sharedReports.length === 0 ? (
+                    <p className="text-[14px] text-[#4a5572]">
+                      Reviews shared with <strong>{userEmail}</strong> by other
+                      people will appear here automatically.
+                    </p>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {sharedReports.map((rep) => (
+                        <div
+                          key={rep.slug}
+                          className="rounded-[12px] border border-[#cbd0de] bg-[#eef1f8] p-4 flex flex-wrap items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="text-[14px] font-medium text-[#141b33] truncate">
+                              {rep.siteTitle} ({rep.siteHost})
+                            </div>
+                            <div className="font-mono-meta text-[11px] text-[#4a5572]">
+                              Shared by {rep.ownerEmail}
+                            </div>
+                          </div>
+                          <Link
+                            href={`/r/${rep.slug}`}
+                            className="rounded-full bg-[#141b33] text-[#f5d565] px-3.5 py-1.5 text-[12px] font-medium hover:bg-[#1f2a4d]"
+                          >
+                            Open shared ↗
+                          </Link>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
+              </div>
 
-                <div className="space-y-2">
-                  <label
-                    htmlFor="focus-question"
-                    className="block font-eyebrow text-[#394982]"
-                  >
-                    What should we focus on? (Optional)
-                  </label>
-                  <textarea
-                    id="focus-question"
-                    name="focus"
-                    rows={4}
-                    maxLength={500}
-                    value={focusQuestion}
-                    onChange={(e) => setFocusQuestion(e.target.value)}
-                    placeholder="Is my contribution clear in the first case study? Does the pricing section make sense?"
-                    className="w-full rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-4 py-3 text-[15px] text-[#141b33] placeholder:text-[#8690a9]"
-                  />
-                </div>
-
-                <div className="pt-2 flex flex-wrap items-center justify-between gap-4">
-                  <p className="text-[13px] text-[#4a5572]">
-                    Playwright opens the live site and runs dual-lens checks.
-                  </p>
-                  <button
-                    type="submit"
-                    disabled={submitting || Boolean(activeJob)}
-                    className="inline-flex items-center gap-2 rounded-full bg-[#141b33] px-7 py-3.5 text-[15px] font-medium text-[#faf9f4] hover:bg-[#1f2a4d] transition-colors cursor-pointer disabled:opacity-60"
-                  >
-                    <span>
-                      {submitting || activeJob
-                        ? "Analyzing live site..."
-                        : "Submit request"}
+              <div className="lg:col-span-7">
+                <form
+                  onSubmit={handleReviewSubmit}
+                  className="rounded-[18px] border border-[#cbd0de] bg-[#fffefa] p-6 sm:p-9 space-y-6 shadow-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[#e5e8f1]">
+                    <span className="font-eyebrow text-[#394982]">
+                      {initialRereviewSlug
+                        ? "FOLLOW-UP RE-REVIEW"
+                        : "NEW SITE AUDIT"}
                     </span>
-                    <span className="text-[#f5d565]" aria-hidden="true">
-                      →
+                    <span className="font-mono-meta text-[12px] text-[#4a5572]">
+                      Signed in as {userEmail}
                     </span>
-                  </button>
-                </div>
-              </form>
+                  </div>
+
+                  {formError && (
+                    <div
+                      role="alert"
+                      className="rounded-[10px] border border-[#963c29]/30 bg-[#963c29]/5 px-4 py-3 text-[14px] text-[#963c29]"
+                    >
+                      {formError}
+                    </div>
+                  )}
+
+                  <div className="space-y-2">
+                    <label
+                      htmlFor="site-url"
+                      className="block font-eyebrow text-[#394982]"
+                    >
+                      Website URL
+                    </label>
+                    <input
+                      id="site-url"
+                      name="url"
+                      type="text"
+                      required
+                      maxLength={500}
+                      value={url}
+                      onChange={(e) => setUrl(e.target.value)}
+                      placeholder="https://your-site.com"
+                      className="w-full rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-4 py-3 text-[15px] text-[#141b33] placeholder:text-[#8690a9]"
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <span className="block font-eyebrow text-[#394982]">
+                      Site type
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {CATEGORIES.map((cat) => {
+                        const active = siteCategory === cat.value;
+                        return (
+                          <button
+                            key={cat.value}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setSiteCategory(cat.value)}
+                            className={`rounded-full px-4 py-1.5 text-[13px] font-medium border transition-colors cursor-pointer ${
+                              active
+                                ? "bg-[#141b33] text-[#f5d565] border-[#141b33]"
+                                : "bg-[#faf9f4] text-[#141b33] border-[#cbd0de] hover:bg-[#eef1f8]"
+                            }`}
+                          >
+                            {cat.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label
+                      htmlFor="target-role"
+                      className="block font-eyebrow text-[#394982]"
+                    >
+                      Target role or audience
+                    </label>
+                    <input
+                      id="target-role"
+                      name="role"
+                      type="text"
+                      maxLength={80}
+                      value={targetRole}
+                      onChange={(e) => setTargetRole(e.target.value)}
+                      placeholder="e.g. Product designer, Hiring manager, or B2B teams"
+                      className="w-full rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-4 py-3 text-[15px] text-[#141b33] placeholder:text-[#8690a9]"
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <label
+                      htmlFor="focus-question"
+                      className="block font-eyebrow text-[#394982]"
+                    >
+                      What should we focus on? (Optional)
+                    </label>
+                    <textarea
+                      id="focus-question"
+                      name="focus"
+                      rows={4}
+                      maxLength={500}
+                      value={focusQuestion}
+                      onChange={(e) => setFocusQuestion(e.target.value)}
+                      placeholder="Is my contribution clear in the first case study? Does the pricing section make sense?"
+                      className="w-full rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-4 py-3 text-[15px] text-[#141b33] placeholder:text-[#8690a9]"
+                    />
+                  </div>
+
+                  <div className="pt-2 flex flex-wrap items-center justify-between gap-4">
+                    <p className="text-[13px] text-[#4a5572]">
+                      Playwright opens the live site and runs dual-lens checks.
+                    </p>
+                    <button
+                      type="submit"
+                      disabled={submitting || Boolean(activeJob)}
+                      className="inline-flex items-center gap-2 rounded-full bg-[#141b33] px-7 py-3.5 text-[15px] font-medium text-[#faf9f4] hover:bg-[#1f2a4d] transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      <span>
+                        {submitting || activeJob
+                          ? "Analyzing live site..."
+                          : "Submit request"}
+                      </span>
+                      <span className="text-[#f5d565]" aria-hidden="true">
+                        →
+                      </span>
+                    </button>
+                  </div>
+                </form>
+              </div>
             </div>
           </div>
         )}

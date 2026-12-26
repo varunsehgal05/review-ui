@@ -74,11 +74,15 @@ export interface AxeViolationSummary {
   nodes: number;
 }
 
+export type ReportVisibility = "private" | "authenticated" | "public";
+
 export interface ReportData {
   id: string;
   slug: string;
   isPublicSample?: boolean;
   ownerEmail: string;
+  visibility?: ReportVisibility;
+  sharedWith?: string[];
   targetUrl: string;
   siteTitle: string;
   siteNameFirst: string;

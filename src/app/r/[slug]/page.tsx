@@ -17,7 +17,13 @@ export default async function ReportPage({
   const userEmail = session?.user?.email ?? null;
 
   if (slug === SAMPLE_REPORT_SLUG) {
-    return <ReportView report={SAMPLE_REPORT} userEmail={userEmail} />;
+    return (
+      <ReportView
+        report={SAMPLE_REPORT}
+        userEmail={userEmail}
+        isOwner={false}
+      />
+    );
   }
 
   const report = await getReportBySlug(slug);
@@ -25,29 +31,48 @@ export default async function ReportPage({
     notFound();
   }
 
+  const visibility = report.visibility ?? "private";
+  const normalizedUser = userEmail?.toLowerCase() ?? null;
+  const isOwner = Boolean(
+    normalizedUser && normalizedUser === report.ownerEmail.toLowerCase()
+  );
+  const isInvited = Boolean(
+    normalizedUser &&
+      (report.sharedWith ?? [])
+        .map((e) => e.toLowerCase())
+        .includes(normalizedUser)
+  );
+
   const authorized =
-    userEmail &&
-    userEmail.toLowerCase() === report.ownerEmail.toLowerCase();
+    visibility === "public" ||
+    (visibility === "authenticated" && Boolean(normalizedUser)) ||
+    isOwner ||
+    isInvited;
 
   if (!authorized) {
+    const callbackUrl = `/r/${slug}`;
     return (
       <div className="min-h-screen bg-[#faf9f4] text-[#141b33] flex items-center justify-center px-6">
-        <div className="max-w-[440px] w-full border-t-2 border-[#141b33] pt-6 space-y-5">
-          <p className="font-eyebrow text-[#394982]">PRIVATE REVIEW</p>
+        <div className="max-w-[460px] w-full border-t-2 border-[#141b33] pt-6 space-y-5">
+          <p className="font-eyebrow text-[#394982]">
+            {visibility === "authenticated" ? "SIGN IN REQUIRED" : "SHARED REVIEW"}
+          </p>
           <h1 className="editorial-h1 text-[38px] text-[#141b33]">
-            This account can’t open this review.
+            {userEmail
+              ? "This account can’t open this review."
+              : "Sign in to view this review."}
           </h1>
           <p className="text-[15px] text-[#4a5572]">
             {userEmail
-              ? `Signed in as ${userEmail}, which does not match the account that submitted this report.`
-              : "Sign in with the account that submitted this review to unlock the report."}
+              ? `Signed in as ${userEmail}. Ask ${report.ownerEmail} to invite your email or switch to an authorized account.`
+              : "This review is private or shared with invited accounts. Sign in or create an account with the invited email to unlock it."}
           </p>
           <div className="flex flex-wrap gap-3 pt-2">
             <Link
-              href="/submit"
+              href={`/submit?callbackUrl=${encodeURIComponent(callbackUrl)}`}
               className="rounded-full bg-[#141b33] text-[#faf9f4] px-6 py-3 text-[14px] font-medium hover:bg-[#1f2a4d]"
             >
-              Sign in or switch account ↗
+              {userEmail ? "Switch account ↗" : "Sign in to open ↗"}
             </Link>
             <Link
               href="/r/portfolio-review-varun-sehgal#review"
@@ -61,5 +86,7 @@ export default async function ReportPage({
     );
   }
 
-  return <ReportView report={report} userEmail={userEmail} />;
+  return (
+    <ReportView report={report} userEmail={userEmail} isOwner={isOwner} />
+  );
 }

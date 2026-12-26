@@ -3,12 +3,18 @@
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { signOut } from "next-auth/react";
-import type { AgentModeKey, GradeLevel, ReportData } from "@/types/review";
+import type {
+  AgentModeKey,
+  GradeLevel,
+  ReportData,
+  ReportVisibility,
+} from "@/types/review";
 import { TopographicWaves } from "@/components/TopographicWaves";
 
 interface ReportViewProps {
   report: ReportData;
   userEmail: string | null;
+  isOwner: boolean;
 }
 
 const SECTIONS = [
@@ -32,7 +38,7 @@ function GradeBadge({ grade }: { grade: GradeLevel | null }) {
   return <span className="font-semibold text-[#4a5572]">Unverified</span>;
 }
 
-export function ReportView({ report, userEmail }: ReportViewProps) {
+export function ReportView({ report, userEmail, isOwner }: ReportViewProps) {
   const [activeSection, setActiveSection] = useState<string>("overview");
 
   const [deviceKey, setDeviceKey] = useState<"desktop" | "skip" | "mobile">("desktop");
@@ -45,7 +51,18 @@ export function ReportView({ report, userEmail }: ReportViewProps) {
   const [stageMode, setStageMode] = useState<"screenshot" | "live">("screenshot");
   const [iframeFailedHint, setIframeFailedHint] = useState(false);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const shareDialogRef = useRef<HTMLDialogElement | null>(null);
   const noteButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  // Share state
+  const [visibility, setVisibility] = useState<ReportVisibility>(
+    report.visibility ?? (report.isPublicSample ? "public" : "private")
+  );
+  const [sharedWith, setSharedWith] = useState<string[]>(report.sharedWith ?? []);
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [shareBusy, setShareBusy] = useState(false);
+  const [shareError, setShareError] = useState<string | null>(null);
+  const [copiedShareLink, setCopiedShareLink] = useState(false);
 
   const [agentMode, setAgentMode] = useState<AgentModeKey>(report.agents.defaultMode);
   const [promptOpen, setPromptOpen] = useState<boolean>(false);
@@ -146,6 +163,49 @@ export function ReportView({ report, userEmail }: ReportViewProps) {
     }
   }
 
+  async function handleCopyShareUrl() {
+    try {
+      const shareUrl = `${window.location.origin}/r/${report.slug}`;
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedShareLink(true);
+      setTimeout(() => setCopiedShareLink(false), 2400);
+    } catch {
+      setCopiedShareLink(false);
+    }
+  }
+
+  async function updateSharing(payload: {
+    visibility?: ReportVisibility;
+    addEmail?: string;
+    removeEmail?: string;
+  }) {
+    setShareError(null);
+    setShareBusy(true);
+    try {
+      const res = await fetch(`/api/reports/${report.slug}/share`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        visibility?: ReportVisibility;
+        sharedWith?: string[];
+      };
+      if (!res.ok) {
+        setShareError(data.error || "Could not update sharing settings.");
+        return;
+      }
+      if (data.visibility) setVisibility(data.visibility);
+      if (data.sharedWith) setSharedWith(data.sharedWith);
+      if (payload.addEmail) setInviteEmail("");
+    } catch {
+      setShareError("Network error updating sharing settings.");
+    } finally {
+      setShareBusy(false);
+    }
+  }
+
   const activeStep = currentDevice.steps[stepIndex] ?? currentDevice.steps[0];
   const activeNote =
     report.review.notes[activeNoteIndex] ?? report.review.notes[0];
@@ -188,7 +248,7 @@ export function ReportView({ report, userEmail }: ReportViewProps) {
             </nav>
           </div>
 
-          <div className="flex items-center gap-4 shrink-0 text-[13px]">
+          <div className="flex items-center gap-3 sm:gap-4 shrink-0 text-[13px]">
             <Link
               href="/submit"
               className="hidden sm:inline-block text-[#4a5572] hover:text-[#141b33] underline underline-offset-4"
@@ -196,13 +256,38 @@ export function ReportView({ report, userEmail }: ReportViewProps) {
               Review another site
             </Link>
 
-            {userEmail && (
+            {userEmail ? (
               <button
                 type="button"
                 onClick={() => signOut({ callbackUrl: "/submit" })}
                 className="text-[#4a5572] hover:text-[#141b33] underline underline-offset-4 cursor-pointer"
               >
                 Sign out
+              </button>
+            ) : (
+              <Link
+                href={`/submit?callbackUrl=${encodeURIComponent(`/r/${report.slug}`)}`}
+                className="text-[#4a5572] hover:text-[#141b33] underline underline-offset-4"
+              >
+                Sign in
+              </Link>
+            )}
+
+            {isOwner && !report.isPublicSample ? (
+              <button
+                type="button"
+                onClick={() => shareDialogRef.current?.showModal()}
+                className="rounded-full bg-[#141b33] text-[#f5d565] px-4 py-1.5 font-medium hover:bg-[#1f2a4d] transition-colors cursor-pointer"
+              >
+                Share ↗
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleCopyShareUrl}
+                className="rounded-full border border-[#cbd0de] px-3.5 py-1.5 font-medium text-[#141b33] hover:bg-[#eef1f8] transition-colors cursor-pointer"
+              >
+                {copiedShareLink ? "Copied link" : "Copy link"}
               </button>
             )}
 
@@ -250,6 +335,11 @@ export function ReportView({ report, userEmail }: ReportViewProps) {
                 >
                   {report.siteHost} ↗
                 </a>
+                {!isOwner && !report.isPublicSample && (
+                  <span className="font-mono-meta text-[12px] rounded-full bg-[#e8ecf5] px-2.5 py-0.5 text-[#394982]">
+                    Shared by {report.ownerEmail}
+                  </span>
+                )}
                 {report.previousReportSlug && (
                   <Link
                     href={`/r/${report.previousReportSlug}`}
@@ -957,6 +1047,164 @@ export function ReportView({ report, userEmail }: ReportViewProps) {
           </div>
         </section>
       </main>
+
+      {/* Share Dialog */}
+      <dialog
+        ref={shareDialogRef}
+        className="backdrop:bg-[#0c1021]/75 bg-transparent max-w-[520px] w-[92vw] m-auto p-0 rounded-[16px]"
+      >
+        <div className="bg-[#faf9f4] text-[#141b33] border border-[#cbd0de] rounded-[16px] p-6 sm:p-7 space-y-6 shadow-xl">
+          <div className="flex items-start justify-between gap-4 border-b border-[#d4d8e4] pb-4">
+            <div className="space-y-1">
+              <p className="font-eyebrow text-[#394982]">SHARE REPORT</p>
+              <h2 className="font-editorial text-[26px] text-[#141b33]">
+                {report.siteTitle}
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => shareDialogRef.current?.close()}
+              className="rounded-full border border-[#cbd0de] px-3 py-1 font-mono-meta text-[12px] text-[#4a5572] hover:text-[#141b33] cursor-pointer"
+            >
+              Close ×
+            </button>
+          </div>
+
+          {shareError && (
+            <div
+              role="alert"
+              className="rounded-[10px] border border-[#963c29]/30 bg-[#963c29]/5 px-4 py-2.5 text-[13px] text-[#963c29]"
+            >
+              {shareError}
+            </div>
+          )}
+
+          <div className="space-y-2.5">
+            <span className="block font-eyebrow text-[#394982]">
+              Who can access this link
+            </span>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {(
+                [
+                  {
+                    value: "private",
+                    title: "Private",
+                    desc: "Owner + invited",
+                  },
+                  {
+                    value: "authenticated",
+                    title: "Signed-in users",
+                    desc: "Any logged-in user",
+                  },
+                  {
+                    value: "public",
+                    title: "Public link",
+                    desc: "Anyone on the web",
+                  },
+                ] as const
+              ).map((opt) => {
+                const active = visibility === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    disabled={shareBusy}
+                    onClick={() => updateSharing({ visibility: opt.value })}
+                    className={`rounded-[10px] border p-3 text-left transition-colors cursor-pointer ${
+                      active
+                        ? "bg-[#141b33] text-[#faf9f4] border-[#141b33]"
+                        : "bg-[#fffefa] text-[#141b33] border-[#cbd0de] hover:bg-[#eef1f8]"
+                    }`}
+                  >
+                    <div
+                      className={`text-[13px] font-medium ${
+                        active ? "text-[#f5d565]" : "text-[#141b33]"
+                      }`}
+                    >
+                      {opt.title}
+                    </div>
+                    <div
+                      className={`text-[11px] ${
+                        active ? "text-[#cad2e6]" : "text-[#4a5572]"
+                      }`}
+                    >
+                      {opt.desc}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (inviteEmail.trim()) {
+                void updateSharing({ addEmail: inviteEmail });
+              }
+            }}
+            className="space-y-2.5"
+          >
+            <label
+              htmlFor="share-invite-email"
+              className="block font-eyebrow text-[#394982]"
+            >
+              Invite people by email
+            </label>
+            <div className="flex gap-2">
+              <input
+                id="share-invite-email"
+                type="email"
+                value={inviteEmail}
+                onChange={(e) => setInviteEmail(e.target.value)}
+                placeholder="teammate@domain.com"
+                className="flex-1 rounded-[10px] border border-[#cbd0de] bg-[#fffefa] px-3.5 py-2.5 text-[14px] text-[#141b33]"
+              />
+              <button
+                type="submit"
+                disabled={shareBusy || !inviteEmail.trim()}
+                className="rounded-full bg-[#141b33] text-[#f5d565] px-5 py-2.5 text-[13px] font-medium hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-50"
+              >
+                Invite
+              </button>
+            </div>
+            {sharedWith.length > 0 && (
+              <div className="flex flex-wrap gap-2 pt-1">
+                {sharedWith.map((email) => (
+                  <span
+                    key={email}
+                    className="inline-flex items-center gap-2 rounded-full bg-[#e8ecf5] px-3 py-1 font-mono-meta text-[12px] text-[#141b33]"
+                  >
+                    <span>{email}</span>
+                    <button
+                      type="button"
+                      disabled={shareBusy}
+                      aria-label={`Remove ${email}`}
+                      onClick={() => updateSharing({ removeEmail: email })}
+                      className="text-[#4a5572] hover:text-[#963c29] cursor-pointer"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </form>
+
+          <div className="pt-2 border-t border-[#d4d8e4] flex flex-wrap items-center justify-between gap-3">
+            <span className="font-mono-meta text-[12px] text-[#4a5572] truncate max-w-[300px]">
+              /r/{report.slug}
+            </span>
+            <button
+              type="button"
+              onClick={handleCopyShareUrl}
+              className="rounded-full border border-[#141b33] px-4 py-2 text-[13px] font-medium text-[#141b33] hover:bg-[#eef1f8] cursor-pointer"
+            >
+              {copiedShareLink ? "Copied share link ✓" : "Copy share link"}
+            </button>
+          </div>
+        </div>
+      </dialog>
 
       <dialog
         ref={dialogRef}

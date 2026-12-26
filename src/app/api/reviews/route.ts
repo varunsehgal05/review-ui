@@ -7,6 +7,7 @@ import {
   getReportBySlug,
   listReportsByEmail,
   listRequestsByEmail,
+  listSharedReportsForEmail,
   saveRequest,
 } from "@/lib/storage";
 import type { ReviewRequestRecord, SiteCategory } from "@/types/review";
@@ -22,12 +23,13 @@ export async function GET() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const [requests, reports] = await Promise.all([
+  const [requests, reports, sharedReports] = await Promise.all([
     listRequestsByEmail(email),
     listReportsByEmail(email),
+    listSharedReportsForEmail(email),
   ]);
 
-  return NextResponse.json({ requests, reports });
+  return NextResponse.json({ requests, reports, sharedReports });
 }
 
 export async function POST(request: Request) {

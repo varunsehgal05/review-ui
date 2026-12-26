@@ -4,7 +4,10 @@ import { hasEmailSmtp } from "@/lib/auth";
 
 export async function POST(request: Request) {
   try {
-    const body = (await request.json()) as { email?: string };
+    const body = (await request.json()) as {
+      email?: string;
+      callbackUrl?: string;
+    };
     const email = body.email?.trim().toLowerCase() ?? "";
 
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -15,11 +18,16 @@ export async function POST(request: Request) {
     }
 
     const record = await createMagicToken(email);
-    const origin = request.headers.get("origin") || process.env.AUTH_URL || "http://localhost:3000";
-    const magicUrl = `${origin}/submit?magicToken=${record.token}`;
+    const origin =
+      request.headers.get("origin") ||
+      process.env.AUTH_URL ||
+      "http://localhost:3000";
+    const cbParam =
+      body.callbackUrl && body.callbackUrl.startsWith("/")
+        ? `&callbackUrl=${encodeURIComponent(body.callbackUrl)}`
+        : "";
+    const magicUrl = `${origin}/submit?magicToken=${record.token}${cbParam}`;
 
-    // When EMAIL_SERVER is configured, an external SMTP mailer can be wired here.
-    // For seamless local/self-hosted operation without SMTP, return devLink directly.
     return NextResponse.json({
       ok: true,
       email,
@@ -27,7 +35,7 @@ export async function POST(request: Request) {
       devLink: hasEmailSmtp ? undefined : magicUrl,
       message: hasEmailSmtp
         ? `Sign-in link sent to ${email}.`
-        : `Local magic link ready for ${email}. Click below to complete sign-in.`,
+        : `Magic sign-in link ready for ${email}. Click below to verify and sign in.`,
     });
   } catch {
     return NextResponse.json(

@@ -1,9 +1,14 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
+import { neon } from "@neondatabase/serverless";
 import { Redis } from "@upstash/redis";
 import { put } from "@vercel/blob";
-import type { ReportData, ReviewRequestRecord } from "@/types/review";
+import type {
+  ReportData,
+  ReportVisibility,
+  ReviewRequestRecord,
+} from "@/types/review";
 
 const DATA_ROOT = process.env.VERCEL
   ? path.join("/tmp", "sitescope-data")
@@ -12,6 +17,78 @@ const REQUESTS_DIR = path.join(DATA_ROOT, "requests");
 const REPORTS_DIR = path.join(DATA_ROOT, "reports");
 const IMAGES_DIR = path.join(DATA_ROOT, "images");
 const MAGIC_TOKENS_DIR = path.join(DATA_ROOT, "magic-tokens");
+const USERS_DIR = path.join(DATA_ROOT, "users");
+
+let schemaReadyPromise: Promise<void> | null = null;
+
+function getDbUrl(): string | null {
+  return process.env.DATABASE_URL || process.env.POSTGRES_URL || null;
+}
+
+function getSql() {
+  const url = getDbUrl();
+  if (!url) return null;
+  return neon(url);
+}
+
+async function ensureSchema() {
+  const sql = getSql();
+  if (!sql) return null;
+
+  if (!schemaReadyPromise) {
+    schemaReadyPromise = (async () => {
+      await sql`
+        CREATE TABLE IF NOT EXISTS sitescope_users (
+          email TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          password_hash TEXT,
+          provider TEXT NOT NULL DEFAULT 'credentials',
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS sitescope_requests (
+          id TEXT PRIMARY KEY,
+          owner_email TEXT NOT NULL,
+          data JSONB NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `;
+      await sql`
+        CREATE INDEX IF NOT EXISTS idx_sitescope_requests_owner
+        ON sitescope_requests (owner_email)
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS sitescope_reports (
+          slug TEXT PRIMARY KEY,
+          id TEXT NOT NULL,
+          owner_email TEXT NOT NULL,
+          visibility TEXT NOT NULL DEFAULT 'private',
+          shared_with JSONB NOT NULL DEFAULT '[]'::jsonb,
+          data JSONB NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `;
+      await sql`
+        CREATE INDEX IF NOT EXISTS idx_sitescope_reports_owner
+        ON sitescope_reports (owner_email)
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS sitescope_magic_tokens (
+          token TEXT PRIMARY KEY,
+          email TEXT NOT NULL,
+          expires_at BIGINT NOT NULL
+        )
+      `;
+    })().catch((err) => {
+      schemaReadyPromise = null;
+      throw err;
+    });
+  }
+
+  await schemaReadyPromise;
+  return sql;
+}
 
 function getRedisClient(): Redis | null {
   const url =
@@ -32,6 +109,13 @@ async function ensureDir(dir: string) {
 
 function sanitizeId(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, "");
+}
+
+function sanitizeEmailKey(email: string): string {
+  return email
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9@._-]/g, "_");
 }
 
 export function generateId(bytes = 4): string {
@@ -59,10 +143,168 @@ export function slugifyReportName(targetUrl: string, version = 1): string {
   }
 }
 
+/* ---------------- Users & Password Hashing ---------------- */
+
+export interface StoredUser {
+  email: string;
+  name: string;
+  passwordHash?: string;
+  provider: string;
+  createdAt: string;
+}
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `${salt}:${derived}`;
+}
+
+function verifyPasswordHash(password: string, stored: string): boolean {
+  const [salt, keyHex] = stored.split(":");
+  if (!salt || !keyHex) return false;
+  const keyBuf = Buffer.from(keyHex, "hex");
+  const derived = crypto.scryptSync(password, salt, 64);
+  if (keyBuf.length !== derived.length) return false;
+  return crypto.timingSafeEqual(keyBuf, derived);
+}
+
+export async function getUserByEmail(email: string): Promise<StoredUser | null> {
+  const normalized = email.trim().toLowerCase();
+  const sql = await ensureSchema();
+  if (sql) {
+    const rows = (await sql`
+      SELECT email, name, password_hash, provider, created_at
+      FROM sitescope_users
+      WHERE email = ${normalized}
+      LIMIT 1
+    `) as Array<{
+      email: string;
+      name: string;
+      password_hash: string | null;
+      provider: string;
+      created_at: string;
+    }>;
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      email: row.email,
+      name: row.name,
+      passwordHash: row.password_hash ?? undefined,
+      provider: row.provider,
+      createdAt: String(row.created_at),
+    };
+  }
+
+  try {
+    const raw = await fs.readFile(
+      path.join(USERS_DIR, `${sanitizeEmailKey(normalized)}.json`),
+      "utf-8"
+    );
+    return JSON.parse(raw) as StoredUser;
+  } catch {
+    return null;
+  }
+}
+
+export async function createUserAccount(params: {
+  email: string;
+  name: string;
+  password: string;
+}): Promise<StoredUser> {
+  const normalized = params.email.trim().toLowerCase();
+  const existing = await getUserByEmail(normalized);
+  if (existing) {
+    throw new Error("An account with this email already exists.");
+  }
+
+  const user: StoredUser = {
+    email: normalized,
+    name: params.name.trim() || normalized.split("@")[0],
+    passwordHash: hashPassword(params.password),
+    provider: "credentials",
+    createdAt: new Date().toISOString(),
+  };
+
+  const sql = await ensureSchema();
+  if (sql) {
+    await sql`
+      INSERT INTO sitescope_users (email, name, password_hash, provider)
+      VALUES (${user.email}, ${user.name}, ${user.passwordHash}, ${user.provider})
+    `;
+    return user;
+  }
+
+  await ensureDir(USERS_DIR);
+  await fs.writeFile(
+    path.join(USERS_DIR, `${sanitizeEmailKey(normalized)}.json`),
+    JSON.stringify(user, null, 2),
+    "utf-8"
+  );
+  return user;
+}
+
+export async function verifyUserCredentials(
+  email: string,
+  password: string
+): Promise<StoredUser | null> {
+  const user = await getUserByEmail(email);
+  if (!user || !user.passwordHash) return null;
+  const ok = verifyPasswordHash(password, user.passwordHash);
+  return ok ? user : null;
+}
+
+export async function upsertOAuthUser(
+  email: string,
+  name: string,
+  provider: string
+): Promise<void> {
+  const normalized = email.trim().toLowerCase();
+  const sql = await ensureSchema();
+  if (sql) {
+    await sql`
+      INSERT INTO sitescope_users (email, name, provider)
+      VALUES (${normalized}, ${name || normalized.split("@")[0]}, ${provider})
+      ON CONFLICT (email) DO NOTHING
+    `;
+    return;
+  }
+  const existing = await getUserByEmail(normalized);
+  if (!existing) {
+    await ensureDir(USERS_DIR);
+    await fs.writeFile(
+      path.join(USERS_DIR, `${sanitizeEmailKey(normalized)}.json`),
+      JSON.stringify(
+        {
+          email: normalized,
+          name: name || normalized.split("@")[0],
+          provider,
+          createdAt: new Date().toISOString(),
+        } satisfies StoredUser,
+        null,
+        2
+      ),
+      "utf-8"
+    );
+  }
+}
+
+/* ---------------- Requests ---------------- */
+
 export async function saveRequest(req: ReviewRequestRecord): Promise<void> {
+  const email = req.ownerEmail.trim().toLowerCase();
+  const sql = await ensureSchema();
+  if (sql) {
+    await sql`
+      INSERT INTO sitescope_requests (id, owner_email, data)
+      VALUES (${sanitizeId(req.id)}, ${email}, ${JSON.stringify(req)}::jsonb)
+      ON CONFLICT (id) DO UPDATE SET
+        data = EXCLUDED.data
+    `;
+    return;
+  }
+
   const redis = getRedisClient();
   if (redis) {
-    const email = req.ownerEmail.trim().toLowerCase();
     await redis.set(`sitescope:req:${sanitizeId(req.id)}`, req);
     await redis.sadd(`sitescope:user:reqs:${email}`, req.id);
     return;
@@ -74,6 +316,14 @@ export async function saveRequest(req: ReviewRequestRecord): Promise<void> {
 }
 
 export async function getRequest(id: string): Promise<ReviewRequestRecord | null> {
+  const sql = await ensureSchema();
+  if (sql) {
+    const rows = (await sql`
+      SELECT data FROM sitescope_requests WHERE id = ${sanitizeId(id)} LIMIT 1
+    `) as Array<{ data: ReviewRequestRecord }>;
+    return rows[0]?.data ?? null;
+  }
+
   const redis = getRedisClient();
   if (redis) {
     const record = await redis.get<ReviewRequestRecord>(
@@ -108,6 +358,17 @@ export async function updateRequest(
 
 export async function listRequestsByEmail(email: string): Promise<ReviewRequestRecord[]> {
   const normalized = email.trim().toLowerCase();
+  const sql = await ensureSchema();
+  if (sql) {
+    const rows = (await sql`
+      SELECT data FROM sitescope_requests
+      WHERE owner_email = ${normalized}
+      ORDER BY created_at DESC
+      LIMIT 40
+    `) as Array<{ data: ReviewRequestRecord }>;
+    return rows.map((r) => r.data);
+  }
+
   const redis = getRedisClient();
   if (redis) {
     const ids = await redis.smembers(`sitescope:user:reqs:${normalized}`);
@@ -134,7 +395,7 @@ export async function listRequestsByEmail(email: string): Promise<ReviewRequestR
         results.push(parsed);
       }
     } catch {
-      // ignore malformed entry
+      // ignore
     }
   }
 
@@ -143,21 +404,76 @@ export async function listRequestsByEmail(email: string): Promise<ReviewRequestR
   );
 }
 
+/* ---------------- Reports & Sharing ---------------- */
+
 export async function saveReport(report: ReportData): Promise<void> {
+  const email = report.ownerEmail.trim().toLowerCase();
+  const visibility: ReportVisibility = report.visibility ?? "private";
+  const sharedWith = (report.sharedWith ?? []).map((e) => e.trim().toLowerCase());
+  const normalizedReport: ReportData = {
+    ...report,
+    ownerEmail: email,
+    visibility,
+    sharedWith,
+  };
+
+  const sql = await ensureSchema();
+  if (sql) {
+    await sql`
+      INSERT INTO sitescope_reports (slug, id, owner_email, visibility, shared_with, data)
+      VALUES (
+        ${sanitizeId(normalizedReport.slug)},
+        ${sanitizeId(normalizedReport.id)},
+        ${email},
+        ${visibility},
+        ${JSON.stringify(sharedWith)}::jsonb,
+        ${JSON.stringify(normalizedReport)}::jsonb
+      )
+      ON CONFLICT (slug) DO UPDATE SET
+        visibility = EXCLUDED.visibility,
+        shared_with = EXCLUDED.shared_with,
+        data = EXCLUDED.data
+    `;
+    return;
+  }
+
   const redis = getRedisClient();
   if (redis) {
-    const email = report.ownerEmail.trim().toLowerCase();
-    await redis.set(`sitescope:report:${sanitizeId(report.slug)}`, report);
-    await redis.sadd(`sitescope:user:reports:${email}`, report.slug);
+    await redis.set(`sitescope:report:${sanitizeId(normalizedReport.slug)}`, normalizedReport);
+    await redis.sadd(`sitescope:user:reports:${email}`, normalizedReport.slug);
+    for (const target of sharedWith) {
+      await redis.sadd(`sitescope:shared:${target}`, normalizedReport.slug);
+    }
     return;
   }
 
   await ensureDir(REPORTS_DIR);
-  const filePath = path.join(REPORTS_DIR, `${sanitizeId(report.slug)}.json`);
-  await fs.writeFile(filePath, JSON.stringify(report, null, 2), "utf-8");
+  const filePath = path.join(REPORTS_DIR, `${sanitizeId(normalizedReport.slug)}.json`);
+  await fs.writeFile(filePath, JSON.stringify(normalizedReport, null, 2), "utf-8");
 }
 
 export async function getReportBySlug(slug: string): Promise<ReportData | null> {
+  const sql = await ensureSchema();
+  if (sql) {
+    const rows = (await sql`
+      SELECT data, visibility, shared_with
+      FROM sitescope_reports
+      WHERE slug = ${sanitizeId(slug)}
+      LIMIT 1
+    `) as Array<{
+      data: ReportData;
+      visibility: ReportVisibility;
+      shared_with: string[];
+    }>;
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      ...row.data,
+      visibility: row.visibility ?? row.data.visibility ?? "private",
+      sharedWith: row.shared_with ?? row.data.sharedWith ?? [],
+    };
+  }
+
   const redis = getRedisClient();
   if (redis) {
     const report = await redis.get<ReportData>(
@@ -177,6 +493,26 @@ export async function getReportBySlug(slug: string): Promise<ReportData | null> 
 
 export async function listReportsByEmail(email: string): Promise<ReportData[]> {
   const normalized = email.trim().toLowerCase();
+  const sql = await ensureSchema();
+  if (sql) {
+    const rows = (await sql`
+      SELECT data, visibility, shared_with
+      FROM sitescope_reports
+      WHERE owner_email = ${normalized}
+      ORDER BY created_at DESC
+      LIMIT 40
+    `) as Array<{
+      data: ReportData;
+      visibility: ReportVisibility;
+      shared_with: string[];
+    }>;
+    return rows.map((row) => ({
+      ...row.data,
+      visibility: row.visibility ?? row.data.visibility ?? "private",
+      sharedWith: row.shared_with ?? row.data.sharedWith ?? [],
+    }));
+  }
+
   const redis = getRedisClient();
   if (redis) {
     const slugs = await redis.smembers(`sitescope:user:reports:${normalized}`);
@@ -214,6 +550,108 @@ export async function listReportsByEmail(email: string): Promise<ReportData[]> {
   );
 }
 
+export async function listSharedReportsForEmail(email: string): Promise<ReportData[]> {
+  const normalized = email.trim().toLowerCase();
+  const sql = await ensureSchema();
+  if (sql) {
+    const rows = (await sql`
+      SELECT data, visibility, shared_with
+      FROM sitescope_reports
+      WHERE owner_email <> ${normalized}
+        AND shared_with @> ${JSON.stringify([normalized])}::jsonb
+      ORDER BY created_at DESC
+      LIMIT 40
+    `) as Array<{
+      data: ReportData;
+      visibility: ReportVisibility;
+      shared_with: string[];
+    }>;
+    return rows.map((row) => ({
+      ...row.data,
+      visibility: row.visibility ?? row.data.visibility ?? "private",
+      sharedWith: row.shared_with ?? row.data.sharedWith ?? [],
+    }));
+  }
+
+  const redis = getRedisClient();
+  if (redis) {
+    const slugs = await redis.smembers(`sitescope:shared:${normalized}`);
+    if (!slugs.length) return [];
+    const items = await Promise.all(
+      slugs.map((slug) => getReportBySlug(String(slug)))
+    );
+    return items
+      .filter(
+        (item): item is ReportData =>
+          Boolean(item) &&
+          Boolean(item?.sharedWith?.includes(normalized)) &&
+          item?.ownerEmail.toLowerCase() !== normalized
+      )
+      .sort(
+        (a, b) =>
+          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+  }
+
+  await ensureDir(REPORTS_DIR);
+  const entries = await fs.readdir(REPORTS_DIR);
+  const results: ReportData[] = [];
+
+  for (const entry of entries) {
+    if (!entry.endsWith(".json")) continue;
+    try {
+      const raw = await fs.readFile(path.join(REPORTS_DIR, entry), "utf-8");
+      const parsed = JSON.parse(raw) as ReportData;
+      const shared = (parsed.sharedWith ?? []).map((s) => s.toLowerCase());
+      if (
+        parsed.ownerEmail.toLowerCase() !== normalized &&
+        shared.includes(normalized)
+      ) {
+        results.push(parsed);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return results.sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
+}
+
+export async function updateReportSharing(params: {
+  slug: string;
+  ownerEmail: string;
+  visibility?: ReportVisibility;
+  sharedWith?: string[];
+}): Promise<ReportData | null> {
+  const existing = await getReportBySlug(params.slug);
+  if (!existing) return null;
+  if (existing.ownerEmail.toLowerCase() !== params.ownerEmail.trim().toLowerCase()) {
+    throw new Error("Forbidden");
+  }
+
+  const nextVisibility = params.visibility ?? existing.visibility ?? "private";
+  const nextSharedWith = Array.from(
+    new Set(
+      (params.sharedWith ?? existing.sharedWith ?? [])
+        .map((e) => e.trim().toLowerCase())
+        .filter((e) => e && e !== existing.ownerEmail.toLowerCase())
+    )
+  );
+
+  const updated: ReportData = {
+    ...existing,
+    visibility: nextVisibility,
+    sharedWith: nextSharedWith,
+  };
+
+  await saveReport(updated);
+  return updated;
+}
+
+/* ---------------- Images ---------------- */
+
 export async function saveReportImage(
   reportId: string,
   key: string,
@@ -231,7 +669,6 @@ export async function saveReportImage(
     return blob.url;
   }
 
-  // On Vercel without Vercel Blob, embed compact JPEG data URI directly so images survive across lambdas
   if (process.env.VERCEL) {
     return `data:image/jpeg;base64,${buffer.toString("base64")}`;
   }
@@ -259,6 +696,8 @@ export async function getReportImageBuffer(
   }
 }
 
+/* ---------------- Magic Link Tokens ---------------- */
+
 export interface MagicTokenRecord {
   token: string;
   email: string;
@@ -272,6 +711,15 @@ export async function createMagicToken(email: string): Promise<MagicTokenRecord>
     email: email.trim().toLowerCase(),
     expiresAt: Date.now() + 1000 * 60 * 30,
   };
+
+  const sql = await ensureSchema();
+  if (sql) {
+    await sql`
+      INSERT INTO sitescope_magic_tokens (token, email, expires_at)
+      VALUES (${record.token}, ${record.email}, ${record.expiresAt})
+    `;
+    return record;
+  }
 
   const redis = getRedisClient();
   if (redis) {
@@ -290,6 +738,19 @@ export async function createMagicToken(email: string): Promise<MagicTokenRecord>
 
 export async function consumeMagicToken(token: string): Promise<string | null> {
   const safeToken = sanitizeId(token);
+  const sql = await ensureSchema();
+  if (sql) {
+    const rows = (await sql`
+      DELETE FROM sitescope_magic_tokens
+      WHERE token = ${safeToken}
+      RETURNING email, expires_at
+    `) as Array<{ email: string; expires_at: number | string }>;
+    const row = rows[0];
+    if (!row) return null;
+    if (Date.now() > Number(row.expires_at)) return null;
+    return row.email;
+  }
+
   const redis = getRedisClient();
   if (redis) {
     const record = await redis.get<MagicTokenRecord>(
