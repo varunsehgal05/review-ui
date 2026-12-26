@@ -189,6 +189,40 @@ export interface AtoZAuditSummary {
   items: AtoZElementCheck[];
 }
 
+export interface ResumeSkillComparison {
+  skill: string;
+  status: "matched" | "missing" | "emerging";
+  category: "core" | "ai" | "tooling";
+  note: string;
+}
+
+export interface ResumeReviewData {
+  found: boolean;
+  source:
+    | "site_pdf"
+    | "site_page"
+    | "site_modal"
+    | "user_provided"
+    | "portfolio_fallback";
+  resumeUrl?: string;
+  candidateRole: string;
+  experienceLevelLabel: string;
+  resumeScore: number;
+  aiSkillsScore: number;
+  summary: string;
+  detectedSkills: string[];
+  detectedAiTools: string[];
+  skillComparison: ResumeSkillComparison[];
+  aiUsageInsights: {
+    verdict: string;
+    adoptedPractices: string[];
+    recommendedAiUpgrades: string[];
+  };
+  strengths: string[];
+  improvements: string[];
+  extractedCharCount: number;
+}
+
 export interface MobileUxMetrics {
   smallTapTargetCount: number;
   totalTapTargets: number;
@@ -339,6 +373,7 @@ export interface ReportData {
     authenticatedVisit?: boolean;
     authVerification?: AuthVerificationResult;
     aToZAudit?: AtoZAuditSummary;
+    resumeReview?: ResumeReviewData;
   };
 }
 
@@ -358,6 +393,7 @@ export interface ReviewRequestRecord {
   siteCategory: SiteCategory;
   reviewLevel?: ReviewLevel;
   auditDepth?: "standard" | "full";
+  resumeUrl?: string;
   authenticatedVisit?: boolean;
   targetRole: string;
   focusQuestion: string;

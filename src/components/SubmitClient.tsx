@@ -137,6 +137,11 @@ export function SubmitClient({
   const [authCookieHeader, setAuthCookieHeader] = useState("");
   const [authBearerToken, setAuthBearerToken] = useState("");
 
+  // Optional Résumé / CV override (auto-discovers site PDF/modal when left empty)
+  const [useResumeBenchmark, setUseResumeBenchmark] = useState(false);
+  const [resumeUrlInput, setResumeUrlInput] = useState("");
+  const [resumeTextInput, setResumeTextInput] = useState("");
+
   // Lists & polling
   const [requests, setRequests] = useState<ReviewRequestRecord[]>(initialRequests);
   const [reports, setReports] = useState<ReportData[]>(initialReports);
@@ -442,6 +447,20 @@ export function SubmitClient({
         }
       }
 
+      if (useResumeBenchmark && resumeUrlInput.trim()) {
+        const cand = /^https?:\/\//i.test(resumeUrlInput.trim())
+          ? resumeUrlInput.trim()
+          : `https://${resumeUrlInput.trim()}`;
+        try {
+          const pr = new URL(cand);
+          if (pr.protocol !== "http:" && pr.protocol !== "https:") throw new Error("Invalid protocol");
+        } catch {
+          setFormError("Résumé URL must be a valid http:// or https:// link.");
+          setSubmitting(false);
+          return;
+        }
+      }
+
       const res = await fetch("/api/reviews", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -453,6 +472,8 @@ export function SubmitClient({
           targetRole,
           focusQuestion,
           previousReportSlug: initialRereviewSlug,
+          ...(useResumeBenchmark && resumeUrlInput.trim() ? { resumeUrl: resumeUrlInput.trim() } : {}),
+          ...(useResumeBenchmark && resumeTextInput.trim() ? { resumeText: resumeTextInput.trim() } : {}),
           ...(authConfig ? { authConfig } : {}),
         }),
       });
@@ -1572,6 +1593,51 @@ export function SubmitClient({
                             className="w-full rounded-[8px] border border-[#cbd0de] bg-[#fffefa] px-3 py-2 font-mono-meta text-[12px]"
                           />
                         )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Optional Résumé / CV & 2026 AI Skills Benchmark */}
+                  <div className="rounded-[12px] border border-[#cbd0de] bg-[#faf9f4] p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-eyebrow text-[#394982]">
+                          RÉSUMÉ &amp; 2026 AI SKILLS BENCHMARK (AUTO-DETECTS PDF / SITE LINKS)
+                        </span>
+                        <p className="text-[12px] text-[#4a5572]">
+                          Automatically reads any linked PDF, /resume page, or modal on the site and compares skills against ongoing 2026 skills &amp; AI usage.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        aria-expanded={useResumeBenchmark}
+                        onClick={() => setUseResumeBenchmark((v) => !v)}
+                        className={`rounded-full px-3.5 py-1.5 text-[12px] font-medium border cursor-pointer transition-colors ${
+                          useResumeBenchmark
+                            ? "bg-[#141b33] text-[#f5d565] border-[#141b33]"
+                            : "bg-[#fffefa] text-[#141b33] border-[#cbd0de] hover:bg-[#eef1f8]"
+                        }`}
+                      >
+                        {useResumeBenchmark ? "Custom Résumé added ✓" : "+ Provide Résumé PDF / text"}
+                      </button>
+                    </div>
+
+                    {useResumeBenchmark && (
+                      <div className="space-y-2.5 pt-2 border-t border-[#e5e8f1]">
+                        <input
+                          type="text"
+                          value={resumeUrlInput}
+                          onChange={(e) => setResumeUrlInput(e.target.value)}
+                          placeholder="Optional direct Résumé PDF / Google Drive / /resume URL"
+                          className="w-full rounded-[8px] border border-[#cbd0de] bg-[#fffefa] px-3 py-2 text-[13px]"
+                        />
+                        <textarea
+                          rows={3}
+                          value={resumeTextInput}
+                          onChange={(e) => setResumeTextInput(e.target.value)}
+                          placeholder="Or paste Résumé skills, experience & projects text directly (optional)"
+                          className="w-full rounded-[8px] border border-[#cbd0de] bg-[#fffefa] px-3 py-2 text-[13px]"
+                        />
                       </div>
                     )}
                   </div>

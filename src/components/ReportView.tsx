@@ -32,6 +32,7 @@ const SECTIONS = [
   { id: "review", label: "Human UX" },
   { id: "agents", label: "AI access" },
   { id: "atoz", label: "A–Z Explorer" },
+  { id: "resume", label: "Résumé & Skills" },
   { id: "plan", label: "Next steps" },
 ] as const;
 
@@ -494,6 +495,7 @@ export function ReportView({
   const recommendedLlmsTxt = report.diagnostics.recommendedLlmsTxt;
   const recommendedJsonLd = report.diagnostics.recommendedJsonLd;
   const aToZAudit = report.diagnostics.aToZAudit;
+  const resumeReview = report.diagnostics.resumeReview;
 
   return (
     <div className="min-h-screen bg-[#faf9f4] text-[#141b33]">
@@ -767,6 +769,14 @@ export function ReportView({
                     className="rounded-full bg-[#eef7f3] border border-[#b9decb] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#245c4b] hover:bg-[#dff1e8] no-underline"
                   >
                     A–Z {aToZAudit.workingCount}/{aToZAudit.testedCount} active
+                  </a>
+                )}
+                {resumeReview && (
+                  <a
+                    href="#resume"
+                    className="rounded-full bg-[#fef7e2] border border-[#e7cf85] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#78530b] hover:bg-[#faefc9] no-underline"
+                  >
+                    Résumé {resumeReview.resumeScore}/100 · AI Skills {resumeReview.aiSkillsScore}/100
                   </a>
                 )}
                 {previousReport && (() => {
@@ -2224,6 +2234,231 @@ export function ReportView({
                 This report was generated before A–Z Explorer telemetry was recorded. Click{" "}
                 <strong>Run Full A–Z Re-audit ↗</strong> to inspect every app, tab, and button on{" "}
                 {report.siteHost}.
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* 05 / RÉSUMÉ & 2026 AI SKILLS BENCHMARK */}
+        <section
+          id="resume"
+          className="border-t border-[#d4d8e4] bg-[#eef1f8]"
+        >
+          <div className="wrap-editorial py-16 space-y-8">
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div className="max-w-2xl space-y-2.5">
+                <div className="font-eyebrow text-[#394982]">
+                  05 / RÉSUMÉ &amp; ONGOING 2026 + AI SKILLS BENCHMARK
+                </div>
+                <h2 className="editorial-h2 text-[32px] sm:text-[40px] text-[#141b33]">
+                  Skills &amp; AI readiness review
+                </h2>
+                <p className="text-[16px] leading-[1.6] text-[#4a5572]">
+                  {resumeReview
+                    ? resumeReview.summary
+                    : "Run a fresh audit or attach a Résumé PDF / text on the submit desk to benchmark skills against ongoing 2026 role expectations and AI tooling."}
+                </p>
+              </div>
+
+              {resumeReview?.resumeUrl && (
+                <a
+                  href={resumeReview.resumeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn-interactive inline-flex items-center gap-2 rounded-full border border-[#141b33] bg-[#fffefa] text-[#141b33] px-5 py-2.5 text-[13px] font-medium hover:bg-[#faf9f4] shrink-0"
+                >
+                  <span>Open Résumé Source</span>
+                  <span aria-hidden="true">↗</span>
+                </a>
+              )}
+            </div>
+
+            {resumeReview ? (
+              <div className="space-y-6">
+                {/* Summary Scorecard Cards */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-5 space-y-1.5">
+                    <div className="font-mono-meta text-[11px] uppercase text-[#4a5572]">
+                      Role Benchmark · {resumeReview.source.replace("_", " ")}
+                    </div>
+                    <div className="font-editorial text-[24px] text-[#141b33]">
+                      {resumeReview.candidateRole}
+                    </div>
+                    <div className="font-mono-meta text-[11px] text-[#394982]">
+                      {resumeReview.experienceLevelLabel}
+                    </div>
+                  </div>
+
+                  <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-5 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono-meta text-[11px] uppercase text-[#4a5572]">
+                        Résumé &amp; Core Fit
+                      </span>
+                      <span className="font-editorial text-[28px] text-[#141b33]">
+                        {resumeReview.resumeScore}/100
+                      </span>
+                    </div>
+                    <div className="h-2 rounded-full bg-[#eef1f8] overflow-hidden">
+                      <div
+                        className="h-full bg-[#141b33]"
+                        style={{ width: `${resumeReview.resumeScore}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-5 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono-meta text-[11px] uppercase text-[#4a5572]">
+                        2026 AI Usage &amp; Workflow Score
+                      </span>
+                      <span className="font-editorial text-[28px] text-[#245c4b]">
+                        {resumeReview.aiSkillsScore}/100
+                      </span>
+                    </div>
+                    <div className="h-2 rounded-full bg-[#eef1f8] overflow-hidden">
+                      <div
+                        className="h-full bg-[#245c4b]"
+                        style={{ width: `${resumeReview.aiSkillsScore}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Detected Skills Badges */}
+                <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-eyebrow text-[#394982]">
+                      EXTRACTED SKILLS ({resumeReview.detectedSkills.length}) &amp; AI STACK (
+                      {resumeReview.detectedAiTools.length})
+                    </span>
+                    <span className="font-mono-meta text-[11px] text-[#4a5572]">
+                      Parsed {resumeReview.extractedCharCount} chars
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {resumeReview.detectedSkills.length > 0 ? (
+                      resumeReview.detectedSkills.map((skill) => {
+                        const isAi = resumeReview.detectedAiTools.includes(skill);
+                        return (
+                          <span
+                            key={skill}
+                            className={`rounded-full border px-3 py-1 font-mono-meta text-[11px] ${
+                              isAi
+                                ? "bg-[#141b33] text-[#f5d565] border-[#141b33]"
+                                : "bg-[#faf9f4] text-[#141b33] border-[#cbd0de]"
+                            }`}
+                          >
+                            {isAi ? `⚡ ${skill}` : skill}
+                          </span>
+                        );
+                      })
+                    ) : (
+                      <span className="text-[13px] text-[#4a5572]">
+                        Minimal explicit skill keywords were found. Expose a linked PDF or list skills explicitly.
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Comparison Against Ongoing 2026 Skills & AI Usage */}
+                <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-6 space-y-4">
+                  <div className="font-eyebrow text-[#394982]">
+                    SKILLS VS LATEST ONGOING 2026 &amp; AI EXPECTATIONS
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {resumeReview.skillComparison.map((row) => {
+                      const statusStyle =
+                        row.status === "matched"
+                          ? "bg-[#eef7f3] text-[#245c4b] border-[#b9decb]"
+                          : row.status === "emerging"
+                            ? "bg-[#fdf6e2] text-[#78530b] border-[#ebd28a]"
+                            : "bg-[#fce8e6] text-[#963c29] border-[#e6beb7]";
+                      const statusLabel =
+                        row.status === "matched"
+                          ? "MATCHED ✓"
+                          : row.status === "emerging"
+                            ? "ADD AI SKILL"
+                            : "MISSING CORE";
+                      return (
+                        <div
+                          key={row.skill}
+                          className="rounded-[10px] border border-[#dce1ee] bg-[#faf9f4] p-3.5 flex items-start justify-between gap-3"
+                        >
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="rounded bg-[#eef1f8] px-1.5 py-0.5 font-mono-meta text-[10px] uppercase text-[#394982]">
+                                {row.category}
+                              </span>
+                              <span className="font-medium text-[14px] text-[#141b33]">
+                                {row.skill}
+                              </span>
+                            </div>
+                            <p className="text-[12px] leading-[1.45] text-[#4a5572]">
+                              {row.note}
+                            </p>
+                          </div>
+                          <span
+                            className={`rounded-full border px-2.5 py-0.5 font-mono-meta text-[10px] shrink-0 ${statusStyle}`}
+                          >
+                            {statusLabel}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Strengths, AI Usage Insights & Upgrades */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                  <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-6 space-y-4">
+                    <div className="font-eyebrow text-[#394982]">
+                      AI USAGE ASSESSMENT &amp; UPGRADES
+                    </div>
+                    <p className="text-[14px] font-medium text-[#141b33]">
+                      {resumeReview.aiUsageInsights.verdict}
+                    </p>
+                    <div className="space-y-2">
+                      <div className="font-mono-meta text-[11px] uppercase text-[#4a5572]">
+                        Recommended 2026 AI Upgrades
+                      </div>
+                      <ul className="space-y-1.5 text-[13px] text-[#4a5572] list-disc pl-5">
+                        {resumeReview.aiUsageInsights.recommendedAiUpgrades.map((up, i) => (
+                          <li key={i}>{up}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+
+                  <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-6 space-y-4">
+                    <div className="font-eyebrow text-[#394982]">
+                      RÉSUMÉ STRENGTHS &amp; PRIORITY FIXES
+                    </div>
+                    <div className="space-y-2">
+                      <div className="font-mono-meta text-[11px] uppercase text-[#245c4b]">
+                        Strengths
+                      </div>
+                      <ul className="space-y-1 text-[13px] text-[#141b33] list-disc pl-5">
+                        {resumeReview.strengths.map((s, i) => (
+                          <li key={i}>{s}</li>
+                        ))}
+                      </ul>
+                    </div>
+                    <div className="space-y-2 pt-2 border-t border-[#eceef5]">
+                      <div className="font-mono-meta text-[11px] uppercase text-[#963c29]">
+                        Improvements to make next
+                      </div>
+                      <ul className="space-y-1 text-[13px] text-[#4a5572] list-disc pl-5">
+                        {resumeReview.improvements.map((imp, i) => (
+                          <li key={i}>{imp}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-[12px] border border-[#cbd0de] bg-[#fffefa] p-6 text-[14px] text-[#4a5572]">
+                Re-audit this URL (or provide your Résumé link/text on `/submit`) to inspect extracted skills and 2026 AI readiness.
               </div>
             )}
           </div>

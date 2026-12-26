@@ -1,6 +1,7 @@
 import express from "express";
 import { chromium } from "playwright";
 import AxeBuilder from "@axe-core/playwright";
+import { extractText } from "unpdf";
 
 const app = express();
 app.use(express.json({ limit: "2mb" }));
@@ -641,6 +642,56 @@ async function extractFromPage(page) {
   );
 }
 
+function normalizeResumeUrl(rawUrl) {
+  const trimmed = String(rawUrl || "").trim();
+  const driveMatch = trimmed.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i);
+  if (driveMatch) return `https://drive.google.com/uc?export=download&id=${driveMatch[1]}`;
+  const ghMatch = trimmed.match(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/blob\/(.+)$/i);
+  if (ghMatch) return `https://raw.githubusercontent.com/${ghMatch[1]}/${ghMatch[2]}/${ghMatch[3]}`;
+  return trimmed;
+}
+
+async function fetchResumeTextFromUrl(rawUrl) {
+  try {
+    const fetchUrl = normalizeResumeUrl(rawUrl);
+    const res = await fetch(fetchUrl, {
+      signal: AbortSignal.timeout(9000),
+      redirect: "follow",
+      headers: {
+        "User-Agent": "Mozilla/5.0 (compatible; SiteScopeResumeReader/1.0)",
+        Accept: "application/pdf, text/html, text/plain, */*",
+      },
+    });
+    if (!res.ok) return null;
+    const ct = (res.headers.get("content-type") || "").toLowerCase();
+    const len = Number(res.headers.get("content-length") || "0");
+    if (len > 5 * 1024 * 1024) return null;
+
+    if (ct.includes("application/pdf") || /\.pdf(?:$|[?#])/i.test(res.url || fetchUrl)) {
+      const ab = await res.arrayBuffer();
+      if (ab.byteLength > 5 * 1024 * 1024 || ab.byteLength < 64) return null;
+      const extracted = await extractText(new Uint8Array(ab), { mergePages: true });
+      const text = String(extracted.text || "").replace(/\s+/g, " ").trim().slice(0, 12000);
+      return { text, isPdf: true, finalUrl: res.url || rawUrl };
+    }
+
+    if (ct.includes("text/html") || ct.includes("text/plain") || !ct) {
+      const rawHtml = await res.text();
+      const text = rawHtml
+        .replace(/<script[\s\S]*?<\/script>/gi, " ")
+        .replace(/<style[\s\S]*?<\/style>/gi, " ")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 12000);
+      return { text, isPdf: false, finalUrl: res.url || rawUrl };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 app.get("/health", (_req, res) => {
   res.json({
     ok: true,
@@ -657,7 +708,7 @@ app.post("/audit", async (req, res) => {
     }
   }
 
-  const { url, category = "other", focusQuestion = "", auditDepth = "full", authConfig } = req.body || {};
+  const { url, category = "other", focusQuestion = "", auditDepth = "full", authConfig, resumeInput } = req.body || {};
   let normalizedUrl;
   try {
     normalizedUrl = validateTargetUrl(url);
@@ -1166,6 +1217,8 @@ app.post("/audit", async (req, res) => {
     const seenNewChunks = new Set();
     const aggregatedHeadings = new Set(renderedSignals.headings);
     const aggregatedLinks = [];
+    let discoveredResumeUrl = "";
+    let resumeModalText = "";
     const aToZDeadline = Date.now() + (isFullAtoZ ? 24000 : 11000);
     let capturedProjectShot = false;
     let capturedDeepShot = false;
@@ -1230,6 +1283,9 @@ app.post("/audit", async (req, res) => {
       if (popupPage) {
         const popUrl = popupPage.url();
         await popupPage.close().catch(() => {});
+        if (popUrl && /\b(résumé|resume|cv)\b|\.pdf(?:$|[?#])/i.test(`${item.label} ${popUrl}`) && !discoveredResumeUrl) {
+          discoveredResumeUrl = popUrl;
+        }
         aToZItems.push({
           label: item.label,
           kind: item.kind,
@@ -1291,7 +1347,7 @@ app.post("/audit", async (req, res) => {
         outcome = "error";
         detail = "Triggered a console or network >=400 error on click";
       } else if (afterSnap) {
-        const rawDialogTxt = await page
+        const modalResumeProbe = await page
           .evaluate(() => {
             const modalEls = Array.from(
               document.querySelectorAll('[role="dialog"], dialog[open], [aria-modal="true"], [data-window]')
@@ -1300,9 +1356,40 @@ app.post("/audit", async (req, res) => {
               const st = window.getComputedStyle(d);
               return rect.width > 0 && rect.height > 0 && st.display !== "none" && st.visibility !== "hidden";
             });
-            return modalEls.map((m) => m.innerText || "").join(" ").replace(/\s+/g, " ").trim();
+            const modalText = modalEls.map((m) => m.innerText || "").join(" ").replace(/\s+/g, " ").trim();
+            const pdfEl = modalEls
+              .flatMap((m) => Array.from(m.querySelectorAll("a[href], iframe[src], embed[src], object[data]")))
+              .find((el) => {
+                const u = el.getAttribute("href") || el.getAttribute("src") || el.getAttribute("data") || "";
+                const txt = el.innerText || "";
+                return /\.pdf(?:$|[?#])/i.test(u) || /drive\.google\.com/i.test(u) || /\b(resume|résumé|cv|download pdf)\b/i.test(`${u} ${txt}`);
+              });
+            const rawAttr = pdfEl?.getAttribute("href") || pdfEl?.getAttribute("src") || pdfEl?.getAttribute("data") || "";
+            let pdfUrl = "";
+            if (rawAttr) {
+              try {
+                pdfUrl = new URL(rawAttr, window.location.href).toString();
+              } catch {
+                pdfUrl = rawAttr;
+              }
+            }
+            return { modalText, pdfUrl };
           })
-          .catch(() => "");
+          .catch(() => ({ modalText: "", pdfUrl: "" }));
+        const rawDialogTxt = modalResumeProbe.modalText;
+        if (modalResumeProbe.pdfUrl && !discoveredResumeUrl) {
+          discoveredResumeUrl = modalResumeProbe.pdfUrl;
+        }
+        if (/\b(résumé|resume|\bcv\b)\b/i.test(item.label)) {
+          if (rawDialogTxt.length > resumeModalText.length) {
+            resumeModalText = rawDialogTxt.slice(0, 6000);
+          } else if (afterSnap.sig !== beforeSnap.sig && afterSnap.txtSample.length >= 120 && !resumeModalText) {
+            resumeModalText = afterSnap.txtSample.slice(0, 6000);
+          }
+          if (afterSnap.url !== beforeSnap.url && !discoveredResumeUrl) {
+            discoveredResumeUrl = afterSnap.url;
+          }
+        }
 
         for (const h of afterSnap.headings) aggregatedHeadings.add(h);
         for (const l of afterSnap.links) aggregatedLinks.push(l);
@@ -1749,6 +1836,64 @@ app.post("/audit", async (req, res) => {
       interactive: buildModeData("interactive", "Interactive browser", category, interactiveSignals, "Shareability", "Navigating into primary links and scrolled sections surfaces the deepest context.", aiDiscovery),
     };
 
+    const fallbackResumeLink = await page
+      .evaluate(() => {
+        const links = Array.from(document.querySelectorAll("a[href]"));
+        const hit = links.find((a) => {
+          const txt = `${a.innerText || ""} ${a.getAttribute("aria-label") || ""} ${a.href}`;
+          return /\b(résumé|resume|curriculum)\b|\/cv(?:[/?#.]|$)|(?:resume|cv)[^/]*\.pdf/i.test(txt);
+        });
+        return hit?.href || "";
+      })
+      .catch(() => "");
+    if (fallbackResumeLink && !discoveredResumeUrl) discoveredResumeUrl = fallbackResumeLink;
+
+    let resumeArtifacts = {
+      found: false,
+      source: "portfolio_fallback",
+      text: "",
+      charCount: 0,
+    };
+    if (resumeInput?.resumeText?.trim()) {
+      const clean = String(resumeInput.resumeText).trim().slice(0, 12000);
+      resumeArtifacts = {
+        found: true,
+        source: "user_provided",
+        resumeUrl: resumeInput.resumeUrl,
+        text: clean,
+        charCount: clean.length,
+      };
+    } else {
+      const targetResumeUrl = String(resumeInput?.resumeUrl || "").trim() || discoveredResumeUrl;
+      if (targetResumeUrl) {
+        const fetchedResume = await fetchResumeTextFromUrl(targetResumeUrl);
+        if (fetchedResume && fetchedResume.text.length >= 60) {
+          resumeArtifacts = {
+            found: true,
+            source: String(resumeInput?.resumeUrl || "").trim()
+              ? "user_provided"
+              : fetchedResume.isPdf
+                ? "site_pdf"
+                : "site_page",
+            resumeUrl: fetchedResume.finalUrl,
+            text: fetchedResume.text,
+            charCount: fetchedResume.text.length,
+          };
+        } else {
+          resumeArtifacts.resumeUrl = targetResumeUrl;
+        }
+      }
+      if (!resumeArtifacts.found && resumeModalText.length >= 80) {
+        resumeArtifacts = {
+          found: true,
+          source: "site_modal",
+          resumeUrl: resumeArtifacts.resumeUrl,
+          text: resumeModalText,
+          charCount: resumeModalText.length,
+        };
+      }
+    }
+
     const siteTitle = (renderedSignals.h1 || renderedSignals.title.split(/[|\-–—]/)[0]?.trim() || host).slice(0, 64);
     const imagesBase64 = Object.fromEntries(
       Object.entries(images).map(([k, buf]) => [k, buf.toString("base64")])
@@ -1804,6 +1949,7 @@ app.post("/audit", async (req, res) => {
         authenticatedVisit: hasAuthSession,
         authVerification,
         aToZAudit,
+        resumeArtifacts,
       },
       imagesBase64,
     });

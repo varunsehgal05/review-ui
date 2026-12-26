@@ -18,6 +18,12 @@ import {
   mergeSemanticAiFacts,
   sanitizeRewritePair,
 } from "@/lib/llm-critic";
+import {
+  buildBaselineResumeReview,
+  detectCandidateRole,
+  extractSkillsFromText,
+  normalizeResumeUrl,
+} from "@/lib/resume-analyzer";
 import { slugifyReportName } from "@/lib/storage";
 import type { RubricTaskRow } from "@/types/review";
 
@@ -320,5 +326,41 @@ Allow: /
       },
       { name: "sidebar", value: "open", url: "https://app.example.com/dashboard" },
     ]);
+  });
+
+  it("extracts resume skills, normalizes Drive/GitHub URLs, and benchmarks against 2026 ongoing & AI skills", () => {
+    expect(
+      normalizeResumeUrl("https://drive.google.com/file/d/1AbCDefGhi_123/view?usp=sharing")
+    ).toBe("https://drive.google.com/uc?export=download&id=1AbCDefGhi_123");
+
+    const sampleResume =
+      "UI/UX & Product Designer · 3+ years. Skills: Figma, Design Systems, React, Next.js, TypeScript, Tailwind CSS, Cursor, LLM evaluation workflows. Increased evaluator task speed by 25%.";
+    expect(detectCandidateRole(sampleResume, "Product Designer", "portfolio")).toBe("designer");
+    const { detectedSkills, detectedAiTools } = extractSkillsFromText(sampleResume);
+    expect(detectedSkills).toContain("Figma");
+    expect(detectedSkills).toContain("Design Systems");
+    expect(detectedAiTools).toContain("AI Dev / Design Tools (Cursor / v0 / Copilot)");
+
+    const review = buildBaselineResumeReview({
+      resumeArtifacts: {
+        found: true,
+        source: "site_pdf",
+        resumeUrl: "https://example.com/resume.pdf",
+        text: sampleResume,
+        charCount: sampleResume.length,
+      },
+      siteText: sampleResume,
+      targetRole: "Product Designer",
+      category: "portfolio",
+      reviewLevel: "intermediate",
+    });
+
+    expect(review.found).toBe(true);
+    expect(review.source).toBe("site_pdf");
+    expect(review.resumeScore).toBeGreaterThanOrEqual(70);
+    expect(review.aiSkillsScore).toBeGreaterThanOrEqual(60);
+    expect(review.skillComparison.some((s) => s.category === "ai" && s.status === "matched")).toBe(
+      true
+    );
   });
 });

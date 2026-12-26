@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import type { Browser, Page } from "playwright-core";
 import AxeBuilder from "@axe-core/playwright";
+import { fetchResumeTextFromUrl, type ResumeArtifacts } from "@/lib/resume-analyzer";
 import type {
   AgentFact,
   AgentModeData,
@@ -95,6 +96,7 @@ export interface AuditArtifacts {
   authenticatedVisit?: boolean;
   authVerification?: AuthVerificationResult;
   aToZAudit?: AtoZAuditSummary;
+  resumeArtifacts?: ResumeArtifacts;
 }
 
 export function detectIframeBlockFromHeaders(headers: {
@@ -963,7 +965,8 @@ export async function runPlaywrightAudit(
   focusQuestion = "",
   onPreview?: (heroJpeg: Buffer) => Promise<void>,
   authConfig?: AuditAuthConfig,
-  auditDepth: "standard" | "full" = "full"
+  auditDepth: "standard" | "full" = "full",
+  resumeInput?: { resumeUrl?: string; resumeText?: string }
 ): Promise<AuditArtifacts> {
   const normalizedUrl = validateTargetUrl(rawUrl);
   const parsed = new URL(normalizedUrl);
@@ -1541,6 +1544,8 @@ export async function runPlaywrightAudit(
     const seenNewChunks = new Set<string>();
     const aggregatedHeadings = new Set<string>(renderedSignals.headings);
     const aggregatedLinks: Array<{ href: string; text: string }> = [];
+    let discoveredResumeUrl = "";
+    let resumeModalText = "";
     const aToZDeadline = Date.now() + (isFullAtoZ ? 24000 : 11000);
     let capturedProjectShot = false;
     let capturedDeepShot = false;
@@ -1616,6 +1621,9 @@ export async function runPlaywrightAudit(
       if (popupPage) {
         const popUrl = popupPage.url();
         await popupPage.close().catch(() => {});
+        if (popUrl && /\b(résumé|resume|cv)\b|\.pdf(?:$|[?#])/i.test(`${item.label} ${popUrl}`) && !discoveredResumeUrl) {
+          discoveredResumeUrl = popUrl;
+        }
         aToZItems.push({
           label: item.label,
           kind: item.kind,
@@ -1679,7 +1687,7 @@ export async function runPlaywrightAudit(
         outcome = "error";
         detail = "Triggered a console or network >=400 error on click";
       } else if (afterSnap) {
-        const rawDialogTxt = await page
+        const modalResumeProbe = await page
           .evaluate(() => {
             const modalEls = Array.from(
               document.querySelectorAll('[role="dialog"], dialog[open], [aria-modal="true"], [data-window]')
@@ -1688,9 +1696,40 @@ export async function runPlaywrightAudit(
               const st = window.getComputedStyle(d);
               return rect.width > 0 && rect.height > 0 && st.display !== "none" && st.visibility !== "hidden";
             });
-            return modalEls.map((m) => (m as HTMLElement).innerText || "").join(" ").replace(/\s+/g, " ").trim();
+            const modalText = modalEls.map((m) => (m as HTMLElement).innerText || "").join(" ").replace(/\s+/g, " ").trim();
+            const pdfEl = modalEls
+              .flatMap((m) => Array.from(m.querySelectorAll("a[href], iframe[src], embed[src], object[data]")))
+              .find((el) => {
+                const u = el.getAttribute("href") || el.getAttribute("src") || el.getAttribute("data") || "";
+                const txt = (el as HTMLElement).innerText || "";
+                return /\.pdf(?:$|[?#])/i.test(u) || /drive\.google\.com/i.test(u) || /\b(resume|résumé|cv|download pdf)\b/i.test(`${u} ${txt}`);
+              });
+            const rawAttr = pdfEl?.getAttribute("href") || pdfEl?.getAttribute("src") || pdfEl?.getAttribute("data") || "";
+            let pdfUrl = "";
+            if (rawAttr) {
+              try {
+                pdfUrl = new URL(rawAttr, window.location.href).toString();
+              } catch {
+                pdfUrl = rawAttr;
+              }
+            }
+            return { modalText, pdfUrl };
           })
-          .catch(() => "");
+          .catch(() => ({ modalText: "", pdfUrl: "" }));
+        const rawDialogTxt = modalResumeProbe.modalText;
+        if (modalResumeProbe.pdfUrl && !discoveredResumeUrl) {
+          discoveredResumeUrl = modalResumeProbe.pdfUrl;
+        }
+        if (/\b(résumé|resume|\bcv\b)\b/i.test(item.label)) {
+          if (rawDialogTxt.length > resumeModalText.length) {
+            resumeModalText = rawDialogTxt.slice(0, 6000);
+          } else if (afterSnap.sig !== beforeSnap.sig && afterSnap.txtSample.length >= 120 && !resumeModalText) {
+            resumeModalText = afterSnap.txtSample.slice(0, 6000);
+          }
+          if (afterSnap.url !== beforeSnap.url && !discoveredResumeUrl) {
+            discoveredResumeUrl = afterSnap.url;
+          }
+        }
 
         for (const h of afterSnap.headings) aggregatedHeadings.add(h);
         for (const l of afterSnap.links) aggregatedLinks.push(l);
@@ -2382,7 +2421,65 @@ export async function runPlaywrightAudit(
       ),
     };
 
-    const siteTitle =
+      const fallbackLink = await page
+        .evaluate(() => {
+          const links = Array.from(document.querySelectorAll("a[href]")) as HTMLAnchorElement[];
+          const hit = links.find((a) => {
+            const txt = `${a.innerText || ""} ${a.getAttribute("aria-label") || ""} ${a.href}`;
+            return /\b(résumé|resume|curriculum)\b|\/cv(?:[/?#.]|$)|(?:resume|cv)[^/]*\.pdf/i.test(txt);
+          });
+          return hit?.href || "";
+        })
+        .catch(() => "");
+      if (fallbackLink && !discoveredResumeUrl) discoveredResumeUrl = fallbackLink;
+
+      let resumeArtifacts: ResumeArtifacts = {
+        found: false,
+        source: "portfolio_fallback",
+        text: "",
+        charCount: 0,
+      };
+      if (resumeInput?.resumeText?.trim()) {
+        const clean = resumeInput.resumeText.trim().slice(0, 12000);
+        resumeArtifacts = {
+          found: true,
+          source: "user_provided",
+          resumeUrl: resumeInput.resumeUrl,
+          text: clean,
+          charCount: clean.length,
+        };
+      } else {
+        const targetResumeUrl = resumeInput?.resumeUrl?.trim() || discoveredResumeUrl;
+        if (targetResumeUrl) {
+          const fetchedResume = await fetchResumeTextFromUrl(targetResumeUrl);
+          if (fetchedResume && fetchedResume.text.length >= 60) {
+            resumeArtifacts = {
+              found: true,
+              source: resumeInput?.resumeUrl?.trim()
+                ? "user_provided"
+                : fetchedResume.isPdf
+                  ? "site_pdf"
+                  : "site_page",
+              resumeUrl: fetchedResume.finalUrl,
+              text: fetchedResume.text,
+              charCount: fetchedResume.text.length,
+            };
+          } else {
+            resumeArtifacts.resumeUrl = targetResumeUrl;
+          }
+        }
+        if (!resumeArtifacts.found && resumeModalText.length >= 80) {
+          resumeArtifacts = {
+            found: true,
+            source: "site_modal",
+            resumeUrl: resumeArtifacts.resumeUrl,
+            text: resumeModalText,
+            charCount: resumeModalText.length,
+          };
+        }
+      }
+
+      const siteTitle =
       renderedSignals.h1 ||
       renderedSignals.title.split(/[|\-–—]/)[0]?.trim() ||
       host;
@@ -2440,6 +2537,7 @@ export async function runPlaywrightAudit(
       authenticatedVisit: hasAuthSession,
       authVerification,
       aToZAudit,
+      resumeArtifacts,
     };
   } finally {
     await browser.close();

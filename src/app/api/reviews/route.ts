@@ -66,10 +66,14 @@ export async function POST(request: Request) {
       targetRole?: string;
       focusQuestion?: string;
       previousReportSlug?: string;
+      resumeUrl?: string;
+      resumeText?: string;
       authConfig?: AuditAuthConfig;
     };
 
     const normalizedUrl = validateTargetUrl(body.url || "");
+    const resumeUrl = body.resumeUrl?.trim() ? validateTargetUrl(body.resumeUrl) : undefined;
+    const resumeText = body.resumeText?.trim() ? body.resumeText.trim().slice(0, 12000) : undefined;
     const siteCategory: SiteCategory = VALID_CATEGORIES.includes(body.siteCategory as SiteCategory)
       ? (body.siteCategory as SiteCategory)
       : "portfolio";
@@ -152,6 +156,7 @@ export async function POST(request: Request) {
       siteCategory,
       reviewLevel,
       auditDepth,
+      resumeUrl,
       authenticatedVisit: Boolean(sanitizedAuth),
       targetRole: targetRole || "General visitor",
       focusQuestion,
@@ -168,7 +173,10 @@ export async function POST(request: Request) {
     // Keep serverless container alive on Vercel Fluid Compute until Playwright + AI audit finishes
     // Pass sanitizedAuth purely in memory so credentials are never saved to MongoDB/Postgres
     after(async () => {
-      await runReviewPipeline(record, sanitizedAuth);
+      await runReviewPipeline(record, sanitizedAuth, {
+        ...(resumeUrl ? { resumeUrl } : {}),
+        ...(resumeText ? { resumeText } : {}),
+      });
     });
 
     return NextResponse.json({ request: record }, { status: 201 });

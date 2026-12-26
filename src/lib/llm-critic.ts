@@ -1,12 +1,14 @@
 import { GoogleGenAI } from "@google/genai";
 import OpenAI from "openai";
 import type { AuditArtifacts } from "@/lib/auditor";
+import { buildBaselineResumeReview } from "@/lib/resume-analyzer";
 import type {
   DesignNote,
   GradeLevel,
   OverallScores,
   PinPoint,
   ReportData,
+  ResumeReviewData,
   ReviewLevel,
   RubricTaskRow,
   SiteCategory,
@@ -45,6 +47,11 @@ interface LlmCritiqueShape {
     foundInRendered: boolean;
     evidence: string;
   }>;
+  resumeSummary?: string;
+  resumeStrengths?: string[];
+  resumeImprovements?: string[];
+  aiUsageVerdict?: string;
+  recommendedAiUpgrades?: string[];
 }
 
 const RUBRIC_BY_CATEGORY: Record<SiteCategory, string[]> = {
@@ -648,6 +655,7 @@ Measured telemetry (CITE REAL NUMBERS, TEXT & SELECTORS):
 - Arrival hydration delta: 1s early text=${artifacts.earlyTextLength} chars -> settled=${artifacts.renderedSignals.textLength} chars
 - Typography & Desktop UX: H1="${artifacts.renderedSignals.h1}" (${artifacts.uxSignals.h1FontSizePx}px), Body=${artifacts.uxSignals.bodyFontSizePx}px (Ratio ${artifacts.uxSignals.h1BodyRatio}x), Visual Largest Heading="${artifacts.uxSignals.visualHeadingText || artifacts.renderedSignals.h1}" (${artifacts.uxSignals.visualHeadingPx || artifacts.uxSignals.h1FontSizePx}px, Ratio ${artifacts.uxSignals.visualHeadingRatio || artifacts.uxSignals.h1BodyRatio}x), Has Existing Subtitle=${Boolean(artifacts.uxSignals.hasHeroSubtitle)} (${JSON.stringify(artifacts.uxSignals.heroSubtitleSample || "")}), above-fold CTAs=${artifacts.uxSignals.aboveFoldCtaCount} (${JSON.stringify(artifacts.uxSignals.aboveFoldCtaLabels)})
 - Interactive A-to-Z App/Tab/Button Crawl: ${artifacts.aToZAudit ? `mode=${artifacts.aToZAudit.mode}, discovered=${artifacts.aToZAudit.discoveredCount}, tested=${artifacts.aToZAudit.testedCount} (apps=${artifacts.aToZAudit.appsTested}, tabs=${artifacts.aToZAudit.tabsTested}, buttons=${artifacts.aToZAudit.buttonsTested}, routes=${artifacts.aToZAudit.routesTested}), working=${artifacts.aToZAudit.workingCount}, noOp=${artifacts.aToZAudit.noOpCount}, errors=${artifacts.aToZAudit.errorCount}, sample=${JSON.stringify(artifacts.aToZAudit.items.slice(0, 10).map((i) => `${i.kind}:${i.label}->${i.outcome}`))}` : "not run"}
+- Extracted Résumé / CV & Skills text (${artifacts.resumeArtifacts?.source ?? "portfolio_fallback"}): ${(artifacts.resumeArtifacts?.text || artifacts.interactiveSignals.textSample).slice(0, 1800)}
 - Mobile (390x844) UX: overflow=${artifacts.horizontalOverflowMobile}, smallTapTargets(<44px)=${artifacts.mobileMetrics.smallTapTargetCount}/${artifacts.mobileMetrics.totalTapTargets}, smallText(<13px)=${artifacts.mobileMetrics.smallTextNodes}
 - Grounded DOM bounding-box coordinates (% x/y on Desktop 1440x900): ${JSON.stringify(artifacts.elementBoxes)}
 - Navigation links: ${JSON.stringify(artifacts.navLabels)}
@@ -721,9 +729,14 @@ Return ONLY valid JSON matching this schema:
   ],
   "aiFactChecks": [
     { "label": "Exact fact label from checklist", "foundInRaw": true, "foundInRendered": true, "evidence": "Short exact quote supporting this fact" }
-  ]
+  ],
+  "resumeSummary": "2 concise sentences reviewing the user's extracted résumé/skills and how well they match 2026 ongoing skills and AI workflows.",
+  "resumeStrengths": ["Concrete strength from the résumé/portfolio"],
+  "resumeImprovements": ["Specific missing 2026 ongoing skill or résumé metric improvement"],
+  "aiUsageVerdict": "Honest assessment of their current AI tools, SDKs, or AI UX workflows vs 2026 market bars",
+  "recommendedAiUpgrades": ["Actionable AI tool or workflow upgrade tailored to their role"]
 }
-Use the provided elementBoxes coordinates to ground pinX/pinY accurately, keep heroPins[i] aligned 1:1 with notes[i], and populate aiFactChecks for each of the 9 checklist labels above.`;
+Use the provided elementBoxes coordinates to ground pinX/pinY accurately, keep heroPins[i] aligned 1:1 with notes[i], populate aiFactChecks for each of the 9 checklist labels above, and populate the résumé/AI skills comparison fields from the extracted Résumé text.`;
 }
 
 function parseJsonResponse(raw: string): LlmCritiqueShape | null {
@@ -965,6 +978,35 @@ export async function generateReportFromAudit(params: {
   const recommendedLlmsTxt = buildRecommendedLlmsTxt(artifacts, category, targetRole);
   const recommendedJsonLd = buildRecommendedJsonLd(artifacts, category, targetRole);
 
+  const baselineResume = buildBaselineResumeReview({
+    resumeArtifacts: artifacts.resumeArtifacts,
+    siteText: `${artifacts.interactiveSignals.textSample}\n${artifacts.renderedSignals.textSample}`,
+    targetRole,
+    category,
+    reviewLevel,
+  });
+
+  const resumeReview: ResumeReviewData = {
+    ...baselineResume,
+    summary: critique.resumeSummary?.trim() || baselineResume.summary,
+    strengths:
+      Array.isArray(critique.resumeStrengths) && critique.resumeStrengths.length > 0
+        ? critique.resumeStrengths.slice(0, 4)
+        : baselineResume.strengths,
+    improvements:
+      Array.isArray(critique.resumeImprovements) && critique.resumeImprovements.length > 0
+        ? critique.resumeImprovements.slice(0, 4)
+        : baselineResume.improvements,
+    aiUsageInsights: {
+      verdict: critique.aiUsageVerdict?.trim() || baselineResume.aiUsageInsights.verdict,
+      adoptedPractices: baselineResume.aiUsageInsights.adoptedPractices,
+      recommendedAiUpgrades:
+        Array.isArray(critique.recommendedAiUpgrades) && critique.recommendedAiUpgrades.length > 0
+          ? critique.recommendedAiUpgrades.slice(0, 4)
+          : baselineResume.aiUsageInsights.recommendedAiUpgrades,
+    },
+  };
+
   return {
     id,
     slug,
@@ -1146,6 +1188,7 @@ export async function generateReportFromAudit(params: {
       authenticatedVisit: artifacts.authenticatedVisit,
       authVerification: artifacts.authVerification,
       aToZAudit: artifacts.aToZAudit,
+      resumeReview,
     },
   };
 }
