@@ -192,6 +192,7 @@ export interface ReportData {
       ai: string;
     }>;
     heroImage: string;
+    fullPageImage?: string;
     pins: PinPoint[];
   };
   arrival: {
@@ -250,6 +251,15 @@ export interface ReportData {
   };
 }
 
+export interface ApiKeyRecord {
+  id: string;
+  prefix: string;
+  ownerEmail: string;
+  label: string;
+  createdAt: string;
+  lastUsedAt?: string;
+}
+
 export interface ReviewRequestRecord {
   id: string;
   ownerEmail: string;
@@ -259,6 +269,8 @@ export interface ReviewRequestRecord {
   focusQuestion: string;
   status: ReviewStatus;
   progressStage: string;
+  completedStages?: string[];
+  previewImageUrl?: string;
   errorMessage?: string;
   reportSlug?: string;
   version: number;

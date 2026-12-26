@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { signIn, signOut } from "next-auth/react";
 import { BrandMark } from "@/components/BrandMark";
 import type {
+  ApiKeyRecord,
   ReportData,
   ReviewRequestRecord,
   ScheduledMonitor,
@@ -24,6 +25,7 @@ interface SubmitClientProps {
   initialReports: ReportData[];
   initialSharedReports: ReportData[];
   initialMonitors?: ScheduledMonitor[];
+  initialApiKeys?: ApiKeyRecord[];
   initialRereviewUrl?: string;
   initialRereviewSlug?: string;
 }
@@ -50,6 +52,7 @@ export function SubmitClient({
   initialReports,
   initialSharedReports,
   initialMonitors = [],
+  initialApiKeys = [],
   initialRereviewUrl = "",
   initialRereviewSlug,
 }: SubmitClientProps) {
@@ -90,12 +93,23 @@ export function SubmitClient({
   const [monitorFreq, setMonitorFreq] = useState<"daily" | "weekly">("weekly");
   const [monitorBusy, setMonitorBusy] = useState(false);
 
+  const [apiKeys, setApiKeys] = useState<ApiKeyRecord[]>(initialApiKeys);
+  const [newRawKey, setNewRawKey] = useState<string | null>(null);
+  const [keyBusy, setKeyBusy] = useState(false);
+
   useEffect(() => {
     setRequests(initialRequests);
     setReports(initialReports);
     setSharedReports(initialSharedReports);
     setMonitors(initialMonitors);
-  }, [initialRequests, initialReports, initialSharedReports, initialMonitors]);
+    setApiKeys(initialApiKeys);
+  }, [
+    initialRequests,
+    initialReports,
+    initialSharedReports,
+    initialMonitors,
+    initialApiKeys,
+  ]);
   const [activeRequestId, setActiveRequestId] = useState<string | null>(() => {
     const running = initialRequests.find(
       (r) => r.status === "New" || r.status === "Reviewing"
@@ -355,6 +369,36 @@ export function SubmitClient({
     }
   }
 
+  async function handleCreateApiKey() {
+    setKeyBusy(true);
+    try {
+      const res = await fetch("/api/keys", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "CI / PR Bot" }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          key: ApiKeyRecord;
+          rawKey: string;
+        };
+        setApiKeys((prev) => [data.key, ...prev]);
+        setNewRawKey(data.rawKey);
+      }
+    } finally {
+      setKeyBusy(false);
+    }
+  }
+
+  async function handleRevokeApiKey(id: string) {
+    const res = await fetch(`/api/keys?id=${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+    if (res.ok) {
+      setApiKeys((prev) => prev.filter((k) => k.id !== id));
+    }
+  }
+
   const activeJob = requests.find((r) => r.id === activeRequestId);
 
   return (
@@ -373,6 +417,18 @@ export function SubmitClient({
               Admin desk ↗
             </Link>
           )}
+          <Link
+            href="/explore"
+            className="hover:underline underline-offset-4"
+          >
+            Explore gallery
+          </Link>
+          <Link
+            href="/compare"
+            className="hover:underline underline-offset-4"
+          >
+            Compare ⇄
+          </Link>
           <Link
             href="/r/portfolio-review-varun-sehgal#review"
             className="hover:underline underline-offset-4"
@@ -676,7 +732,7 @@ export function SubmitClient({
                   <div
                     role="status"
                     aria-live="polite"
-                    className="rounded-[14px] border border-[#394982] bg-[#e8ecf5] p-5 space-y-3"
+                    className="rounded-[14px] border border-[#394982] bg-[#e8ecf5] p-5 space-y-4"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-eyebrow text-[#394982]">
@@ -687,9 +743,27 @@ export function SubmitClient({
                     <div className="font-editorial text-[22px] text-[#141b33] break-all">
                       {activeJob.url}
                     </div>
-                    <p className="text-[14px] text-[#4a5572]">
-                      {activeJob.progressStage}…
-                    </p>
+
+                    {activeJob.previewImageUrl && (
+                      <div className="rounded-[10px] overflow-hidden border border-[#cbd0de] bg-[#fffefa]">
+                        <img
+                          src={activeJob.previewImageUrl}
+                          alt="Live captured preview"
+                          className="w-full h-32 object-cover"
+                        />
+                      </div>
+                    )}
+
+                    <ul className="space-y-1.5 font-mono-meta text-[12px]">
+                      {(activeJob.completedStages ?? []).map((st) => (
+                        <li key={st} className="text-[#245c4b]">
+                          ✓ {st}
+                        </li>
+                      ))}
+                      <li className="text-[#141b33] font-semibold">
+                        ● {activeJob.progressStage}…
+                      </li>
+                    </ul>
                   </div>
                 )}
 
@@ -827,6 +901,58 @@ export function SubmitClient({
                       ))}
                     </div>
                   )}
+                </div>
+
+                {/* CI / API Keys & PR Bot */}
+                <div className="space-y-3 pt-2 border-t border-[#d4d8e4]">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="font-eyebrow text-[#394982]">
+                      CI / API Keys ({apiKeys.length})
+                    </h2>
+                    <button
+                      type="button"
+                      disabled={keyBusy}
+                      onClick={() => void handleCreateApiKey()}
+                      className="rounded-full border border-[#141b33] px-3 py-1 font-mono-meta text-[11px] hover:bg-[#eef1f8] cursor-pointer"
+                    >
+                      {keyBusy ? "…" : "+ New key"}
+                    </button>
+                  </div>
+
+                  {newRawKey && (
+                    <div className="rounded-[10px] border border-[#394982] bg-[#141b33] text-[#faf9f4] p-3.5 space-y-2">
+                      <div className="font-mono-meta text-[11px] text-[#f5d565]">
+                        Copy your API key now (shown once):
+                      </div>
+                      <code className="block break-all font-mono-meta text-[12px] text-[#e8ecf5]">
+                        {newRawKey}
+                      </code>
+                      <pre className="whitespace-pre-wrap font-mono-meta text-[11px] text-[#cad2e6] bg-[#1e2645] p-2.5 rounded-[6px] overflow-x-auto">
+{`curl -X POST https://review-ui-tau.vercel.app/api/v1/audit \\
+  -H "Authorization: Bearer ${newRawKey}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"url":"https://your-preview.vercel.app","waitForResult":true}'`}
+                      </pre>
+                    </div>
+                  )}
+
+                  {apiKeys.map((k) => (
+                    <div
+                      key={k.id}
+                      className="rounded-[10px] border border-[#d4d8e4] bg-[#fffefa] px-3.5 py-2.5 flex items-center justify-between gap-2"
+                    >
+                      <div className="font-mono-meta text-[12px] text-[#141b33]">
+                        {k.label} · <span className="text-[#4a5572]">{k.prefix}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleRevokeApiKey(k.id)}
+                        className="font-mono-meta text-[11px] text-[#963c29] hover:underline cursor-pointer"
+                      >
+                        Revoke
+                      </button>
+                    </div>
+                  ))}
                 </div>
               </div>
 

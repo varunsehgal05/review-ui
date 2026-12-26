@@ -1,0 +1,257 @@
+"use client";
+
+import React, { useState } from "react";
+import Link from "next/link";
+import { BrandMark } from "@/components/BrandMark";
+import type { ReportData } from "@/types/review";
+
+interface CompareClientProps {
+  reports: ReportData[];
+  initialLeftSlug: string;
+  initialRightSlug: string;
+}
+
+function getMetric(
+  report: ReportData,
+  key:
+    | "desktop"
+    | "mobile"
+    | "ai"
+    | "raw"
+    | "lcp"
+    | "cls"
+    | "axeD"
+    | "axeM"
+    | "taps"
+): number {
+  switch (key) {
+    case "desktop":
+      return (
+        report.diagnostics.scores?.desktopScore ??
+        report.review.tasks.reduce((s, r) => s + (r.desktopGrade ?? 0), 0)
+      );
+    case "mobile":
+      return (
+        report.diagnostics.scores?.mobileScore ??
+        report.review.tasks.reduce((s, r) => s + (r.mobileGrade ?? 0), 0)
+      );
+    case "ai":
+      return report.diagnostics.scores?.aiScore ?? report.agents.modes.rendered.score;
+    case "raw":
+      return report.agents.modes.raw.score;
+    case "lcp":
+      return report.diagnostics.webVitals?.lcpMs ?? report.diagnostics.loadTimeMs;
+    case "cls":
+      return report.diagnostics.webVitals?.cls ?? 0;
+    case "axeD":
+      return report.diagnostics.axeDesktopViolations;
+    case "axeM":
+      return report.diagnostics.axeMobileViolations;
+    case "taps":
+      return report.diagnostics.mobileMetrics?.smallTapTargetCount ?? 0;
+  }
+}
+
+export function CompareClient({
+  reports,
+  initialLeftSlug,
+  initialRightSlug,
+}: CompareClientProps) {
+  const [leftSlug, setLeftSlug] = useState(initialLeftSlug);
+  const [rightSlug, setRightSlug] = useState(initialRightSlug);
+
+  const left = reports.find((r) => r.slug === leftSlug) ?? reports[0];
+  const right =
+    reports.find((r) => r.slug === rightSlug) ?? reports[1] ?? reports[0];
+
+  const rows: Array<{
+    label: string;
+    key: Parameters<typeof getMetric>[1];
+    unit: string;
+    higherBetter: boolean;
+  }> = [
+    { label: "Desktop UX", key: "desktop", unit: "/10", higherBetter: true },
+    { label: "Mobile UX", key: "mobile", unit: "/10", higherBetter: true },
+    { label: "AI Readability (Loaded)", key: "ai", unit: "/9", higherBetter: true },
+    { label: "Initial HTML AI", key: "raw", unit: "/9", higherBetter: true },
+    { label: "LCP Speed", key: "lcp", unit: " ms", higherBetter: false },
+    { label: "Layout Shift (CLS)", key: "cls", unit: "", higherBetter: false },
+    { label: "Desktop Axe Issues", key: "axeD", unit: "", higherBetter: false },
+    { label: "Mobile Axe Issues", key: "axeM", unit: "", higherBetter: false },
+    { label: "Small Tap Targets (<44px)", key: "taps", unit: "", higherBetter: false },
+  ];
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#faf9f4] text-[#141b33]">
+      <header className="wrap-landing py-[23px] border-b border-[#cbd0de] flex flex-wrap items-center justify-between gap-4">
+        <Link href="/" className="no-underline">
+          <BrandMark />
+        </Link>
+        <nav className="flex items-center gap-6 text-[14px]">
+          <Link href="/explore" className="hover:underline underline-offset-4">
+            Explore gallery
+          </Link>
+          <Link href="/submit" className="hover:underline underline-offset-4">
+            Submit desk ↗
+          </Link>
+        </nav>
+      </header>
+
+      <main className="flex-1 wrap-landing py-12 space-y-10">
+        <div className="max-w-[760px] space-y-3">
+          <p className="font-eyebrow text-[#394982]">COMPETITOR &amp; PEER BENCHMARK</p>
+          <h1 className="editorial-h1 text-[44px] sm:text-[56px] text-[#141b33]">
+            Compare <em className="editorial-em">two sites.</em>
+          </h1>
+          <p className="text-[16px] text-[#4a5572]">
+            Benchmark any two SiteScope reports side by side across UX scores,
+            Web Vitals, accessibility findings, and AI readability.
+          </p>
+        </div>
+
+        {/* Selectors */}
+        <div className="rounded-[16px] border border-[#cbd0de] bg-[#e8ecf5] p-5 grid grid-cols-1 md:grid-cols-11 gap-4 items-end">
+          <div className="md:col-span-5 space-y-1.5">
+            <label
+              htmlFor="compare-left"
+              className="block font-eyebrow text-[#394982]"
+            >
+              Site A
+            </label>
+            <select
+              id="compare-left"
+              value={left?.slug || ""}
+              onChange={(e) => setLeftSlug(e.target.value)}
+              className="w-full rounded-[10px] border border-[#cbd0de] bg-[#fffefa] px-3.5 py-2.5 text-[14px]"
+            >
+              {reports.map((r) => (
+                <option key={r.slug} value={r.slug}>
+                  {r.siteTitle} ({r.siteHost}) · v{r.version}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="md:col-span-1 flex justify-center">
+            <button
+              type="button"
+              onClick={() => {
+                setLeftSlug(right.slug);
+                setRightSlug(left.slug);
+              }}
+              aria-label="Swap sites"
+              className="rounded-full border border-[#141b33] bg-[#fffefa] px-3.5 py-2 text-[14px] hover:bg-[#141b33] hover:text-[#f5d565] transition-colors cursor-pointer"
+            >
+              ⇄
+            </button>
+          </div>
+
+          <div className="md:col-span-5 space-y-1.5">
+            <label
+              htmlFor="compare-right"
+              className="block font-eyebrow text-[#394982]"
+            >
+              Site B
+            </label>
+            <select
+              id="compare-right"
+              value={right?.slug || ""}
+              onChange={(e) => setRightSlug(e.target.value)}
+              className="w-full rounded-[10px] border border-[#cbd0de] bg-[#fffefa] px-3.5 py-2.5 text-[14px]"
+            >
+              {reports.map((r) => (
+                <option key={r.slug} value={r.slug}>
+                  {r.siteTitle} ({r.siteHost}) · v{r.version}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {left && right && (
+          <div className="space-y-10">
+            {/* Visual Screenshots & Thesis */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              {[
+                { label: "SITE A", rep: left },
+                { label: "SITE B", rep: right },
+              ].map(({ label, rep }) => (
+                <div
+                  key={`${label}-${rep.slug}`}
+                  className="rounded-[16px] border border-[#cbd0de] bg-[#fffefa] overflow-hidden"
+                >
+                  <div className="px-5 py-3 border-b border-[#d4d8e4] flex items-center justify-between gap-2 bg-[#f4f5fa]">
+                    <span className="font-eyebrow text-[#394982]">
+                      {label} · GRADE {rep.diagnostics.scores?.grade ?? "B"}
+                    </span>
+                    <Link
+                      href={`/r/${rep.slug}`}
+                      className="font-mono-meta text-[12px] text-[#141b33] underline underline-offset-4"
+                    >
+                      Open report ↗
+                    </Link>
+                  </div>
+                  <img
+                    src={rep.hero.heroImage}
+                    alt={rep.siteTitle}
+                    className="w-full aspect-[16/10] object-cover border-b border-[#d4d8e4]"
+                  />
+                  <div className="p-5 space-y-1.5">
+                    <div className="font-editorial text-[24px] text-[#141b33]">
+                      {rep.siteTitle}
+                    </div>
+                    <p className="text-[14px] text-[#4a5572]">{rep.hero.lead}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Metric Comparison Table */}
+            <div className="overflow-x-auto border border-[#d4d8e4] rounded-[14px] bg-[#fffefa]">
+              <table className="w-full border-collapse text-left text-[14px]">
+                <thead>
+                  <tr className="border-b border-[#d4d8e4] font-mono-meta text-[11px] uppercase tracking-wider text-[#394982] bg-[#f4f5fa]">
+                    <th className="py-3.5 px-4 font-medium">Metric</th>
+                    <th className="py-3.5 px-4 font-medium">{left.siteTitle}</th>
+                    <th className="py-3.5 px-4 font-medium">{right.siteTitle}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#d4d8e4]">
+                  {rows.map((row) => {
+                    const a = getMetric(left, row.key);
+                    const b = getMetric(right, row.key);
+                    const aWins = row.higherBetter ? a > b : a < b;
+                    const bWins = row.higherBetter ? b > a : b < a;
+                    return (
+                      <tr key={row.key}>
+                        <td className="py-3.5 px-4 font-medium text-[#141b33]">
+                          {row.label}
+                        </td>
+                        <td
+                          className={`py-3.5 px-4 font-mono-meta ${
+                            aWins ? "text-[#245c4b] font-bold bg-[#e3f2ec]/40" : "text-[#4a5572]"
+                          }`}
+                        >
+                          {a}
+                          {row.unit} {aWins ? "★" : ""}
+                        </td>
+                        <td
+                          className={`py-3.5 px-4 font-mono-meta ${
+                            bWins ? "text-[#245c4b] font-bold bg-[#e3f2ec]/40" : "text-[#4a5572]"
+                          }`}
+                        >
+                          {b}
+                          {row.unit} {bWins ? "★" : ""}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

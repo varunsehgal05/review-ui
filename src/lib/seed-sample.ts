@@ -42,6 +42,7 @@ export const SAMPLE_REPORT: ReportData = {
       },
     ],
     heroImage: "/api/images/sample/desktop10",
+    fullPageImage: "/api/images/sample/desktopproject",
     pins: [
       { number: 1, x: 43, y: 65, label: "Note 1 — Project discovery", noteIndex: 0 },
       { number: 2, x: 88, y: 20, label: "Note 2 — Visual hierarchy", noteIndex: 1 },

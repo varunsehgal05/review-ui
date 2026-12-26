@@ -12,38 +12,59 @@ import type { ReportData, ReviewRequestRecord } from "@/types/review";
 export async function runReviewPipeline(
   record: ReviewRequestRecord
 ): Promise<ReportData | null> {
+  const completedStages: string[] = [];
+  let currentStage = "Launching headless browser";
+
+  async function advanceStage(nextStage: string) {
+    if (currentStage && !completedStages.includes(currentStage)) {
+      completedStages.push(currentStage);
+    }
+    currentStage = nextStage;
+    await updateRequest(record.id, {
+      status: "Reviewing",
+      progressStage: nextStage,
+      completedStages: [...completedStages],
+    });
+  }
+
   try {
     await updateRequest(record.id, {
       status: "Reviewing",
-      progressStage: "Launching headless browser",
+      progressStage: currentStage,
+      completedStages: [],
     });
+
+    let earlyHeroUrl: string | undefined;
 
     const artifacts = await runPlaywrightAudit(
       record.url,
       record.siteCategory,
-      async (stage) => {
-        await updateRequest(record.id, {
-          status: "Reviewing",
-          progressStage: stage,
-        });
-      },
-      record.focusQuestion
+      advanceStage,
+      record.focusQuestion,
+      async (heroBuf) => {
+        earlyHeroUrl = await saveReportImage(record.id, "desktop10", heroBuf).catch(
+          () => undefined
+        );
+        if (earlyHeroUrl) {
+          await updateRequest(record.id, {
+            previewImageUrl: earlyHeroUrl,
+          });
+        }
+      }
     );
 
-    await updateRequest(record.id, {
-      status: "Reviewing",
-      progressStage: "Saving captured screenshots",
-    });
+    await advanceStage("Saving captured screenshots");
 
     const imageUrls: Record<string, string> = {};
     for (const [key, buffer] of Object.entries(artifacts.images)) {
-      imageUrls[key] = await saveReportImage(record.id, key, buffer);
+      if (key === "desktop10" && earlyHeroUrl) {
+        imageUrls[key] = earlyHeroUrl;
+      } else {
+        imageUrls[key] = await saveReportImage(record.id, key, buffer);
+      }
     }
 
-    await updateRequest(record.id, {
-      status: "Reviewing",
-      progressStage: "Synthesizing UX & AI readability critique",
-    });
+    await advanceStage("Synthesizing UX & AI readability critique");
 
     const slug = slugifyReportName(artifacts.normalizedUrl, record.version);
 
@@ -62,16 +83,24 @@ export async function runReviewPipeline(
 
     await saveReport(report);
 
+    if (currentStage && !completedStages.includes(currentStage)) {
+      completedStages.push(currentStage);
+    }
+
     await updateRequest(record.id, {
       status: "Completed",
       progressStage: "Review complete",
+      completedStages,
+      previewImageUrl: imageUrls.desktop10,
       reportSlug: report.slug,
     });
 
     if (isEmailDeliveryConfigured) {
       const baseUrl =
         process.env.AUTH_URL ||
-        (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "http://localhost:3000");
+        (process.env.VERCEL_URL
+          ? `https://${process.env.VERCEL_URL}`
+          : "http://localhost:3000");
       await sendNotificationEmail({
         to: record.ownerEmail,
         subject: `SiteScope review ready: ${report.siteTitle}`,
@@ -82,10 +111,13 @@ export async function runReviewPipeline(
     return report;
   } catch (error) {
     const message =
-      error instanceof Error ? error.message : "Failed to inspect the submitted site.";
+      error instanceof Error
+        ? error.message
+        : "Failed to inspect the submitted site.";
     await updateRequest(record.id, {
       status: "Failed",
       progressStage: "Review failed",
+      completedStages,
       errorMessage: message,
     });
     return null;

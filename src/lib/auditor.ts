@@ -318,7 +318,8 @@ export async function runPlaywrightAudit(
   rawUrl: string,
   category: SiteCategory,
   onStage?: (stage: string) => Promise<void>,
-  focusQuestion = ""
+  focusQuestion = "",
+  onPreview?: (heroJpeg: Buffer) => Promise<void>
 ): Promise<AuditArtifacts> {
   const normalizedUrl = validateTargetUrl(rawUrl);
   const parsed = new URL(normalizedUrl);
@@ -404,6 +405,12 @@ export async function runPlaywrightAudit(
     await page.waitForLoadState("networkidle", { timeout: 6000 }).catch(() => {});
     const loadTimeMs = Date.now() - startTime;
     images.desktop10 = await page.screenshot({ type: "jpeg", quality: 85 });
+    await onPreview?.(images.desktop10);
+
+    // Capture full-page vertical screenshot (scroll-stitched)
+    images.desktopfull = await page
+      .screenshot({ type: "jpeg", quality: 72, fullPage: true })
+      .catch(() => images.desktop10);
 
     const renderedExtract = await extractFromPage(page);
     const renderedSignals = renderedExtract.signals;

@@ -738,6 +738,7 @@ export async function generateReportFromAudit(params: {
       intro: critique.intro,
       glance: critique.glance.slice(0, 3),
       heroImage: imageUrls.desktop10,
+      fullPageImage: imageUrls.desktopfull || imageUrls.desktop10,
       pins: heroPins,
     },
     arrival: {

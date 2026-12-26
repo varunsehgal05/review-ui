@@ -114,7 +114,9 @@ export function ReportView({
 
   const [notesState, setNotesState] = useState<DesignNote[]>(report.review.notes);
   const [activeNoteIndex, setActiveNoteIndex] = useState<number>(0);
-  const [stageMode, setStageMode] = useState<"screenshot" | "live">("screenshot");
+  const [stageMode, setStageMode] = useState<"screenshot" | "full" | "live">(
+    "screenshot"
+  );
   const [iframeFailedHint, setIframeFailedHint] = useState(false);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const shareDialogRef = useRef<HTMLDialogElement | null>(null);
@@ -675,6 +677,12 @@ export function ReportView({
                 <span>Open interactive site preview</span>
                 <span aria-hidden="true">↗</span>
               </button>
+              <Link
+                href={`/compare?left=${encodeURIComponent(report.slug)}`}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#cbd0de] px-4 py-3 text-[14px] font-medium text-[#4a5572] hover:text-[#141b33] hover:bg-[#eef1f8] transition-colors"
+              >
+                <span>Compare ⇄</span>
+              </Link>
             </div>
           </div>
 
@@ -971,7 +979,7 @@ export function ReportView({
                 {report.review.notesHeading}
               </h3>
 
-              <div className="no-print inline-flex items-center rounded-full border border-[#cbd0de] bg-[#fffefa] p-1 text-[13px]">
+              <div className="no-print inline-flex flex-wrap items-center rounded-full border border-[#cbd0de] bg-[#fffefa] p-1 text-[13px]">
                 <button
                   type="button"
                   onClick={() => setStageMode("screenshot")}
@@ -982,6 +990,17 @@ export function ReportView({
                   }`}
                 >
                   Annotated screenshot
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStageMode("full")}
+                  className={`rounded-full px-3.5 py-1 font-medium transition-colors cursor-pointer ${
+                    stageMode === "full"
+                      ? "bg-[#141b33] text-[#f5d565]"
+                      : "text-[#4a5572] hover:text-[#141b33]"
+                  }`}
+                >
+                  Full page
                 </button>
                 <button
                   type="button"
@@ -1033,6 +1052,19 @@ export function ReportView({
                       </button>
                     </div>
                   </>
+                ) : stageMode === "full" ? (
+                  <div className="space-y-2">
+                    <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] overflow-y-auto max-h-[560px] shadow-sm">
+                      <img
+                        src={report.hero.fullPageImage || report.hero.heroImage}
+                        alt={`Full-page capture of ${report.siteTitle}`}
+                        className="w-full h-auto block"
+                      />
+                    </div>
+                    <div className="font-mono-meta text-[12px] text-[#4a5572]">
+                      FULL PAGE · Scroll vertically to inspect the full stitched capture
+                    </div>
+                  </div>
                 ) : (
                   <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] overflow-hidden shadow-sm">
                     <div className="px-4 py-2.5 border-b border-[#d4d8e4] bg-[#f4f5fa] flex items-center justify-between gap-3 text-[12px] font-mono-meta">

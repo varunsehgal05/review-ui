@@ -12,11 +12,17 @@ export function LandingPage() {
 
         <nav
           aria-label="Primary"
-          className="flex items-center gap-6 sm:gap-[38px] text-[14px] text-[#141b33]"
+          className="flex flex-wrap items-center gap-5 sm:gap-8 text-[14px] text-[#141b33]"
         >
           <a href="#inside" className="hover:underline underline-offset-4">
             Inside a review
           </a>
+          <Link href="/explore" className="hover:underline underline-offset-4">
+            Explore gallery
+          </Link>
+          <Link href="/compare" className="hover:underline underline-offset-4">
+            Compare ⇄
+          </Link>
           <Link href="/submit" className="hover:underline underline-offset-4">
             Request a review ↗
           </Link>

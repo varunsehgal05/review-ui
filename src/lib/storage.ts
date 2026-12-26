@@ -5,6 +5,7 @@ import { neon } from "@neondatabase/serverless";
 import { Redis } from "@upstash/redis";
 import { del, list, put } from "@vercel/blob";
 import type {
+  ApiKeyRecord,
   NoteComment,
   ReportData,
   ReportVisibility,
@@ -22,6 +23,7 @@ const MAGIC_TOKENS_DIR = path.join(DATA_ROOT, "magic-tokens");
 const USERS_DIR = path.join(DATA_ROOT, "users");
 const COMMENTS_DIR = path.join(DATA_ROOT, "comments");
 const MONITORS_DIR = path.join(DATA_ROOT, "monitors");
+const API_KEYS_DIR = path.join(DATA_ROOT, "api-keys");
 
 let schemaReadyPromise: Promise<void> | null = null;
 
@@ -104,6 +106,17 @@ async function ensureSchema() {
           id TEXT PRIMARY KEY,
           owner_email TEXT NOT NULL,
           data JSONB NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS sitescope_api_keys (
+          id TEXT PRIMARY KEY,
+          key_hash TEXT NOT NULL UNIQUE,
+          prefix TEXT NOT NULL,
+          owner_email TEXT NOT NULL,
+          label TEXT NOT NULL,
+          last_used_at TIMESTAMPTZ,
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )
       `;
@@ -1157,4 +1170,209 @@ export async function deleteMonitorById(id: string): Promise<void> {
     return;
   }
   await fs.unlink(path.join(MONITORS_DIR, `${safeId}.json`)).catch(() => {});
+}
+
+/* ---------------- Public Gallery & API Keys ---------------- */
+
+export async function listPublicReports(limit = 48): Promise<ReportData[]> {
+  const sql = await ensureSchema();
+  if (sql) {
+    const rows = (await sql`
+      SELECT data, visibility, shared_with
+      FROM sitescope_reports
+      WHERE visibility = 'public'
+      ORDER BY created_at DESC
+      LIMIT ${limit}
+    `) as Array<{
+      data: ReportData;
+      visibility: ReportVisibility;
+      shared_with: string[];
+    }>;
+    return rows.map((row) => ({
+      ...row.data,
+      visibility: row.visibility ?? "public",
+      sharedWith: row.shared_with ?? row.data.sharedWith ?? [],
+    }));
+  }
+
+  const all = await listAllReports(limit * 2);
+  return all.filter((r) => r.visibility === "public").slice(0, limit);
+}
+
+interface StoredApiKey extends ApiKeyRecord {
+  keyHash: string;
+}
+
+function hashApiKey(rawKey: string): string {
+  return crypto.createHash("sha256").update(rawKey).digest("hex");
+}
+
+export async function createApiKey(params: {
+  ownerEmail: string;
+  label: string;
+}): Promise<{ record: ApiKeyRecord; rawKey: string }> {
+  const rawKey = `ss_live_${crypto.randomBytes(20).toString("hex")}`;
+  const keyHash = hashApiKey(rawKey);
+  const record: ApiKeyRecord = {
+    id: generateId(4),
+    prefix: rawKey.slice(0, 14) + "…",
+    ownerEmail: params.ownerEmail.trim().toLowerCase(),
+    label: params.label.trim().slice(0, 60) || "CI / PR Bot",
+    createdAt: new Date().toISOString(),
+  };
+
+  const sql = await ensureSchema();
+  if (sql) {
+    await sql`
+      INSERT INTO sitescope_api_keys (id, key_hash, prefix, owner_email, label)
+      VALUES (${record.id}, ${keyHash}, ${record.prefix}, ${record.ownerEmail}, ${record.label})
+    `;
+    return { record, rawKey };
+  }
+
+  await ensureDir(API_KEYS_DIR);
+  const stored: StoredApiKey = { ...record, keyHash };
+  await fs.writeFile(
+    path.join(API_KEYS_DIR, `${record.id}.json`),
+    JSON.stringify(stored, null, 2),
+    "utf-8"
+  );
+  return { record, rawKey };
+}
+
+export async function listApiKeysByEmail(email: string): Promise<ApiKeyRecord[]> {
+  const normalized = email.trim().toLowerCase();
+  const sql = await ensureSchema();
+  if (sql) {
+    const rows = (await sql`
+      SELECT id, prefix, owner_email, label, last_used_at, created_at
+      FROM sitescope_api_keys
+      WHERE owner_email = ${normalized}
+      ORDER BY created_at DESC
+      LIMIT 30
+    `) as Array<{
+      id: string;
+      prefix: string;
+      owner_email: string;
+      label: string;
+      last_used_at: string | null;
+      created_at: string;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      prefix: r.prefix,
+      ownerEmail: r.owner_email,
+      label: r.label,
+      lastUsedAt: r.last_used_at ? String(r.last_used_at) : undefined,
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  await ensureDir(API_KEYS_DIR);
+  const entries = await fs.readdir(API_KEYS_DIR);
+  const results: ApiKeyRecord[] = [];
+  for (const entry of entries) {
+    if (!entry.endsWith(".json")) continue;
+    try {
+      const raw = await fs.readFile(path.join(API_KEYS_DIR, entry), "utf-8");
+      const k = JSON.parse(raw) as StoredApiKey;
+      if (k.ownerEmail.toLowerCase() === normalized) {
+        results.push({
+          id: k.id,
+          prefix: k.prefix,
+          ownerEmail: k.ownerEmail,
+          label: k.label,
+          lastUsedAt: k.lastUsedAt,
+          createdAt: k.createdAt,
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return results.sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
+}
+
+export async function verifyApiKey(rawKey: string): Promise<ApiKeyRecord | null> {
+  const trimmed = rawKey.trim();
+  if (!trimmed.startsWith("ss_live_")) return null;
+  const keyHash = hashApiKey(trimmed);
+
+  const sql = await ensureSchema();
+  if (sql) {
+    const rows = (await sql`
+      UPDATE sitescope_api_keys
+      SET last_used_at = NOW()
+      WHERE key_hash = ${keyHash}
+      RETURNING id, prefix, owner_email, label, last_used_at, created_at
+    `) as Array<{
+      id: string;
+      prefix: string;
+      owner_email: string;
+      label: string;
+      last_used_at: string | null;
+      created_at: string;
+    }>;
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      id: row.id,
+      prefix: row.prefix,
+      ownerEmail: row.owner_email,
+      label: row.label,
+      lastUsedAt: row.last_used_at ? String(row.last_used_at) : undefined,
+      createdAt: String(row.created_at),
+    };
+  }
+
+  await ensureDir(API_KEYS_DIR);
+  const entries = await fs.readdir(API_KEYS_DIR);
+  for (const entry of entries) {
+    if (!entry.endsWith(".json")) continue;
+    try {
+      const filePath = path.join(API_KEYS_DIR, entry);
+      const raw = await fs.readFile(filePath, "utf-8");
+      const k = JSON.parse(raw) as StoredApiKey;
+      if (k.keyHash === keyHash) {
+        k.lastUsedAt = new Date().toISOString();
+        await fs.writeFile(filePath, JSON.stringify(k, null, 2), "utf-8");
+        return {
+          id: k.id,
+          prefix: k.prefix,
+          ownerEmail: k.ownerEmail,
+          label: k.label,
+          lastUsedAt: k.lastUsedAt,
+          createdAt: k.createdAt,
+        };
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return null;
+}
+
+export async function deleteApiKeyById(id: string, ownerEmail: string): Promise<void> {
+  const safeId = sanitizeId(id);
+  const norm = ownerEmail.trim().toLowerCase();
+  const sql = await ensureSchema();
+  if (sql) {
+    await sql`
+      DELETE FROM sitescope_api_keys
+      WHERE id = ${safeId} AND owner_email = ${norm}
+    `;
+    return;
+  }
+  try {
+    const filePath = path.join(API_KEYS_DIR, `${safeId}.json`);
+    const raw = await fs.readFile(filePath, "utf-8");
+    const k = JSON.parse(raw) as StoredApiKey;
+    if (k.ownerEmail.toLowerCase() === norm) {
+      await fs.unlink(filePath);
+    }
+  } catch {
+    // ignore
+  }
 }
