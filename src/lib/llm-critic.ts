@@ -38,6 +38,12 @@ interface LlmCritiqueShape {
   }>;
   promptText: string;
   planTasks: Array<{ label: string; tag: string }>;
+  aiFactChecks?: Array<{
+    label: string;
+    foundInRaw: boolean;
+    foundInRendered: boolean;
+    evidence: string;
+  }>;
 }
 
 const RUBRIC_BY_CATEGORY: Record<SiteCategory, string[]> = {
@@ -162,6 +168,99 @@ export function buildRecommendedLlmsTxt(
     .filter((line, idx, arr) => !(line === "" && arr[idx - 1] === ""))
     .join("\n")
     .trim();
+}
+
+export function buildRecommendedJsonLd(
+  artifacts: AuditArtifacts,
+  category: SiteCategory,
+  targetRole: string
+): string {
+  const description =
+    artifacts.seoOg.ogDescription ||
+    artifacts.seoOg.description ||
+    artifacts.renderedSignals.textSample.slice(0, 180) ||
+    `${artifacts.siteTitle} (${category})`;
+
+  const schema: Record<string, unknown> =
+    category === "portfolio"
+      ? {
+          "@context": "https://schema.org",
+          "@type": "Person",
+          name: artifacts.siteTitle,
+          url: artifacts.normalizedUrl,
+          jobTitle: targetRole || "Product Designer & Engineer",
+          description,
+        }
+      : category === "saas" || category === "webapp"
+        ? {
+            "@context": "https://schema.org",
+            "@type": "SoftwareApplication",
+            name: artifacts.siteTitle,
+            applicationCategory: "WebApplication",
+            operatingSystem: "Web",
+            url: artifacts.normalizedUrl,
+            description,
+          }
+        : {
+            "@context": "https://schema.org",
+            "@type": "WebSite",
+            name: artifacts.siteTitle,
+            url: artifacts.normalizedUrl,
+            description,
+          };
+
+  return `<script type="application/ld+json">\n${JSON.stringify(schema, null, 2)}\n</script>`;
+}
+
+export function mergeSemanticAiFacts(
+  modes: ReportData["agents"]["modes"],
+  checks?: LlmCritiqueShape["aiFactChecks"]
+): ReportData["agents"]["modes"] {
+  if (!Array.isArray(checks) || checks.length === 0) return modes;
+
+  const byLabel = new Map<
+    string,
+    { foundInRaw: boolean; foundInRendered: boolean; evidence: string }
+  >();
+  for (const c of checks) {
+    if (c?.label) {
+      byLabel.set(c.label.trim().toLowerCase(), {
+        foundInRaw: Boolean(c.foundInRaw),
+        foundInRendered: Boolean(c.foundInRendered),
+        evidence: String(c.evidence || "").trim().slice(0, 96),
+      });
+    }
+  }
+
+  const updateMode = (
+    mode: ReportData["agents"]["modes"]["raw"],
+    useRaw: boolean
+  ) => {
+    const facts = mode.facts.map((fact) => {
+      const semantic = byLabel.get(fact.label.trim().toLowerCase());
+      if (!semantic) return fact;
+      const semanticFound = useRaw ? semantic.foundInRaw : semantic.foundInRendered;
+      const found = useRaw ? fact.found && semanticFound : fact.found || semanticFound;
+      return {
+        label: fact.label,
+        found,
+        evidence: found
+          ? semantic.evidence || fact.evidence
+          : undefined,
+      };
+    });
+    return {
+      ...mode,
+      facts,
+      score: facts.filter((f) => f.found).length,
+    };
+  };
+
+  return {
+    ...modes,
+    raw: updateMode(modes.raw, true),
+    rendered: updateMode(modes.rendered, false),
+  };
 }
 
 function splitSiteName(siteTitle: string): { first: string; last: string } {
@@ -489,8 +588,10 @@ Measured telemetry (CITE REAL NUMBERS, TEXT & SELECTORS):
 - SEO / OG tags: title="${artifacts.seoOg.title}", ogTitle="${artifacts.seoOg.ogTitle}", hasOgImage=${Boolean(artifacts.seoOg.ogImage)}, twitterCard="${artifacts.seoOg.twitterCard}"
 - Link health: checked=${artifacts.linkHealth.totalChecked}, broken=${JSON.stringify(artifacts.linkHealth.brokenLinks)}, missingAlt=${artifacts.linkHealth.missingAltImages}/${artifacts.linkHealth.totalImages}
 - Runtime health: consoleErrors=${artifacts.runtimeHealth.consoleErrors.length}, pageErrors=${artifacts.runtimeHealth.pageErrors.length}, failedRequests=${JSON.stringify(artifacts.runtimeHealth.failedRequests.slice(0, 4))}, brokenImages=${artifacts.runtimeHealth.brokenImages.length}, oversizedImages=${artifacts.runtimeHealth.oversizedImages.length}, transfer=${artifacts.runtimeHealth.totalTransferKb}KB (${artifacts.runtimeHealth.requestCount} requests), mobile4xCpuLcp=${artifacts.runtimeHealth.throttledMobileLcpMs ?? "n/a"}ms
-- AI discovery files & semantics: llms.txt=${artifacts.aiDiscovery.hasLlmsTxt}, robots.txt=${artifacts.aiDiscovery.hasRobotsTxt}, sitemap.xml=${artifacts.aiDiscovery.hasSitemapXml}, jsonLdTypes=${JSON.stringify(artifacts.aiDiscovery.jsonLdTypes)}, landmarks=${artifacts.aiDiscovery.landmarkCount}, headingHierarchyValid=${artifacts.aiDiscovery.headingHierarchyValid}
-- 4-mode AI readability: raw=${artifacts.modes.raw.score}/9, nojs=${artifacts.modes.nojs.score}/9, rendered=${artifacts.modes.rendered.score}/9, interactive=${artifacts.modes.interactive.score}/9
+- AI discovery files & semantics: llms.txt=${artifacts.aiDiscovery.hasLlmsTxt}, robots.txt=${artifacts.aiDiscovery.hasRobotsTxt}, blockedAiBots=${JSON.stringify(artifacts.aiDiscovery.blockedAiBots ?? [])}, sitemap.xml=${artifacts.aiDiscovery.hasSitemapXml}, jsonLdTypes=${JSON.stringify(artifacts.aiDiscovery.jsonLdTypes)}, landmarks=${artifacts.aiDiscovery.landmarkCount}, semanticTextRatio=${artifacts.aiDiscovery.semanticTextRatioPct ?? 0}%, clickableDivAntiPatterns=${artifacts.aiDiscovery.clickableDivCount ?? 0}, headingHierarchyValid=${artifacts.aiDiscovery.headingHierarchyValid}, webAiScore=${artifacts.aiDiscovery.webAiScore ?? 0}/100
+- 4-mode AI readability (heuristic baseline): raw=${artifacts.modes.raw.score}/9, nojs=${artifacts.modes.nojs.score}/9, rendered=${artifacts.modes.rendered.score}/9, interactive=${artifacts.modes.interactive.score}/9
+- AI checklist labels to verify semantically: ${JSON.stringify(artifacts.modes.rendered.facts.map((f) => f.label))}
+- Initial HTML raw text excerpt: ${artifacts.rawSignals.textSample.slice(0, 650)}
 - Rendered H1: ${artifacts.renderedSignals.h1}
 - Rendered headings: ${JSON.stringify(artifacts.renderedSignals.headings.slice(0, 8))}
 - Rendered text excerpt: ${artifacts.renderedSignals.textSample.slice(0, 1200)}
@@ -543,9 +644,12 @@ Return ONLY valid JSON matching this schema:
     { "label": "Short action 1", "tag": "HUMAN · ..." },
     { "label": "Short action 2", "tag": "HUMAN + AI · ..." },
     { "label": "Short action 3", "tag": "HUMAN · ..." }
+  ],
+  "aiFactChecks": [
+    { "label": "Exact fact label from checklist", "foundInRaw": true, "foundInRendered": true, "evidence": "Short exact quote supporting this fact" }
   ]
 }
-Use the provided elementBoxes coordinates to ground pinX/pinY accurately, and keep heroPins[i] aligned 1:1 with notes[i].`;
+Use the provided elementBoxes coordinates to ground pinX/pinY accurately, keep heroPins[i] aligned 1:1 with notes[i], and populate aiFactChecks for each of the 9 checklist labels above.`;
 }
 
 function parseJsonResponse(raw: string): LlmCritiqueShape | null {
@@ -611,35 +715,41 @@ export async function generateReportFromAudit(params: {
   const mobCaseB64 = artifacts.images.mobilecase?.toString("base64");
 
   if (geminiKey && heroB64) {
-    try {
-      const ai = new GoogleGenAI({ apiKey: geminiKey });
-      const parts: Array<{
-        text?: string;
-        inlineData?: { mimeType: string; data: string };
-      }> = [{ text: prompt }];
+    const ai = new GoogleGenAI({ apiKey: geminiKey });
+    const parts: Array<{
+      text?: string;
+      inlineData?: { mimeType: string; data: string };
+    }> = [{ text: prompt }];
 
-      if (frame1B64) parts.push({ inlineData: { mimeType: "image/jpeg", data: frame1B64 } });
-      parts.push({ inlineData: { mimeType: "image/jpeg", data: heroB64 } });
-      if (projB64) parts.push({ inlineData: { mimeType: "image/jpeg", data: projB64 } });
-      if (fullB64) parts.push({ inlineData: { mimeType: "image/jpeg", data: fullB64 } });
-      if (mobB64) parts.push({ inlineData: { mimeType: "image/jpeg", data: mobB64 } });
-      if (mobCaseB64) parts.push({ inlineData: { mimeType: "image/jpeg", data: mobCaseB64 } });
+    if (frame1B64) parts.push({ inlineData: { mimeType: "image/jpeg", data: frame1B64 } });
+    parts.push({ inlineData: { mimeType: "image/jpeg", data: heroB64 } });
+    if (projB64) parts.push({ inlineData: { mimeType: "image/jpeg", data: projB64 } });
+    if (fullB64) parts.push({ inlineData: { mimeType: "image/jpeg", data: fullB64 } });
+    if (mobB64) parts.push({ inlineData: { mimeType: "image/jpeg", data: mobB64 } });
+    if (mobCaseB64) parts.push({ inlineData: { mimeType: "image/jpeg", data: mobCaseB64 } });
 
-      const response = await ai.models.generateContent({
-        model: "gemini-2.5-flash",
-        contents: [{ role: "user", parts }],
-        config: { responseMimeType: "application/json" },
-      });
-      const text = response.text || "";
-      const parsed = parseJsonResponse(text);
-      if (parsed) {
-        critique = parsed;
-        analysisEngine = "gemini";
-      } else {
-        llmNote = "Gemini returned invalid JSON; used fallback.";
+    for (const modelName of ["gemini-2.5-flash", "gemini-2.0-flash"] as const) {
+      if (critique) break;
+      try {
+        const response = await ai.models.generateContent({
+          model: modelName,
+          contents: [{ role: "user", parts }],
+          config: {
+            responseMimeType: "application/json",
+            temperature: 0.2,
+          },
+        });
+        const text = response.text || "";
+        const parsed = parseJsonResponse(text);
+        if (parsed) {
+          critique = parsed;
+          analysisEngine = "gemini";
+        } else {
+          llmNote = `${modelName} returned invalid JSON; trying fallback.`;
+        }
+      } catch (err) {
+        llmNote = `${modelName} error: ${err instanceof Error ? err.message.slice(0, 120) : "unknown"}`;
       }
-    } catch (err) {
-      llmNote = `Gemini error: ${err instanceof Error ? err.message.slice(0, 120) : "unknown"}`;
     }
   }
 
@@ -774,8 +884,10 @@ export async function generateReportFromAudit(params: {
     pageErrorsCount: artifacts.runtimeHealth.pageErrors.length,
   });
 
-  const scores = computeOverallScores(normalizedTasks, artifacts.modes.rendered.score);
+  const mergedModes = mergeSemanticAiFacts(artifacts.modes, critique.aiFactChecks);
+  const scores = computeOverallScores(normalizedTasks, mergedModes.rendered.score);
   const recommendedLlmsTxt = buildRecommendedLlmsTxt(artifacts, category, targetRole);
+  const recommendedJsonLd = buildRecommendedJsonLd(artifacts, category, targetRole);
 
   return {
     id,
@@ -915,8 +1027,8 @@ export async function generateReportFromAudit(params: {
       summary:
         "Compare what an automated reader extracts from Initial HTML, Scripts disabled, the Loaded page, and an Interactive browser.",
       defaultMode: "rendered",
-      modes: artifacts.modes,
-      coverageNote: `Automated extraction across 4 retrieval depths · ${artifacts.modes.raw.score}/9 in initial HTML vs ${artifacts.modes.interactive.score}/9 after interactive crawl · ${artifacts.axeDesktopViolations} desktop / ${artifacts.axeMobileViolations} mobile axe-core issues.`,
+      modes: mergedModes,
+      coverageNote: `Automated extraction across 4 retrieval depths · ${mergedModes.raw.score}/9 in initial HTML vs ${mergedModes.interactive.score}/9 after interactive crawl · ${artifacts.axeDesktopViolations} desktop / ${artifacts.axeMobileViolations} mobile axe-core issues.`,
     },
     prompt: {
       eyebrow: "04 / OPTIONAL",
@@ -951,6 +1063,7 @@ export async function generateReportFromAudit(params: {
       runtimeHealth: artifacts.runtimeHealth,
       aiDiscovery: artifacts.aiDiscovery,
       recommendedLlmsTxt,
+      recommendedJsonLd,
       iframeBlocked: artifacts.iframeBlocked,
       iframeBlockReason: artifacts.iframeBlockReason,
     },

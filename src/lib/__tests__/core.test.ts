@@ -2,14 +2,17 @@ import { describe, expect, it } from "vitest";
 import {
   analyzeHtmlTextSignals,
   buildFactsForCategory,
+  computeWebAiReadinessScore,
   detectIframeBlockFromHeaders,
   isBrokenExternalResponse,
+  parseRobotsAiBotBlocks,
   validateTargetUrl,
 } from "@/lib/auditor";
 import { isAdminEmail } from "@/lib/admin";
 import {
   calibrateTasks,
   computeOverallScores,
+  mergeSemanticAiFacts,
   sanitizeRewritePair,
 } from "@/lib/llm-critic";
 import { slugifyReportName } from "@/lib/storage";
@@ -157,5 +160,77 @@ describe("SiteScope core helpers", () => {
       rewriteBefore: "Ship faster.",
       rewriteAfter: "Cut QA release cycles by 40% with automated visual audits.",
     });
+  });
+
+  it("parses robots.txt AI-bot blocks and computes Web AI readiness score", () => {
+    const robots = `
+User-agent: GPTBot
+Disallow: /
+
+User-agent: ClaudeBot
+Disallow: /
+
+User-agent: Googlebot
+Allow: /
+`;
+    expect(parseRobotsAiBotBlocks(robots)).toEqual(["GPTBot", "ClaudeBot"]);
+    expect(
+      computeWebAiReadinessScore({
+        rawScore: 9,
+        renderedScore: 9,
+        hasLlmsTxt: true,
+        jsonLdCount: 1,
+        hasRobotsTxt: true,
+        hasSitemapXml: true,
+        blockedAiBotsCount: 0,
+        landmarkCount: 4,
+        headingHierarchyValid: true,
+      })
+    ).toBe(100);
+    expect(
+      computeWebAiReadinessScore({
+        rawScore: 2,
+        renderedScore: 4,
+        hasLlmsTxt: false,
+        jsonLdCount: 0,
+        hasRobotsTxt: true,
+        hasSitemapXml: false,
+        blockedAiBotsCount: 2,
+        landmarkCount: 1,
+        headingHierarchyValid: false,
+        metaRobots: "noindex",
+      })
+    ).toBeLessThan(20);
+  });
+
+  it("merges semantic AI fact verification evidence into rendered and raw modes", () => {
+    const baseMode = {
+      key: "raw" as const,
+      name: "Initial HTML",
+      score: 1,
+      total: 1,
+      reasonTitle: "Test",
+      reasonBody: "Test",
+      facts: [{ label: "Problem solved", found: false }],
+    };
+    const merged = mergeSemanticAiFacts(
+      {
+        raw: baseMode,
+        nojs: { ...baseMode, key: "nojs" },
+        rendered: { ...baseMode, key: "rendered" },
+        interactive: { ...baseMode, key: "interactive" },
+      },
+      [
+        {
+          label: "Problem solved",
+          foundInRaw: false,
+          foundInRendered: true,
+          evidence: "Eliminates manual screenshot QA across pull requests",
+        },
+      ]
+    );
+    expect(merged.rendered.score).toBe(1);
+    expect(merged.rendered.facts[0].evidence).toContain("Eliminates manual screenshot QA");
+    expect(merged.raw.score).toBe(0);
   });
 });

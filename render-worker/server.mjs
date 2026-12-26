@@ -46,6 +46,51 @@ function isBrokenExternalResponse(linkUrl, status, cfMitigated) {
   return true;
 }
 
+const AI_BOT_NAMES = ["GPTBot", "ClaudeBot", "PerplexityBot", "Google-Extended", "CCBot", "anthropic-ai", "OAI-SearchBot"];
+
+function parseRobotsAiBotBlocks(robotsText) {
+  if (!robotsText || !robotsText.trim()) return [];
+  const blocked = new Set();
+  let currentAgents = [];
+  for (const rawLine of robotsText.split(/\r?\n/)) {
+    const line = (rawLine.split("#")[0] || "").trim();
+    if (!line) {
+      currentAgents = [];
+      continue;
+    }
+    const uaMatch = line.match(/^user-agent\s*:\s*(.+)$/i);
+    if (uaMatch) {
+      currentAgents.push(uaMatch[1].trim());
+      continue;
+    }
+    const disallowMatch = line.match(/^disallow\s*:\s*(.+)$/i);
+    if (disallowMatch && disallowMatch[1].trim() === "/") {
+      for (const ua of currentAgents) {
+        if (ua === "*") blocked.add("All bots (*)");
+        else {
+          const hit = AI_BOT_NAMES.find((b) => b.toLowerCase() === ua.toLowerCase());
+          if (hit) blocked.add(hit);
+        }
+      }
+    }
+  }
+  return Array.from(blocked);
+}
+
+function computeWebAiReadinessScore(input) {
+  let pts = 0;
+  pts += Math.round((Math.min(9, input.rawScore) / 9) * 28);
+  pts += Math.round((Math.min(9, input.renderedScore) / 9) * 22);
+  if (input.hasLlmsTxt) pts += 15;
+  if (input.jsonLdCount > 0) pts += 15;
+  if (input.landmarkCount >= 2) pts += 5;
+  if (input.headingHierarchyValid) pts += 5;
+  if (input.hasRobotsTxt && input.blockedAiBotsCount === 0) pts += 5;
+  if (input.hasSitemapXml) pts += 5;
+  if (input.metaRobots && /noindex/i.test(input.metaRobots)) pts -= 15;
+  return Math.max(0, Math.min(100, pts));
+}
+
 function validateTargetUrl(rawUrl) {
   const trimmed = String(rawUrl || "").trim();
   if (!trimmed) throw new Error("Missing URL.");
@@ -645,6 +690,18 @@ app.post("/audit", async (req, res) => {
       const landmarkCount = document.querySelectorAll("main, nav, header, footer, article").length;
       const h1Count = document.querySelectorAll("h1").length;
       const headingHierarchyValid = h1Count === 1;
+      const mainOrArticleLen = Array.from(document.querySelectorAll("main, article")).reduce(
+        (sum, el) => sum + (el.innerText || "").trim().length,
+        0
+      );
+      const semanticTextRatioPct = Math.min(
+        100,
+        Math.round((mainOrArticleLen / Math.max(1, (document.body?.innerText || "").trim().length)) * 100)
+      );
+      const metaRobots = meta('meta[name="robots"]');
+      const clickableDivCount = document.querySelectorAll(
+        'div[onclick], span[onclick], div[role="button"], span[role="button"]'
+      ).length;
 
       const uniqueHrefs = Array.from(
         new Set(Array.from(document.querySelectorAll("a[href]")).map((a) => a.href).filter((h) => h.startsWith("http")))
@@ -698,6 +755,9 @@ app.post("/audit", async (req, res) => {
         brokenImages,
         landmarkCount,
         headingHierarchyValid,
+        metaRobots,
+        semanticTextRatioPct,
+        clickableDivCount,
         uniqueHrefs,
         uxSignals: {
           h1FontSizePx,
@@ -717,13 +777,15 @@ app.post("/audit", async (req, res) => {
     const probeTextFile = async (filePath) => {
       try {
         const r = await fetch(`${parsed.origin}${filePath}`, { signal: AbortSignal.timeout(2500), redirect: "follow" });
-        return r.ok;
+        if (!r.ok) return { ok: false, text: "" };
+        const text = await r.text().catch(() => "");
+        return { ok: true, text: text.slice(0, 2000) };
       } catch {
-        return false;
+        return { ok: false, text: "" };
       }
     };
 
-    const [, hasLlmsTxt, hasRobotsTxt, hasSitemapXml] = await Promise.all([
+    const [, llmsRes, robotsRes, sitemapRes] = await Promise.all([
       Promise.all(
         extraAudit.uniqueHrefs.map(async (linkUrl) => {
           try {
@@ -757,14 +819,32 @@ app.post("/audit", async (req, res) => {
       probeTextFile("/sitemap.xml"),
     ]);
 
+    const blockedAiBots = robotsRes.ok ? parseRobotsAiBotBlocks(robotsRes.text) : [];
     const aiDiscovery = {
-      hasLlmsTxt,
-      llmsTxtUrl: hasLlmsTxt ? `${parsed.origin}/llms.txt` : undefined,
-      hasRobotsTxt,
-      hasSitemapXml,
+      hasLlmsTxt: llmsRes.ok,
+      llmsTxtUrl: llmsRes.ok ? `${parsed.origin}/llms.txt` : undefined,
+      llmsTxtPreview: llmsRes.ok ? llmsRes.text.slice(0, 260).trim() : undefined,
+      hasRobotsTxt: robotsRes.ok,
+      blockedAiBots,
+      hasSitemapXml: sitemapRes.ok,
       jsonLdTypes: renderedSignals.jsonLdTypes,
       landmarkCount: extraAudit.landmarkCount,
       headingHierarchyValid: extraAudit.headingHierarchyValid,
+      metaRobots: extraAudit.metaRobots || undefined,
+      semanticTextRatioPct: extraAudit.semanticTextRatioPct,
+      clickableDivCount: extraAudit.clickableDivCount,
+      webAiScore: computeWebAiReadinessScore({
+        rawScore: buildFactsForCategory(category, rawSignals).filter((f) => f.found).length,
+        renderedScore: buildFactsForCategory(category, renderedSignals).filter((f) => f.found).length,
+        hasLlmsTxt: llmsRes.ok,
+        jsonLdCount: renderedSignals.jsonLdTypes.length,
+        hasRobotsTxt: robotsRes.ok,
+        hasSitemapXml: sitemapRes.ok,
+        blockedAiBotsCount: blockedAiBots.length,
+        landmarkCount: extraAudit.landmarkCount,
+        headingHierarchyValid: extraAudit.headingHierarchyValid,
+        metaRobots: extraAudit.metaRobots,
+      }),
     };
 
     let axeDesktopViolations = 0;

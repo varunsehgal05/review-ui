@@ -166,6 +166,75 @@ export function isBrokenExternalResponse(
   return true;
 }
 
+const AI_BOT_NAMES = [
+  "GPTBot",
+  "ClaudeBot",
+  "PerplexityBot",
+  "Google-Extended",
+  "CCBot",
+  "anthropic-ai",
+  "OAI-SearchBot",
+];
+
+export function parseRobotsAiBotBlocks(robotsText: string): string[] {
+  if (!robotsText.trim()) return [];
+  const lines = robotsText.split(/\r?\n/);
+  const blocked = new Set<string>();
+  let currentAgents: string[] = [];
+
+  for (const rawLine of lines) {
+    const line = rawLine.split("#")[0]?.trim() || "";
+    if (!line) {
+      currentAgents = [];
+      continue;
+    }
+    const uaMatch = line.match(/^user-agent\s*:\s*(.+)$/i);
+    if (uaMatch) {
+      currentAgents.push(uaMatch[1].trim());
+      continue;
+    }
+    const disallowMatch = line.match(/^disallow\s*:\s*(.+)$/i);
+    if (disallowMatch && disallowMatch[1].trim() === "/") {
+      for (const ua of currentAgents) {
+        if (ua === "*") {
+          blocked.add("All bots (*)");
+        } else {
+          const matchedBot = AI_BOT_NAMES.find(
+            (b) => b.toLowerCase() === ua.toLowerCase()
+          );
+          if (matchedBot) blocked.add(matchedBot);
+        }
+      }
+    }
+  }
+  return Array.from(blocked);
+}
+
+export function computeWebAiReadinessScore(input: {
+  rawScore: number;
+  renderedScore: number;
+  hasLlmsTxt: boolean;
+  jsonLdCount: number;
+  hasRobotsTxt: boolean;
+  hasSitemapXml: boolean;
+  blockedAiBotsCount: number;
+  landmarkCount: number;
+  headingHierarchyValid: boolean;
+  metaRobots?: string;
+}): number {
+  let pts = 0;
+  pts += Math.round((Math.min(9, input.rawScore) / 9) * 28);
+  pts += Math.round((Math.min(9, input.renderedScore) / 9) * 22);
+  if (input.hasLlmsTxt) pts += 15;
+  if (input.jsonLdCount > 0) pts += 15;
+  if (input.landmarkCount >= 2) pts += 5;
+  if (input.headingHierarchyValid) pts += 5;
+  if (input.hasRobotsTxt && input.blockedAiBotsCount === 0) pts += 5;
+  if (input.hasSitemapXml) pts += 5;
+  if (input.metaRobots && /noindex/i.test(input.metaRobots)) pts -= 15;
+  return Math.max(0, Math.min(100, pts));
+}
+
 export function validateTargetUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
   if (!trimmed) {
@@ -1036,6 +1105,19 @@ export async function runPlaywrightAudit(
       }
       const headingHierarchyValid = h1Count === 1 && !skippedHeading;
 
+      const mainOrArticleTextLen = Array.from(
+        document.querySelectorAll("main, article")
+      ).reduce((sum, el) => sum + ((el as HTMLElement).innerText || "").trim().length, 0);
+      const bodyTextLen = Math.max(1, (document.body?.innerText || "").trim().length);
+      const semanticTextRatioPct = Math.min(
+        100,
+        Math.round((mainOrArticleTextLen / bodyTextLen) * 100)
+      );
+      const metaRobots = meta('meta[name="robots"]');
+      const clickableDivCount = document.querySelectorAll(
+        'div[onclick], span[onclick], div[role="button"], span[role="button"]'
+      ).length;
+
       const hrefs = Array.from(document.querySelectorAll("a[href]"))
         .map((a) => (a as HTMLAnchorElement).href)
         .filter((h) => h.startsWith("http://") || h.startsWith("https://"));
@@ -1127,6 +1209,9 @@ export async function runPlaywrightAudit(
         brokenImages,
         landmarkCount,
         headingHierarchyValid,
+        metaRobots,
+        semanticTextRatioPct,
+        clickableDivCount,
         uniqueHrefs,
         uxSignals: {
           h1FontSizePx,
@@ -1144,19 +1229,21 @@ export async function runPlaywrightAudit(
 
     // Check up to 8 sampled links + AI discovery files (/llms.txt, /robots.txt, /sitemap.xml)
     const brokenLinks: Array<{ url: string; status: number }> = [];
-    const probeTextFile = async (filePath: string) => {
+    const probeTextFile = async (filePath: string): Promise<{ ok: boolean; text: string }> => {
       try {
         const res = await fetch(`${parsed.origin}${filePath}`, {
           signal: AbortSignal.timeout(2500),
           redirect: "follow",
         });
-        return res.ok;
+        if (!res.ok) return { ok: false, text: "" };
+        const text = await res.text().catch(() => "");
+        return { ok: true, text: text.slice(0, 2000) };
       } catch {
-        return false;
+        return { ok: false, text: "" };
       }
     };
 
-    const [, hasLlmsTxt, hasRobotsTxt, hasSitemapXml] = await Promise.all([
+    const [, llmsRes, robotsRes, sitemapRes] = await Promise.all([
       Promise.all(
         extraAudit.uniqueHrefs.map(async (linkUrl) => {
           try {
@@ -1198,14 +1285,35 @@ export async function runPlaywrightAudit(
       probeTextFile("/sitemap.xml"),
     ]);
 
+    const blockedAiBots = robotsRes.ok
+      ? parseRobotsAiBotBlocks(robotsRes.text)
+      : [];
+
     const aiDiscovery: AiDiscoverySignals = {
-      hasLlmsTxt,
-      llmsTxtUrl: hasLlmsTxt ? `${parsed.origin}/llms.txt` : undefined,
-      hasRobotsTxt,
-      hasSitemapXml,
+      hasLlmsTxt: llmsRes.ok,
+      llmsTxtUrl: llmsRes.ok ? `${parsed.origin}/llms.txt` : undefined,
+      llmsTxtPreview: llmsRes.ok ? llmsRes.text.slice(0, 260).trim() : undefined,
+      hasRobotsTxt: robotsRes.ok,
+      blockedAiBots,
+      hasSitemapXml: sitemapRes.ok,
       jsonLdTypes: renderedSignals.jsonLdTypes,
       landmarkCount: extraAudit.landmarkCount,
       headingHierarchyValid: extraAudit.headingHierarchyValid,
+      metaRobots: extraAudit.metaRobots || undefined,
+      semanticTextRatioPct: extraAudit.semanticTextRatioPct,
+      clickableDivCount: extraAudit.clickableDivCount,
+      webAiScore: computeWebAiReadinessScore({
+        rawScore: buildFactsForCategory(category, rawSignals).filter((f) => f.found).length,
+        renderedScore: buildFactsForCategory(category, renderedSignals).filter((f) => f.found).length,
+        hasLlmsTxt: llmsRes.ok,
+        jsonLdCount: renderedSignals.jsonLdTypes.length,
+        hasRobotsTxt: robotsRes.ok,
+        hasSitemapXml: sitemapRes.ok,
+        blockedAiBotsCount: blockedAiBots.length,
+        landmarkCount: extraAudit.landmarkCount,
+        headingHierarchyValid: extraAudit.headingHierarchyValid,
+        metaRobots: extraAudit.metaRobots,
+      }),
     };
 
     const linkHealth: LinkHealthMetrics = {

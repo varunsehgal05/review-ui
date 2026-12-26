@@ -203,8 +203,18 @@ export function ReportView({
 
   const [agentMode, setAgentMode] = useState<AgentModeKey>(report.agents.defaultMode);
   const [promptOpen, setPromptOpen] = useState<boolean>(false);
-  const [promptTab, setPromptTab] = useState<"brief" | "llms">("brief");
+  const [promptTab, setPromptTab] = useState<"brief" | "llms" | "jsonld">("brief");
   const [copiedPrompt, setCopiedPrompt] = useState<boolean>(false);
+
+  // Ask SiteScope Web AI state
+  const [aiQuestion, setAiQuestion] = useState("");
+  const [aiAnswer, setAiAnswer] = useState<{
+    question: string;
+    answer: string;
+    engine: string;
+  } | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiAskError, setAiAskError] = useState<string | null>(null);
 
   const storageKey = `sitescope:${report.id}:v2`;
   const [checkedTasks, setCheckedTasks] = useState<boolean[]>(() =>
@@ -295,13 +305,48 @@ export function ReportView({
     const content =
       promptTab === "llms" && recommendedLlmsTxt
         ? recommendedLlmsTxt
-        : report.prompt.promptText;
+        : promptTab === "jsonld" && recommendedJsonLd
+          ? recommendedJsonLd
+          : report.prompt.promptText;
     try {
       await navigator.clipboard.writeText(content);
       setCopiedPrompt(true);
       setTimeout(() => setCopiedPrompt(false), 2400);
     } catch {
       setCopiedPrompt(false);
+    }
+  }
+
+  async function handleAskWebAi(overrideQuestion?: string) {
+    const q = (overrideQuestion ?? aiQuestion).trim();
+    if (!q || aiBusy) return;
+    setAiBusy(true);
+    setAiAskError(null);
+    if (overrideQuestion) setAiQuestion(overrideQuestion);
+    try {
+      const res = await fetch(`/api/reports/${report.slug}/ask`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: q }),
+      });
+      const data = (await res.json()) as {
+        answer?: string;
+        engine?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.answer) {
+        setAiAskError(data.error || "Could not get an answer right now.");
+        return;
+      }
+      setAiAnswer({
+        question: q,
+        answer: data.answer,
+        engine: data.engine || "sitescope-ai",
+      });
+    } catch {
+      setAiAskError("Network error contacting SiteScope Web AI.");
+    } finally {
+      setAiBusy(false);
     }
   }
 
@@ -422,6 +467,7 @@ export function ReportView({
   const runtimeHealth = report.diagnostics.runtimeHealth;
   const aiDiscovery = report.diagnostics.aiDiscovery;
   const recommendedLlmsTxt = report.diagnostics.recommendedLlmsTxt;
+  const recommendedJsonLd = report.diagnostics.recommendedJsonLd;
 
   return (
     <div className="min-h-screen bg-[#faf9f4] text-[#141b33]">
@@ -606,6 +652,11 @@ export function ReportView({
                 <span className="rounded-full bg-[#eef1f8] border border-[#cbd0de] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#141b33]">
                   AI {report.diagnostics.scores?.aiScore ?? report.agents.modes.rendered.score}/9
                 </span>
+                {typeof aiDiscovery?.webAiScore === "number" && (
+                  <span className="rounded-full bg-[#eef1f8] border border-[#cbd0de] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#394982]">
+                    Web AI {aiDiscovery.webAiScore}%
+                  </span>
+                )}
                 {vitals && (
                   <span className="rounded-full bg-[#eef1f8] border border-[#cbd0de] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#4a5572]">
                     LCP {vitals.lcpMs}ms
@@ -1533,9 +1584,16 @@ export function ReportView({
                 </div>
 
                 {aiDiscovery && (
-                  <div className="border-t border-[#d4d8e4] pt-4 space-y-2">
-                    <div className="font-eyebrow text-[#394982]">
-                      AI CRAWLER &amp; SEMANTIC READINESS
+                  <div className="border-t border-[#d4d8e4] pt-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-eyebrow text-[#394982]">
+                        WEB AI CRAWLER &amp; SEMANTIC READINESS
+                      </div>
+                      {typeof aiDiscovery.webAiScore === "number" && (
+                        <span className="rounded-full bg-[#141b33] text-[#f5d565] px-2.5 py-0.5 font-mono-meta text-[11px] font-semibold">
+                          Web AI {aiDiscovery.webAiScore}/100
+                        </span>
+                      )}
                     </div>
                     <div className="flex flex-wrap gap-2 font-mono-meta text-[11px]">
                       <span
@@ -1549,12 +1607,16 @@ export function ReportView({
                       </span>
                       <span
                         className={`rounded-full px-2.5 py-0.5 border ${
-                          aiDiscovery.hasRobotsTxt
-                            ? "bg-[#eef7f3] border-[#b9decb] text-[#245c4b]"
-                            : "bg-[#f3f5fb] border-[#cbd0de] text-[#4a5572]"
+                          aiDiscovery.blockedAiBots && aiDiscovery.blockedAiBots.length > 0
+                            ? "bg-[#fce8e6] border-[#e6beb7] text-[#963c29]"
+                            : aiDiscovery.hasRobotsTxt
+                              ? "bg-[#eef7f3] border-[#b9decb] text-[#245c4b]"
+                              : "bg-[#f3f5fb] border-[#cbd0de] text-[#4a5572]"
                         }`}
                       >
-                        robots.txt {aiDiscovery.hasRobotsTxt ? "✓" : "—"}
+                        {aiDiscovery.blockedAiBots && aiDiscovery.blockedAiBots.length > 0
+                          ? `Blocked AI bots: ${aiDiscovery.blockedAiBots.join(", ")}`
+                          : `robots.txt ${aiDiscovery.hasRobotsTxt ? "✓ (AI allowed)" : "—"}`}
                       </span>
                       <span
                         className={`rounded-full px-2.5 py-0.5 border ${
@@ -1571,10 +1633,21 @@ export function ReportView({
                           ? aiDiscovery.jsonLdTypes.join(", ")
                           : "none"}
                       </span>
+                      {typeof aiDiscovery.semanticTextRatioPct === "number" && (
+                        <span className="rounded-full px-2.5 py-0.5 border border-[#cbd0de] bg-[#fffefa] text-[#141b33]">
+                          Main-content ratio: {aiDiscovery.semanticTextRatioPct}%
+                        </span>
+                      )}
                       <span className="rounded-full px-2.5 py-0.5 border border-[#cbd0de] bg-[#fffefa] text-[#141b33]">
                         Landmarks: {aiDiscovery.landmarkCount} · Headings{" "}
                         {aiDiscovery.headingHierarchyValid ? "✓" : "skipped level"}
                       </span>
+                      {typeof aiDiscovery.clickableDivCount === "number" &&
+                        aiDiscovery.clickableDivCount > 0 && (
+                          <span className="rounded-full px-2.5 py-0.5 border border-[#f0d890] bg-[#fef4d6] text-[#8a5612]">
+                            Clickable &lt;div&gt;s: {aiDiscovery.clickableDivCount}
+                          </span>
+                        )}
                     </div>
                   </div>
                 )}
@@ -1788,6 +1861,88 @@ export function ReportView({
               </div>
             )}
 
+            {/* Interactive Web AI Advisor */}
+            <div className="no-print rounded-[16px] border border-[#cbd0de] bg-[#faf9f4] p-6 sm:p-7 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="font-eyebrow text-[#394982]">
+                    INTERACTIVE WEB AI ADVISOR
+                  </div>
+                  <h3 className="font-editorial text-[24px] text-[#141b33]">
+                    Ask SiteScope AI about {report.siteHost}
+                  </h3>
+                </div>
+                <span className="font-mono-meta text-[11px] text-[#4a5572]">
+                  Grounded in your Web Vitals, axe-core &amp; AI readability telemetry
+                </span>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {[
+                  "Rewrite my hero headline & CTA",
+                  "How do I lift my Web AI & Initial HTML score?",
+                  "Write the fix for the top accessibility issue",
+                  "Generate Schema.org JSON-LD for this page",
+                ].map((chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    disabled={aiBusy}
+                    onClick={() => void handleAskWebAi(chip)}
+                    className="rounded-full border border-[#cbd0de] bg-[#fffefa] px-3.5 py-1.5 text-[12px] text-[#141b33] hover:bg-[#eef1f8] transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {chip}
+                  </button>
+                ))}
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleAskWebAi();
+                }}
+                className="flex flex-col sm:flex-row gap-2.5"
+              >
+                <label htmlFor="ask-web-ai-input" className="sr-only">
+                  Ask a follow-up question about this audit
+                </label>
+                <input
+                  id="ask-web-ai-input"
+                  name="askWebAi"
+                  type="text"
+                  value={aiQuestion}
+                  onChange={(e) => setAiQuestion(e.target.value)}
+                  placeholder={`Ask anything about ${report.siteTitle}'s UX, code fixes, or AI SEO...`}
+                  className="flex-1 rounded-full border border-[#cbd0de] bg-[#fffefa] px-4 py-2.5 text-[14px] text-[#141b33]"
+                />
+                <button
+                  type="submit"
+                  disabled={aiBusy || !aiQuestion.trim()}
+                  className="rounded-full bg-[#141b33] text-[#f5d565] px-6 py-2.5 text-[13px] font-medium hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-50 shrink-0"
+                >
+                  {aiBusy ? "Thinking..." : "Ask Web AI ↗"}
+                </button>
+              </form>
+
+              {aiAskError && (
+                <div className="rounded-[10px] border border-[#e6beb7] bg-[#fce8e6] px-4 py-2.5 text-[13px] text-[#963c29]">
+                  {aiAskError}
+                </div>
+              )}
+
+              {aiAnswer && (
+                <div className="rounded-[12px] border border-[#cbd0de] bg-[#fffefa] p-5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#eceef5] pb-2 font-mono-meta text-[11px] text-[#4a5572]">
+                    <span>Q: {aiAnswer.question}</span>
+                    <span>Engine: {aiAnswer.engine}</span>
+                  </div>
+                  <pre className="whitespace-pre-wrap font-sans text-[14px] leading-[1.65] text-[#141b33]">
+                    {aiAnswer.answer}
+                  </pre>
+                </div>
+              )}
+            </div>
+
             <div className="font-mono-meta text-[12px] text-[#4a5572] pt-2 border-t border-[#cbd0de] flex flex-wrap items-center justify-between gap-3">
               <span>{report.agents.coverageNote}</span>
               <span>
@@ -1839,7 +1994,9 @@ export function ReportView({
                   >
                     {promptTab === "llms" && recommendedLlmsTxt
                       ? "Copy /llms.txt"
-                      : "Copy prompt"}
+                      : promptTab === "jsonld" && recommendedJsonLd
+                        ? "Copy JSON-LD"
+                        : "Copy prompt"}
                   </button>
                   <span
                     role="status"
@@ -1849,8 +2006,8 @@ export function ReportView({
                   </span>
                 </div>
 
-                {recommendedLlmsTxt && (
-                  <div className="inline-flex rounded-full border border-[#cbd0de] bg-[#faf9f4] p-0.5 font-mono-meta text-[11px]">
+                {(recommendedLlmsTxt || recommendedJsonLd) && (
+                  <div className="inline-flex flex-wrap rounded-full border border-[#cbd0de] bg-[#faf9f4] p-0.5 font-mono-meta text-[11px]">
                     <button
                       type="button"
                       onClick={() => setPromptTab("brief")}
@@ -1862,17 +2019,32 @@ export function ReportView({
                     >
                       Agent fix brief
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setPromptTab("llms")}
-                      className={`px-3 py-1 rounded-full cursor-pointer ${
-                        promptTab === "llms"
-                          ? "bg-[#141b33] text-[#f5d565]"
-                          : "text-[#4a5572]"
-                      }`}
-                    >
-                      Generated /llms.txt
-                    </button>
+                    {recommendedLlmsTxt && (
+                      <button
+                        type="button"
+                        onClick={() => setPromptTab("llms")}
+                        className={`px-3 py-1 rounded-full cursor-pointer ${
+                          promptTab === "llms"
+                            ? "bg-[#141b33] text-[#f5d565]"
+                            : "text-[#4a5572]"
+                        }`}
+                      >
+                        Generated /llms.txt
+                      </button>
+                    )}
+                    {recommendedJsonLd && (
+                      <button
+                        type="button"
+                        onClick={() => setPromptTab("jsonld")}
+                        className={`px-3 py-1 rounded-full cursor-pointer ${
+                          promptTab === "jsonld"
+                            ? "bg-[#141b33] text-[#f5d565]"
+                            : "text-[#4a5572]"
+                        }`}
+                      >
+                        Generated JSON-LD
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -1880,7 +2052,9 @@ export function ReportView({
               <pre className="whitespace-pre-wrap font-mono-meta text-[13px] leading-[1.6] text-[#141b33] bg-[#faf9f4] border border-[#d4d8e4] rounded-[8px] p-5 overflow-x-auto">
                 {promptTab === "llms" && recommendedLlmsTxt
                   ? recommendedLlmsTxt
-                  : report.prompt.promptText}
+                  : promptTab === "jsonld" && recommendedJsonLd
+                    ? recommendedJsonLd
+                    : report.prompt.promptText}
               </pre>
             </div>
           </details>

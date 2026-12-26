@@ -77,11 +77,17 @@ export interface RuntimeHealthMetrics {
 export interface AiDiscoverySignals {
   hasLlmsTxt: boolean;
   llmsTxtUrl?: string;
+  llmsTxtPreview?: string;
   hasRobotsTxt: boolean;
+  blockedAiBots?: string[];
   hasSitemapXml: boolean;
   jsonLdTypes: string[];
   landmarkCount: number;
   headingHierarchyValid: boolean;
+  metaRobots?: string;
+  semanticTextRatioPct?: number;
+  clickableDivCount?: number;
+  webAiScore?: number;
 }
 
 export interface AgentModeData {
@@ -273,6 +279,7 @@ export interface ReportData {
     runtimeHealth?: RuntimeHealthMetrics;
     aiDiscovery?: AiDiscoverySignals;
     recommendedLlmsTxt?: string;
+    recommendedJsonLd?: string;
     workerOrigin?: "render" | "vercel";
     storageBackend?: "mongodb" | "postgres" | "local";
     iframeBlocked?: boolean;

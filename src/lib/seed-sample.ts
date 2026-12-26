@@ -423,6 +423,20 @@ Acceptance and delivery
       aiScore: 3,
       grade: "B",
     },
+    aiDiscovery: {
+      hasLlmsTxt: false,
+      hasRobotsTxt: true,
+      blockedAiBots: [],
+      hasSitemapXml: false,
+      jsonLdTypes: [],
+      landmarkCount: 2,
+      headingHierarchyValid: true,
+      semanticTextRatioPct: 58,
+      clickableDivCount: 3,
+      webAiScore: 34,
+    },
+    recommendedLlmsTxt: `# Varun Sehgal\n\n> Product Designer & Frontend Engineer building Enterprise SaaS & AI workflows.\n\n- Canonical URL: https://varunsehgal.runs-on.dev/\n- Category: portfolio\n\n## Key Sections\n- Enterprise SaaS Dashboard\n- Design System Tokens`,
+    recommendedJsonLd: `<script type="application/ld+json">\n{\n  "@context": "https://schema.org",\n  "@type": "Person",\n  "name": "Varun Sehgal",\n  "url": "https://varunsehgal.runs-on.dev/",\n  "jobTitle": "Product Designer & Frontend Engineer"\n}\n</script>`,
   },
 };
 
