@@ -23,6 +23,8 @@ function getMetric(
     | "axeD"
     | "axeM"
     | "taps"
+    | "transfer"
+    | "runtimeErrs"
 ): number {
   switch (key) {
     case "desktop":
@@ -49,6 +51,15 @@ function getMetric(
       return report.diagnostics.axeMobileViolations;
     case "taps":
       return report.diagnostics.mobileMetrics?.smallTapTargetCount ?? 0;
+    case "transfer":
+      return report.diagnostics.runtimeHealth?.totalTransferKb ?? 0;
+    case "runtimeErrs":
+      return (
+        (report.diagnostics.runtimeHealth?.consoleErrors.length ?? 0) +
+        (report.diagnostics.runtimeHealth?.pageErrors.length ?? 0) +
+        (report.diagnostics.runtimeHealth?.brokenImages.length ?? 0) +
+        (report.diagnostics.runtimeHealth?.failedRequests.length ?? 0)
+      );
   }
 }
 
@@ -79,6 +90,8 @@ export function CompareClient({
     { label: "Desktop Axe Issues", key: "axeD", unit: "", higherBetter: false },
     { label: "Mobile Axe Issues", key: "axeM", unit: "", higherBetter: false },
     { label: "Small Tap Targets (<44px)", key: "taps", unit: "", higherBetter: false },
+    { label: "Page Transfer Weight", key: "transfer", unit: " KB", higherBetter: false },
+    { label: "Runtime / Asset Errors", key: "runtimeErrs", unit: "", higherBetter: false },
   ];
 
   return (

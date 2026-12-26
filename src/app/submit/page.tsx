@@ -17,6 +17,7 @@ export default async function SubmitPage({
   searchParams: Promise<{
     magicToken?: string;
     rereviewUrl?: string;
+    url?: string;
     previousSlug?: string;
     callbackUrl?: string;
   }>;
@@ -49,7 +50,7 @@ export default async function SubmitPage({
       initialSharedReports={sharedReports}
       initialMonitors={monitors}
       initialApiKeys={apiKeys}
-      initialRereviewUrl={params.rereviewUrl}
+      initialRereviewUrl={params.rereviewUrl || params.url}
       initialRereviewSlug={params.previousSlug}
     />
   );

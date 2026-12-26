@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { BrandMark, LensIllustration } from "@/components/BrandMark";
+import { QuickAuditForm } from "@/components/QuickAuditForm";
 
 export function LandingPage() {
   return (
@@ -69,23 +70,27 @@ export function LandingPage() {
               the way.
             </p>
 
-            <div className="flex flex-wrap items-center gap-6 pt-2">
-              <Link
-                href="/submit"
-                className="inline-flex items-center gap-2.5 rounded-full bg-[#141b33] text-[#faf9f4] px-7 py-3.5 text-[15px] font-medium hover:bg-[#1f2a4d] transition-colors"
-              >
-                <span>Request a review</span>
-                <span className="text-[#f5d565]" aria-hidden="true">
-                  ↗
-                </span>
-              </Link>
+            <QuickAuditForm />
 
+            <div className="flex flex-wrap items-center gap-6 pt-1 text-[14px]">
               <a
                 href="#inside"
-                className="text-[15px] font-medium text-[#141b33] underline underline-offset-4 decoration-[#9aa4bf] hover:decoration-[#141b33]"
+                className="font-medium text-[#141b33] underline underline-offset-4 decoration-[#9aa4bf] hover:decoration-[#141b33]"
               >
                 See a sample ↓
               </a>
+              <Link
+                href="/explore"
+                className="text-[#4a5572] hover:text-[#141b33] underline underline-offset-4"
+              >
+                Browse public reviews ↗
+              </Link>
+              <Link
+                href="/compare"
+                className="text-[#4a5572] hover:text-[#141b33] underline underline-offset-4"
+              >
+                Compare two sites ⇄
+              </Link>
             </div>
           </div>
 

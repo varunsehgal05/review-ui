@@ -170,6 +170,7 @@ export function ReportView({
 
   const [agentMode, setAgentMode] = useState<AgentModeKey>(report.agents.defaultMode);
   const [promptOpen, setPromptOpen] = useState<boolean>(false);
+  const [promptTab, setPromptTab] = useState<"brief" | "llms">("brief");
   const [copiedPrompt, setCopiedPrompt] = useState<boolean>(false);
 
   const storageKey = `sitescope:${report.id}:v2`;
@@ -258,8 +259,12 @@ export function ReportView({
   }
 
   async function handleCopyPrompt() {
+    const content =
+      promptTab === "llms" && recommendedLlmsTxt
+        ? recommendedLlmsTxt
+        : report.prompt.promptText;
     try {
-      await navigator.clipboard.writeText(report.prompt.promptText);
+      await navigator.clipboard.writeText(content);
       setCopiedPrompt(true);
       setTimeout(() => setCopiedPrompt(false), 2400);
     } catch {
@@ -381,6 +386,9 @@ export function ReportView({
   const vitals = report.diagnostics.webVitals;
   const seoOg = report.diagnostics.seoOg;
   const linkHealth = report.diagnostics.linkHealth;
+  const runtimeHealth = report.diagnostics.runtimeHealth;
+  const aiDiscovery = report.diagnostics.aiDiscovery;
+  const recommendedLlmsTxt = report.diagnostics.recommendedLlmsTxt;
 
   return (
     <div className="min-h-screen bg-[#faf9f4] text-[#141b33]">
@@ -570,6 +578,20 @@ export function ReportView({
                     LCP {vitals.lcpMs}ms
                   </span>
                 )}
+                {previousReport && (() => {
+                  const desktopDelta =
+                    sumRubric(report, "desktop") - sumRubric(previousReport, "desktop");
+                  const mobileDelta =
+                    sumRubric(report, "mobile") - sumRubric(previousReport, "mobile");
+                  const axeDelta =
+                    report.diagnostics.axeDesktopViolations -
+                    previousReport.diagnostics.axeDesktopViolations;
+                  return (
+                    <span className="rounded-full bg-[#eef7f3] border border-[#b9decb] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#245c4b]">
+                      vs v{previousReport.version}: Desktop {desktopDelta >= 0 ? `+${desktopDelta}` : desktopDelta} · Mobile {mobileDelta >= 0 ? `+${mobileDelta}` : mobileDelta} · Axe {axeDelta <= 0 ? axeDelta : `+${axeDelta}`}
+                    </span>
+                  );
+                })()}
               </div>
 
               <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -1061,8 +1083,15 @@ export function ReportView({
                         className="w-full h-auto block"
                       />
                     </div>
-                    <div className="font-mono-meta text-[12px] text-[#4a5572]">
-                      FULL PAGE · Scroll vertically to inspect the full stitched capture
+                    <div className="flex items-center justify-between gap-3 font-mono-meta text-[12px] text-[#4a5572]">
+                      <span>FULL PAGE · Scroll vertically to inspect the full stitched capture</span>
+                      <button
+                        type="button"
+                        onClick={() => dialogRef.current?.showModal()}
+                        className="no-print text-[#141b33] underline underline-offset-4 cursor-pointer shrink-0"
+                      >
+                        Enlarge full page ⤢
+                      </button>
                     </div>
                   </div>
                 ) : (
@@ -1366,19 +1395,26 @@ export function ReportView({
                   {activeAgentMode.facts.map((fact) => (
                     <div
                       key={fact.label}
-                      className="flex items-center justify-between py-1.5 border-b border-[#eceef5]"
+                      className="flex items-start justify-between gap-2 py-1.5 border-b border-[#eceef5]"
                     >
-                      <span className="text-[#141b33]">{fact.label}</span>
+                      <div className="min-w-0">
+                        <div className="text-[#141b33]">{fact.label}</div>
+                        {fact.evidence && (
+                          <div className="font-mono-meta text-[11px] text-[#4a5572] truncate max-w-[230px]" title={fact.evidence}>
+                            {fact.evidence}
+                          </div>
+                        )}
+                      </div>
                       {fact.found ? (
                         <span
-                          className="font-mono-meta font-bold text-[#245c4b]"
+                          className="font-mono-meta font-bold text-[#245c4b] shrink-0"
                           aria-label="Found"
                         >
                           ✓
                         </span>
                       ) : (
                         <span
-                          className="font-mono-meta text-[#6d7690]"
+                          className="font-mono-meta text-[#6d7690] shrink-0"
                           aria-label="Not established"
                         >
                           —
@@ -1387,6 +1423,53 @@ export function ReportView({
                     </div>
                   ))}
                 </div>
+
+                {aiDiscovery && (
+                  <div className="border-t border-[#d4d8e4] pt-4 space-y-2">
+                    <div className="font-eyebrow text-[#394982]">
+                      AI CRAWLER &amp; SEMANTIC READINESS
+                    </div>
+                    <div className="flex flex-wrap gap-2 font-mono-meta text-[11px]">
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 border ${
+                          aiDiscovery.hasLlmsTxt
+                            ? "bg-[#eef7f3] border-[#b9decb] text-[#245c4b]"
+                            : "bg-[#f3f5fb] border-[#cbd0de] text-[#4a5572]"
+                        }`}
+                      >
+                        /llms.txt {aiDiscovery.hasLlmsTxt ? "✓" : "missing"}
+                      </span>
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 border ${
+                          aiDiscovery.hasRobotsTxt
+                            ? "bg-[#eef7f3] border-[#b9decb] text-[#245c4b]"
+                            : "bg-[#f3f5fb] border-[#cbd0de] text-[#4a5572]"
+                        }`}
+                      >
+                        robots.txt {aiDiscovery.hasRobotsTxt ? "✓" : "—"}
+                      </span>
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 border ${
+                          aiDiscovery.hasSitemapXml
+                            ? "bg-[#eef7f3] border-[#b9decb] text-[#245c4b]"
+                            : "bg-[#f3f5fb] border-[#cbd0de] text-[#4a5572]"
+                        }`}
+                      >
+                        sitemap.xml {aiDiscovery.hasSitemapXml ? "✓" : "—"}
+                      </span>
+                      <span className="rounded-full px-2.5 py-0.5 border border-[#cbd0de] bg-[#fffefa] text-[#141b33]">
+                        JSON-LD:{" "}
+                        {aiDiscovery.jsonLdTypes.length > 0
+                          ? aiDiscovery.jsonLdTypes.join(", ")
+                          : "none"}
+                      </span>
+                      <span className="rounded-full px-2.5 py-0.5 border border-[#cbd0de] bg-[#fffefa] text-[#141b33]">
+                        Landmarks: {aiDiscovery.landmarkCount} · Headings{" "}
+                        {aiDiscovery.headingHierarchyValid ? "✓" : "skipped level"}
+                      </span>
+                    </div>
+                  </div>
+                )}
 
                 <div className="border-t border-[#d4d8e4] pt-5 space-y-1.5">
                   <div className="font-eyebrow text-[#394982]">
@@ -1404,12 +1487,12 @@ export function ReportView({
             </div>
 
             {/* Web Vitals, Social Share Card, & Link Health */}
-            {(vitals || seoOg || linkHealth) && (
+            {(vitals || seoOg || linkHealth || runtimeHealth) && (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 pt-4 border-t border-[#cbd0de]">
-                {/* Web Vitals & Link Health */}
+                {/* Web Vitals, Runtime & Link Health */}
                 <div className="lg:col-span-6 rounded-[14px] border border-[#cbd0de] bg-[#faf9f4] p-6 space-y-5">
                   <div className="font-eyebrow text-[#394982]">
-                    PERFORMANCE &amp; LINK HEALTH
+                    PERFORMANCE, RUNTIME &amp; LINK HEALTH
                   </div>
 
                   {vitals && (
@@ -1432,6 +1515,87 @@ export function ReportView({
                           </div>
                         </div>
                       ))}
+                    </div>
+                  )}
+
+                  {runtimeHealth && (
+                    <div className="space-y-2 border-t border-[#eceef5] pt-3">
+                      <div className="flex flex-wrap gap-2 font-mono-meta text-[11px]">
+                        <span className="rounded-full bg-[#eef1f8] px-2.5 py-0.5 text-[#141b33]">
+                          Transfer: {runtimeHealth.totalTransferKb} KB ({runtimeHealth.requestCount} reqs)
+                        </span>
+                        {typeof runtimeHealth.throttledMobileLcpMs === "number" && (
+                          <span className="rounded-full bg-[#eef1f8] px-2.5 py-0.5 text-[#141b33]">
+                            Mobile 4× CPU LCP: {runtimeHealth.throttledMobileLcpMs} ms
+                          </span>
+                        )}
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 ${
+                            runtimeHealth.brokenImages.length > 0
+                              ? "bg-[#fce8e6] text-[#963c29]"
+                              : "bg-[#eef7f3] text-[#245c4b]"
+                          }`}
+                        >
+                          Broken images: {runtimeHealth.brokenImages.length}
+                        </span>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 ${
+                            runtimeHealth.consoleErrors.length + runtimeHealth.pageErrors.length > 0
+                              ? "bg-[#fce8e6] text-[#963c29]"
+                              : "bg-[#eef7f3] text-[#245c4b]"
+                          }`}
+                        >
+                          JS / Console errors: {runtimeHealth.consoleErrors.length + runtimeHealth.pageErrors.length}
+                        </span>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 ${
+                            runtimeHealth.failedRequests.length > 0
+                              ? "bg-[#fce8e6] text-[#963c29]"
+                              : "bg-[#eef7f3] text-[#245c4b]"
+                          }`}
+                        >
+                          HTTP 4xx/5xx: {runtimeHealth.failedRequests.length}
+                        </span>
+                      </div>
+
+                      {(runtimeHealth.consoleErrors.length > 0 ||
+                        runtimeHealth.pageErrors.length > 0 ||
+                        runtimeHealth.failedRequests.length > 0 ||
+                        runtimeHealth.brokenImages.length > 0 ||
+                        runtimeHealth.oversizedImages.length > 0) && (
+                        <details className="rounded-[10px] border border-[#d4d8e4] bg-[#fffefa] p-3 text-[12px]">
+                          <summary className="cursor-pointer font-mono-meta text-[#963c29]">
+                            Inspect runtime &amp; asset warnings
+                          </summary>
+                          <ul className="mt-2 space-y-1 font-mono-meta text-[11px] text-[#4a5572]">
+                            {runtimeHealth.brokenImages.map((img, i) => (
+                              <li key={`bi-${i}`} className="text-[#963c29]">
+                                Broken &lt;img&gt;: {img.src}
+                              </li>
+                            ))}
+                            {runtimeHealth.failedRequests.map((req, i) => (
+                              <li key={`fr-${i}`} className="text-[#963c29]">
+                                HTTP {req.status} ({req.resourceType}): {req.url}
+                              </li>
+                            ))}
+                            {runtimeHealth.consoleErrors.map((err, i) => (
+                              <li key={`ce-${i}`} className="text-[#963c29]">
+                                Console error: {err}
+                              </li>
+                            ))}
+                            {runtimeHealth.pageErrors.map((err, i) => (
+                              <li key={`pe-${i}`} className="text-[#963c29]">
+                                Page error: {err}
+                              </li>
+                            ))}
+                            {runtimeHealth.oversizedImages.map((oi, i) => (
+                              <li key={`oi-${i}`}>
+                                Large image ({oi.kb} KB): {oi.url}
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
                     </div>
                   )}
 
@@ -1552,24 +1716,57 @@ export function ReportView({
             </summary>
 
             <div className="px-6 pb-6 pt-2 border-t border-[#e5e8f1] space-y-4">
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={handleCopyPrompt}
-                  className="rounded-full bg-[#141b33] text-[#faf9f4] px-5 py-2 text-[13px] font-medium hover:bg-[#1f2a4d] transition-colors cursor-pointer"
-                >
-                  Copy prompt
-                </button>
-                <span
-                  role="status"
-                  className="font-mono-meta text-[12px] text-[#245c4b]"
-                >
-                  {copiedPrompt ? "Copied to clipboard" : ""}
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={handleCopyPrompt}
+                    className="rounded-full bg-[#141b33] text-[#faf9f4] px-5 py-2 text-[13px] font-medium hover:bg-[#1f2a4d] transition-colors cursor-pointer"
+                  >
+                    {promptTab === "llms" && recommendedLlmsTxt
+                      ? "Copy /llms.txt"
+                      : "Copy prompt"}
+                  </button>
+                  <span
+                    role="status"
+                    className="font-mono-meta text-[12px] text-[#245c4b]"
+                  >
+                    {copiedPrompt ? "Copied to clipboard" : ""}
+                  </span>
+                </div>
+
+                {recommendedLlmsTxt && (
+                  <div className="inline-flex rounded-full border border-[#cbd0de] bg-[#faf9f4] p-0.5 font-mono-meta text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setPromptTab("brief")}
+                      className={`px-3 py-1 rounded-full cursor-pointer ${
+                        promptTab === "brief"
+                          ? "bg-[#141b33] text-[#f5d565]"
+                          : "text-[#4a5572]"
+                      }`}
+                    >
+                      Agent fix brief
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPromptTab("llms")}
+                      className={`px-3 py-1 rounded-full cursor-pointer ${
+                        promptTab === "llms"
+                          ? "bg-[#141b33] text-[#f5d565]"
+                          : "text-[#4a5572]"
+                      }`}
+                    >
+                      Generated /llms.txt
+                    </button>
+                  </div>
+                )}
               </div>
 
               <pre className="whitespace-pre-wrap font-mono-meta text-[13px] leading-[1.6] text-[#141b33] bg-[#faf9f4] border border-[#d4d8e4] rounded-[8px] p-5 overflow-x-auto">
-                {report.prompt.promptText}
+                {promptTab === "llms" && recommendedLlmsTxt
+                  ? recommendedLlmsTxt
+                  : report.prompt.promptText}
               </pre>
             </div>
           </details>
@@ -1835,7 +2032,9 @@ export function ReportView({
         <div className="relative bg-[#141b33] p-3 sm:p-4 rounded-[12px] border border-[#3a4773] space-y-3">
           <div className="flex items-center justify-between gap-4 text-[#faf9f4] font-mono-meta text-[12px]">
             <span>
-              {activeNote.figureLabel} — {activeNote.title}
+              {stageMode === "full"
+                ? `FULL PAGE — ${report.siteTitle}`
+                : `${activeNote.figureLabel} — ${activeNote.title}`}
             </span>
             <button
               type="button"
@@ -1845,13 +2044,17 @@ export function ReportView({
               Close ×
             </button>
           </div>
-          <div className="relative inline-block">
+          <div className="relative inline-block max-h-[82vh] overflow-y-auto">
             <img
-              src={activeNote.image}
-              alt={activeNote.figureLabel}
-              className="max-w-[92vw] max-h-[82vh] w-auto h-auto rounded-[6px] object-contain block"
+              src={
+                stageMode === "full"
+                  ? report.hero.fullPageImage || report.hero.heroImage
+                  : activeNote.image
+              }
+              alt={stageMode === "full" ? `Full page of ${report.siteTitle}` : activeNote.figureLabel}
+              className="max-w-[92vw] w-auto h-auto rounded-[6px] object-contain block"
             />
-            {activeNote.pins.map((pin) => (
+            {stageMode !== "full" && activeNote.pins.map((pin) => (
               <span
                 key={pin.number}
                 title={pin.label}

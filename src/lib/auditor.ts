@@ -5,9 +5,11 @@ import type {
   AgentFact,
   AgentModeData,
   AgentModeKey,
+  AiDiscoverySignals,
   AxeViolationSummary,
   LinkHealthMetrics,
   MobileUxMetrics,
+  RuntimeHealthMetrics,
   SeoOgMetadata,
   SiteCategory,
   TargetElementBox,
@@ -31,12 +33,21 @@ export interface ExtractedFactsSignals {
   hasRoleOrAudience: boolean;
   hasProblemLanguage: boolean;
   hasToolsOrStack: boolean;
+  jsonLdTypes: string[];
+  metricSnippet: string;
+  problemSnippet: string;
+  roleSnippet: string;
+  contactHref: string;
+  docsHref: string;
+  actionLabel: string;
 }
 
 export interface AxeNodeSample {
   ruleId: string;
   target: string;
   html: string;
+  xPct?: number;
+  yPct?: number;
 }
 
 export interface AuditArtifacts {
@@ -73,6 +84,8 @@ export interface AuditArtifacts {
   elementBoxes: TargetElementBox[];
   journeyPages: string[];
   navLabels: string[];
+  runtimeHealth: RuntimeHealthMetrics;
+  aiDiscovery: AiDiscoverySignals;
 }
 
 export function validateTargetUrl(rawUrl: string): string {
@@ -96,7 +109,49 @@ export function validateTargetUrl(rawUrl: string): string {
   return parsed.toString();
 }
 
-function analyzeHtmlTextSignals(
+function extractJsonLdTypes(html: string): string[] {
+  const types = new Set<string>();
+  const matches = Array.from(
+    html.matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)
+  );
+  const collectType = (node: unknown) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      node.forEach(collectType);
+      return;
+    }
+    const rec = node as Record<string, unknown>;
+    const rawType = rec["@type"];
+    if (typeof rawType === "string" && rawType.trim()) {
+      types.add(rawType.trim());
+    } else if (Array.isArray(rawType)) {
+      for (const t of rawType) {
+        if (typeof t === "string" && t.trim()) types.add(t.trim());
+      }
+    }
+    if (Array.isArray(rec["@graph"])) {
+      rec["@graph"].forEach(collectType);
+    }
+  };
+  for (const m of matches.slice(0, 6)) {
+    try {
+      collectType(JSON.parse(m[1]));
+    } catch {
+      // ignore invalid JSON-LD block
+    }
+  }
+  return Array.from(types).slice(0, 6);
+}
+
+function findSentenceMatch(text: string, regex: RegExp): string {
+  const m = text.match(regex);
+  if (!m || m.index === undefined) return "";
+  const start = Math.max(0, m.index - 28);
+  const end = Math.min(text.length, m.index + m[0].length + 48);
+  return text.slice(start, end).replace(/\s+/g, " ").trim().slice(0, 92);
+}
+
+export function analyzeHtmlTextSignals(
   html: string,
   visibleText: string,
   title: string,
@@ -104,8 +159,10 @@ function analyzeHtmlTextSignals(
   headings: string[],
   links: Array<{ href: string; text: string }>
 ): ExtractedFactsSignals {
+  const fullDisplay = `${headings.join(" . ")} . ${metaDescription} . ${visibleText}`;
   const combined = `${title} ${metaDescription} ${headings.join(" ")} ${visibleText}`.toLowerCase();
   const cleanText = visibleText.replace(/\s+/g, " ").trim();
+  const jsonLdTypes = extractJsonLdTypes(html);
 
   const directProjectLinks = links.filter((l) => {
     const h = l.href.toLowerCase();
@@ -118,32 +175,59 @@ function analyzeHtmlTextSignals(
     );
   }).length;
 
+  const contactLink = links.find((l) =>
+    /mailto:|contact|get in touch|email|linkedin|github|twitter|x\.com|book a demo|talk to us/i.test(
+      `${l.href} ${l.text}`
+    )
+  );
   const hasContact =
+    Boolean(contactLink) ||
     /mailto:|contact|get in touch|email|linkedin|github|twitter|x\.com|book a demo|talk to us/i.test(
       html + " " + combined
     );
+
+  const docsLink = links.find((l) =>
+    /résumé|resume|cv\.pdf|curriculum|docs|documentation|about|changelog|guide/i.test(
+      `${l.href} ${l.text}`
+    )
+  );
   const hasResumeOrDocs =
-    /résumé|resume|cv\.pdf|curriculum|docs|documentation|about|changelog/i.test(
-      combined + " " + links.map((l) => `${l.text} ${l.href}`).join(" ")
-    );
-  const hasMetricsOrNumbers =
-    /\b\d+%|\b\d+x\b|\$\d+|\b(increased|reduced|improved|grew|saved|users|customers|revenue|latency)\b/i.test(
-      combined
-    );
+    Boolean(docsLink) ||
+    /résumé|resume|cv\.pdf|curriculum|docs|documentation|about|changelog/i.test(combined);
+
+  const quantMetricRegex = /\b\d+(?:\.\d+)?%|\b\d+x\b|\$\d[\d,.]*/i;
+  const outcomeMetricRegex =
+    /\b(?:increased|reduced|improved|grew|saved|cut)\s+[^.]{0,36}|\b\d+\+?\s+(?:users|customers|projects|teams)/i;
+  const metricSnippet =
+    findSentenceMatch(fullDisplay, quantMetricRegex) ||
+    findSentenceMatch(fullDisplay, outcomeMetricRegex);
+  const hasMetricsOrNumbers = Boolean(metricSnippet);
+
+  const actionLink = links.find((l) =>
+    /pricing|free|start|try|sign up|get started|request|download|demo|case study|project|view work/i.test(
+      l.text
+    )
+  );
   const hasPricingOrAction =
+    Boolean(actionLink) ||
     /pricing|free|start|try|sign up|get started|request|download|demo|case study|project|view work/i.test(
       combined
     );
-  const hasRoleOrAudience =
-    /designer|engineer|developer|product|founder|studio|platform|teams|builders|saas|portfolio|workflow/i.test(
-      combined
-    );
-  const hasProblemLanguage =
-    /problem|challenge|why|helps|automate|simplify|built for|without|instead of|bottleneck|friction/i.test(
-      combined
-    );
+
+  const roleRegex =
+    /\b(designer|engineer|developer|product|founder|studio|platform|teams|builders|saas|portfolio|workflow|developers|researchers|agencies)\b/i;
+  const roleSnippet = findSentenceMatch(`${headings[0] ?? ""} ${metaDescription} ${cleanText}`, roleRegex);
+  const hasRoleOrAudience = Boolean(roleSnippet) || jsonLdTypes.length > 0;
+
+  const problemRegex =
+    /\b(problem|challenge|why|helps|automate|simplify|built for|without|instead of|bottleneck|friction|so you can|eliminates|replaces)\b/i;
+  const problemSnippet =
+    findSentenceMatch(fullDisplay, problemRegex) ||
+    (metaDescription.trim().length > 36 ? metaDescription.trim().slice(0, 92) : "");
+  const hasProblemLanguage = Boolean(problemSnippet);
+
   const hasToolsOrStack =
-    /figma|react|next\.js|typescript|python|tailwind|ai|api|sdk|chrome|design system|analytics/i.test(
+    /\b(figma|react|next\.js|typescript|python|tailwind|ai|api|sdk|chrome|design system|analytics|postgres|vercel|graphql)\b/i.test(
       combined
     );
 
@@ -163,40 +247,163 @@ function analyzeHtmlTextSignals(
     hasRoleOrAudience,
     hasProblemLanguage,
     hasToolsOrStack,
+    jsonLdTypes,
+    metricSnippet,
+    problemSnippet,
+    roleSnippet,
+    contactHref: contactLink ? `${contactLink.text || contactLink.href}`.slice(0, 52) : "",
+    docsHref: docsLink ? `${docsLink.text || docsLink.href}`.slice(0, 52) : "",
+    actionLabel: actionLink ? actionLink.text.slice(0, 40) : "",
   };
 }
 
-function buildFactsForCategory(
+export function buildFactsForCategory(
   category: SiteCategory,
-  signals: ExtractedFactsSignals
+  signals: ExtractedFactsSignals,
+  aiDiscovery?: AiDiscoverySignals
 ): AgentFact[] {
   const hasText = signals.textLength > 80;
   const hasTitle = signals.title.length > 2 || signals.h1.length > 2;
+  const nameEvidence = (signals.h1 || signals.title).slice(0, 64) || undefined;
 
   if (category === "portfolio") {
     return [
-      { label: "Name", found: hasTitle },
-      { label: "Role", found: hasText && signals.hasRoleOrAudience },
-      { label: "Experience", found: hasText && (signals.hasRoleOrAudience || signals.textLength > 400) },
-      { label: "Project", found: hasText && (signals.directProjectLinks >= 2 || signals.hasPricingOrAction) },
-      { label: "Problem", found: hasText && signals.hasProblemLanguage },
-      { label: "Result", found: hasText && signals.hasMetricsOrNumbers },
+      { label: "Name", found: hasTitle, evidence: hasTitle ? nameEvidence : undefined },
+      {
+        label: "Role",
+        found: hasText && signals.hasRoleOrAudience,
+        evidence: hasText && signals.hasRoleOrAudience ? signals.roleSnippet || signals.jsonLdTypes.join(", ") : undefined,
+      },
+      {
+        label: "Experience",
+        found: hasText && (signals.hasRoleOrAudience || signals.textLength > 400),
+        evidence: hasText ? `${signals.textLength} rendered chars · ${signals.headings.length} headings` : undefined,
+      },
+      {
+        label: "Project",
+        found: hasText && (signals.directProjectLinks >= 2 || signals.hasPricingOrAction),
+        evidence: hasText ? `${signals.directProjectLinks} direct links discovered` : undefined,
+      },
+      {
+        label: "Problem",
+        found: hasText && signals.hasProblemLanguage,
+        evidence: hasText && signals.hasProblemLanguage ? signals.problemSnippet : undefined,
+      },
+      {
+        label: "Result",
+        found: hasText && signals.hasMetricsOrNumbers,
+        evidence: hasText && signals.hasMetricsOrNumbers ? signals.metricSnippet : undefined,
+      },
       { label: "Applied tools", found: hasText && signals.hasToolsOrStack },
-      { label: "Contact", found: signals.hasContact },
-      { label: "Résumé", found: signals.hasResumeOrDocs },
+      {
+        label: "Contact",
+        found: signals.hasContact,
+        evidence: signals.hasContact ? signals.contactHref || "Contact or social link matched" : undefined,
+      },
+      {
+        label: "Résumé",
+        found: signals.hasResumeOrDocs,
+        evidence: signals.hasResumeOrDocs ? signals.docsHref || "Résumé/about link matched" : undefined,
+      },
+    ];
+  }
+
+  if (category === "saas" || category === "webapp") {
+    return [
+      { label: "Product name", found: hasTitle, evidence: hasTitle ? nameEvidence : undefined },
+      {
+        label: "Value proposition",
+        found: hasText && (signals.h1.length > 4 || signals.metaDescription.length > 20),
+        evidence: (signals.metaDescription || signals.h1).slice(0, 80) || undefined,
+      },
+      {
+        label: "Target users",
+        found: hasText && signals.hasRoleOrAudience,
+        evidence: hasText && signals.hasRoleOrAudience ? signals.roleSnippet : undefined,
+      },
+      {
+        label: category === "webapp" ? "Core workflow" : "Core capabilities",
+        found: hasText && signals.headings.length >= 2,
+        evidence: signals.headings.slice(0, 3).join(" · ").slice(0, 80) || undefined,
+      },
+      {
+        label: "Problem solved",
+        found: hasText && signals.hasProblemLanguage,
+        evidence: hasText && signals.hasProblemLanguage ? signals.problemSnippet : undefined,
+      },
+      {
+        label: "Proof / Metrics",
+        found: hasText && signals.hasMetricsOrNumbers,
+        evidence: hasText && signals.hasMetricsOrNumbers ? signals.metricSnippet : undefined,
+      },
+      {
+        label: category === "webapp" ? "Entry / Launch CTA" : "Pricing / CTA",
+        found: hasText && signals.hasPricingOrAction,
+        evidence: hasText && signals.hasPricingOrAction ? signals.actionLabel || "Action path found" : undefined,
+      },
+      {
+        label: "Docs / Support",
+        found: signals.hasResumeOrDocs || signals.hasContact,
+        evidence: signals.docsHref || signals.contactHref || undefined,
+      },
+      {
+        label: "Structured / Agent files",
+        found:
+          signals.jsonLdTypes.length > 0 ||
+          Boolean(aiDiscovery?.hasLlmsTxt) ||
+          signals.directProjectLinks >= 4,
+        evidence:
+          aiDiscovery?.hasLlmsTxt
+            ? "/llms.txt available"
+            : signals.jsonLdTypes.length > 0
+              ? `JSON-LD: ${signals.jsonLdTypes.join(", ")}`
+              : `${signals.directProjectLinks} direct links`,
+      },
     ];
   }
 
   return [
-    { label: "Brand / Name", found: hasTitle },
-    { label: "Value proposition", found: hasText && (signals.h1.length > 4 || signals.metaDescription.length > 20) },
-    { label: "Target audience", found: hasText && signals.hasRoleOrAudience },
-    { label: "Core feature", found: hasText && signals.headings.length >= 2 },
-    { label: "Problem solved", found: hasText && signals.hasProblemLanguage },
-    { label: "Proof / Metrics", found: hasText && signals.hasMetricsOrNumbers },
-    { label: "Pricing / CTA", found: hasText && signals.hasPricingOrAction },
-    { label: "Contact / Support", found: signals.hasContact },
-    { label: "Direct links", found: signals.directProjectLinks >= 3 },
+    { label: "Brand / Name", found: hasTitle, evidence: hasTitle ? nameEvidence : undefined },
+    {
+      label: "Value proposition",
+      found: hasText && (signals.h1.length > 4 || signals.metaDescription.length > 20),
+      evidence: (signals.metaDescription || signals.h1).slice(0, 80) || undefined,
+    },
+    {
+      label: "Target audience",
+      found: hasText && signals.hasRoleOrAudience,
+      evidence: hasText && signals.hasRoleOrAudience ? signals.roleSnippet : undefined,
+    },
+    {
+      label: "Core feature",
+      found: hasText && signals.headings.length >= 2,
+      evidence: signals.headings.slice(0, 3).join(" · ").slice(0, 80) || undefined,
+    },
+    {
+      label: "Problem solved",
+      found: hasText && signals.hasProblemLanguage,
+      evidence: hasText && signals.hasProblemLanguage ? signals.problemSnippet : undefined,
+    },
+    {
+      label: "Proof / Metrics",
+      found: hasText && signals.hasMetricsOrNumbers,
+      evidence: hasText && signals.hasMetricsOrNumbers ? signals.metricSnippet : undefined,
+    },
+    {
+      label: "Pricing / CTA",
+      found: hasText && signals.hasPricingOrAction,
+      evidence: hasText && signals.hasPricingOrAction ? signals.actionLabel || "Primary action matched" : undefined,
+    },
+    {
+      label: "Contact / Support",
+      found: signals.hasContact,
+      evidence: signals.contactHref || undefined,
+    },
+    {
+      label: "Direct links",
+      found: signals.directProjectLinks >= 3,
+      evidence: `${signals.directProjectLinks} direct routes`,
+    },
   ];
 }
 
@@ -206,9 +413,10 @@ function buildModeData(
   category: SiteCategory,
   signals: ExtractedFactsSignals,
   reasonTitle: string,
-  reasonBody: string
+  reasonBody: string,
+  aiDiscovery?: AiDiscoverySignals
 ): AgentModeData {
-  const facts = buildFactsForCategory(category, signals);
+  const facts = buildFactsForCategory(category, signals, aiDiscovery);
   const score = facts.filter((f) => f.found).length;
   return {
     key,
@@ -357,6 +565,56 @@ export async function runPlaywrightAudit(
       reducedMotion: "reduce",
     });
     const page = await desktopContext.newPage();
+
+    // Track runtime console errors, uncaught page errors, failed network responses, and transfer weight
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    const failedRequests: Array<{ url: string; status: number; resourceType: string }> = [];
+    const oversizedImages: Array<{ url: string; kb: number }> = [];
+    let totalTransferBytes = 0;
+    let requestCount = 0;
+
+    page.on("console", (msg) => {
+      if (msg.type() === "error" && consoleErrors.length < 8) {
+        const text = msg.text().replace(/\s+/g, " ").trim().slice(0, 160);
+        if (text && !consoleErrors.includes(text)) {
+          consoleErrors.push(text);
+        }
+      }
+    });
+    page.on("pageerror", (err) => {
+      if (pageErrors.length < 6) {
+        pageErrors.push(err.message.replace(/\s+/g, " ").trim().slice(0, 160));
+      }
+    });
+    page.on("response", (res) => {
+      requestCount++;
+      const status = res.status();
+      const reqUrl = res.url();
+      const resourceType = res.request().resourceType();
+      const headers = res.headers();
+      const contentLen = Number(headers["content-length"] || "0");
+      if (Number.isFinite(contentLen) && contentLen > 0) {
+        totalTransferBytes += contentLen;
+        if (
+          resourceType === "image" &&
+          contentLen > 450 * 1024 &&
+          oversizedImages.length < 6
+        ) {
+          oversizedImages.push({
+            url: reqUrl.slice(0, 120),
+            kb: Math.round(contentLen / 1024),
+          });
+        }
+      }
+      if (status >= 400 && !reqUrl.includes("favicon") && failedRequests.length < 8) {
+        failedRequests.push({
+          url: reqUrl.slice(0, 120),
+          status,
+          resourceType,
+        });
+      }
+    });
 
     // Inject PerformanceObserver before navigation so LCP and CLS are accurately recorded
     await page.addInitScript(() => {
@@ -582,6 +840,31 @@ export async function runPlaywrightAudit(
       if (page.url() !== beforeUrl) {
         await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 15000 }).catch(() => {});
       }
+
+      // Opportunistically sample one secondary conversion/docs link (pricing/about/work/docs) for journey depth
+      const secondaryHref = await page
+        .evaluate((baseOrigin) => {
+          const links = Array.from(document.querySelectorAll("a[href]")) as HTMLAnchorElement[];
+          const target = links.find((a) => {
+            if (!a.href.startsWith(baseOrigin)) return false;
+            const label = `${a.textContent || ""} ${a.pathname}`.toLowerCase();
+            return /pricing|about|work|docs|contact|case|features/.test(label);
+          });
+          return target?.href || null;
+        }, parsed.origin)
+        .catch(() => null);
+
+      if (secondaryHref && !journeyPages.includes(secondaryHref)) {
+        const subPage = await desktopContext.newPage();
+        try {
+          await subPage.goto(secondaryHref, { waitUntil: "domcontentloaded", timeout: 6000 });
+          journeyPages.push(subPage.url());
+        } catch {
+          // ignore slow secondary route
+        } finally {
+          await subPage.close().catch(() => {});
+        }
+      }
     } else {
       await page.evaluate(() => {
         window.scrollTo({
@@ -640,6 +923,27 @@ export async function runPlaywrightAudit(
       const missingAltImages = imgs.filter(
         (img) => !img.hasAttribute("alt")
       ).length;
+      const brokenImages = imgs
+        .filter((img) => img.complete && img.naturalWidth === 0 && Boolean(img.currentSrc || img.getAttribute("src")))
+        .slice(0, 8)
+        .map((img) => ({
+          src: (img.currentSrc || img.getAttribute("src") || "").slice(0, 120),
+          alt: (img.getAttribute("alt") || "").slice(0, 60),
+        }));
+
+      const landmarkCount = document.querySelectorAll("main, nav, header, footer, article").length;
+      const h1Count = document.querySelectorAll("h1").length;
+      const headingLevels = Array.from(document.querySelectorAll("h1, h2, h3, h4"))
+        .map((h) => Number(h.tagName.slice(1)))
+        .filter((n) => Number.isFinite(n));
+      let skippedHeading = false;
+      for (let i = 1; i < headingLevels.length; i++) {
+        if (headingLevels[i] - headingLevels[i - 1] > 1) {
+          skippedHeading = true;
+          break;
+        }
+      }
+      const headingHierarchyValid = h1Count === 1 && !skippedHeading;
 
       const hrefs = Array.from(document.querySelectorAll("a[href]"))
         .map((a) => (a as HTMLAnchorElement).href)
@@ -720,6 +1024,9 @@ export async function runPlaywrightAudit(
         seoOg,
         totalImages: imgs.length,
         missingAltImages,
+        brokenImages,
+        landmarkCount,
+        headingHierarchyValid,
         uniqueHrefs,
         uxSignals: {
           h1FontSizePx,
@@ -735,31 +1042,58 @@ export async function runPlaywrightAudit(
       };
     }, normalizedUrl);
 
-    // Check up to 8 sampled links for 404/5xx
+    // Check up to 8 sampled links + AI discovery files (/llms.txt, /robots.txt, /sitemap.xml)
     const brokenLinks: Array<{ url: string; status: number }> = [];
-    await Promise.all(
-      extraAudit.uniqueHrefs.map(async (linkUrl) => {
-        try {
-          let res = await fetch(linkUrl, {
-            method: "HEAD",
-            signal: AbortSignal.timeout(3000),
-            redirect: "follow",
-          });
-          if (res.status === 405 || res.status === 403) {
-            res = await fetch(linkUrl, {
-              method: "GET",
+    const probeTextFile = async (filePath: string) => {
+      try {
+        const res = await fetch(`${parsed.origin}${filePath}`, {
+          signal: AbortSignal.timeout(2500),
+          redirect: "follow",
+        });
+        return res.ok;
+      } catch {
+        return false;
+      }
+    };
+
+    const [, hasLlmsTxt, hasRobotsTxt, hasSitemapXml] = await Promise.all([
+      Promise.all(
+        extraAudit.uniqueHrefs.map(async (linkUrl) => {
+          try {
+            let res = await fetch(linkUrl, {
+              method: "HEAD",
               signal: AbortSignal.timeout(3000),
               redirect: "follow",
             });
+            if (res.status === 405 || res.status === 403) {
+              res = await fetch(linkUrl, {
+                method: "GET",
+                signal: AbortSignal.timeout(3000),
+                redirect: "follow",
+              });
+            }
+            if (res.status >= 400) {
+              brokenLinks.push({ url: linkUrl, status: res.status });
+            }
+          } catch {
+            // ignore transient timeouts on third-party social links
           }
-          if (res.status >= 400) {
-            brokenLinks.push({ url: linkUrl, status: res.status });
-          }
-        } catch {
-          // ignore transient timeouts on third-party social links
-        }
-      })
-    );
+        })
+      ),
+      probeTextFile("/llms.txt"),
+      probeTextFile("/robots.txt"),
+      probeTextFile("/sitemap.xml"),
+    ]);
+
+    const aiDiscovery: AiDiscoverySignals = {
+      hasLlmsTxt,
+      llmsTxtUrl: hasLlmsTxt ? `${parsed.origin}/llms.txt` : undefined,
+      hasRobotsTxt,
+      hasSitemapXml,
+      jsonLdTypes: renderedSignals.jsonLdTypes,
+      landmarkCount: extraAudit.landmarkCount,
+      headingHierarchyValid: extraAudit.headingHierarchyValid,
+    };
 
     const linkHealth: LinkHealthMetrics = {
       totalChecked: extraAudit.uniqueHrefs.length,
@@ -785,11 +1119,36 @@ export async function runPlaywrightAudit(
         });
         const firstNode = v.nodes[0];
         if (firstNode && axeNodeSamples.length < 4) {
+          const targetSel = String(firstNode.target?.[0] ?? "");
+          let boxCoords: { xPct: number; yPct: number } | null = null;
+          if (targetSel) {
+            boxCoords = await page
+              .evaluate((sel) => {
+                const el = document.querySelector(sel);
+                if (!el) return null;
+                const r = el.getBoundingClientRect();
+                if (r.width < 4 || r.height < 4 || r.bottom < 0 || r.top > 900) return null;
+                return {
+                  xPct: Math.max(6, Math.min(94, Math.round(((r.left + r.width / 2) / (window.innerWidth || 1440)) * 100))),
+                  yPct: Math.max(6, Math.min(94, Math.round(((r.top + r.height / 2) / (window.innerHeight || 900)) * 100))),
+                };
+              }, targetSel)
+              .catch(() => null);
+          }
           axeNodeSamples.push({
             ruleId: v.id,
-            target: String(firstNode.target?.[0] ?? ""),
+            target: targetSel,
             html: String(firstNode.html ?? "").slice(0, 140),
+            ...(boxCoords ?? {}),
           });
+          if (boxCoords && extraAudit.elementBoxes.length < 8) {
+            extraAudit.elementBoxes.push({
+              role: `axe:${v.id}`,
+              label: `${v.id} defect`,
+              xPct: boxCoords.xPct,
+              yPct: boxCoords.yPct,
+            });
+          }
         }
       }
     } catch {
@@ -797,7 +1156,7 @@ export async function runPlaywrightAudit(
     }
     await desktopContext.close();
 
-    // 3. Mobile 390x844 context
+    // 3. Mobile 390x844 context (with realistic 4x CPU throttling probe)
     await onStage?.("Testing Mobile layout (390×844)");
     const mobileContext = await browser.newContext({
       viewport: { width: 390, height: 844 },
@@ -805,8 +1164,36 @@ export async function runPlaywrightAudit(
       isMobile: true,
     });
     const mobilePage = await mobileContext.newPage();
+    await mobilePage.addInitScript(() => {
+      const w = window as unknown as { __ssMobileLcp?: number };
+      w.__ssMobileLcp = 0;
+      try {
+        new PerformanceObserver((list) => {
+          const entries = list.getEntries();
+          const last = entries[entries.length - 1];
+          if (last) w.__ssMobileLcp = Math.round(last.startTime);
+        }).observe({ type: "largest-contentful-paint", buffered: true });
+      } catch {
+        // ignore
+      }
+    });
+    const cdp = await mobileContext.newCDPSession(mobilePage).catch(() => null);
+    if (cdp) {
+      await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 }).catch(() => {});
+    }
+    const mobileStart = Date.now();
     await mobilePage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
     await mobilePage.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
+    const mobileElapsedMs = Date.now() - mobileStart;
+    const throttledMobileLcpMs = await mobilePage
+      .evaluate((fallbackMs) => {
+        const w = window as unknown as { __ssMobileLcp?: number };
+        const fcp = performance
+          .getEntriesByType("paint")
+          .find((p) => p.name === "first-contentful-paint");
+        return (w.__ssMobileLcp && w.__ssMobileLcp > 0 ? w.__ssMobileLcp : Math.round(fcp?.startTime || 0)) || fallbackMs;
+      }, mobileElapsedMs)
+      .catch(() => mobileElapsedMs);
     images.mobile3 = await mobilePage.screenshot({ type: "jpeg", quality: 82 });
 
     const mobileAudit = await mobilePage.evaluate(() => {
@@ -884,7 +1271,8 @@ export async function runPlaywrightAudit(
         "Content availability",
         rawSignals.textLength < 250
           ? "The raw HTTP response ships minimal body copy, so link previews and non-JS crawlers miss most of the story."
-          : "The initial HTML includes server-rendered headings and summary copy, giving crawlers immediate context."
+          : "The initial HTML includes server-rendered headings and summary copy, giving crawlers immediate context.",
+        aiDiscovery
       ),
       nojs: buildModeData(
         "nojs",
@@ -894,7 +1282,8 @@ export async function runPlaywrightAudit(
         "Fallback access",
         noJsSignals.textLength < 150
           ? "With JavaScript turned off, core content disappears instead of degrading to readable HTML."
-          : "Core copy and navigation remain readable even when client scripts are disabled."
+          : "Core copy and navigation remain readable even when client scripts are disabled.",
+        aiDiscovery
       ),
       rendered: buildModeData(
         "rendered",
@@ -904,7 +1293,8 @@ export async function runPlaywrightAudit(
         "Link discovery",
         renderedSignals.directProjectLinks < 3
           ? "After hydration, visible text increases, though key details still depend on in-page interactions rather than direct <a href> routes."
-          : `After scripts execute, ${renderedSignals.directProjectLinks} navigable links and primary headings are exposed in the DOM.`
+          : `After scripts execute, ${renderedSignals.directProjectLinks} navigable links and primary headings are exposed in the DOM.`,
+        aiDiscovery
       ),
       interactive: buildModeData(
         "interactive",
@@ -912,7 +1302,8 @@ export async function runPlaywrightAudit(
         category,
         interactiveSignals,
         "Shareability",
-        "Navigating into primary links and scrolled sections surfaces the deepest context. Giving each section or case study a clean URL makes both human sharing and AI indexing reliable."
+        "Navigating into primary links and scrolled sections surfaces the deepest context. Giving each section or case study a clean URL makes both human sharing and AI indexing reliable.",
+        aiDiscovery
       ),
     };
 
@@ -958,6 +1349,17 @@ export async function runPlaywrightAudit(
       elementBoxes: extraAudit.elementBoxes,
       journeyPages,
       navLabels: extraAudit.navLabels,
+      runtimeHealth: {
+        consoleErrors,
+        pageErrors,
+        failedRequests,
+        brokenImages: extraAudit.brokenImages,
+        oversizedImages,
+        totalTransferKb: Math.round(totalTransferBytes / 1024),
+        requestCount,
+        throttledMobileLcpMs,
+      },
+      aiDiscovery,
     };
   } finally {
     await browser.close();

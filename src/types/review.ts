@@ -60,6 +60,28 @@ export interface DesignNote {
 export interface AgentFact {
   label: string;
   found: boolean;
+  evidence?: string;
+}
+
+export interface RuntimeHealthMetrics {
+  consoleErrors: string[];
+  pageErrors: string[];
+  failedRequests: Array<{ url: string; status: number; resourceType: string }>;
+  brokenImages: Array<{ src: string; alt: string }>;
+  oversizedImages: Array<{ url: string; kb: number }>;
+  totalTransferKb: number;
+  requestCount: number;
+  throttledMobileLcpMs?: number;
+}
+
+export interface AiDiscoverySignals {
+  hasLlmsTxt: boolean;
+  llmsTxtUrl?: string;
+  hasRobotsTxt: boolean;
+  hasSitemapXml: boolean;
+  jsonLdTypes: string[];
+  landmarkCount: number;
+  headingHierarchyValid: boolean;
 }
 
 export interface AgentModeData {
@@ -248,6 +270,9 @@ export interface ReportData {
     mobileMetrics?: MobileUxMetrics;
     journeyPages?: string[];
     scores?: OverallScores;
+    runtimeHealth?: RuntimeHealthMetrics;
+    aiDiscovery?: AiDiscoverySignals;
+    recommendedLlmsTxt?: string;
   };
 }
 

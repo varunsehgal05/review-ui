@@ -83,6 +83,8 @@ export function calibrateTasks(
     horizontalOverflowMobile: boolean;
     smallTapTargetCount: number;
     axeMobileViolations: number;
+    brokenImagesCount?: number;
+    pageErrorsCount?: number;
   }
 ): RubricTaskRow[] {
   return tasks.map((row, idx) => {
@@ -112,7 +114,11 @@ export function calibrateTasks(
       }
     }
 
-    if (idx === 4 && signals.aboveFoldCtaCount === 0) {
+    if (idx === 3 && (signals.brokenImagesCount ?? 0) > 0) {
+      dGrade = Math.min(dGrade, 1) as GradeLevel;
+    }
+
+    if (idx === 4 && (signals.aboveFoldCtaCount === 0 || (signals.pageErrorsCount ?? 0) > 1)) {
       dGrade = Math.min(dGrade, 1) as GradeLevel;
     }
 
@@ -122,6 +128,40 @@ export function calibrateTasks(
       mobileGrade: mGrade,
     };
   });
+}
+
+export function buildRecommendedLlmsTxt(
+  artifacts: AuditArtifacts,
+  category: SiteCategory,
+  targetRole: string
+): string {
+  const origin = new URL(artifacts.normalizedUrl).origin;
+  const desc =
+    artifacts.seoOg.ogDescription ||
+    artifacts.seoOg.description ||
+    artifacts.renderedSignals.textSample.slice(0, 180) ||
+    `${artifacts.siteTitle} (${category}) — inspected for ${targetRole || "visitors & AI agents"}.`;
+  const headings = artifacts.renderedSignals.headings.slice(0, 5);
+  const nav = artifacts.navLabels.slice(0, 6);
+
+  return [
+    `# ${artifacts.siteTitle}`,
+    ``,
+    `> ${desc}`,
+    ``,
+    `- Canonical URL: ${artifacts.normalizedUrl}`,
+    `- Category: ${category}`,
+    targetRole ? `- Audience: ${targetRole}` : "",
+    headings.length > 0 ? `` : "",
+    headings.length > 0 ? `## Key Sections` : "",
+    ...headings.map((h) => `- ${h}`),
+    nav.length > 0 ? `` : "",
+    nav.length > 0 ? `## Primary Navigation` : "",
+    ...nav.map((label) => `- ${label} (${origin})`),
+  ]
+    .filter((line, idx, arr) => !(line === "" && arr[idx - 1] === ""))
+    .join("\n")
+    .trim();
 }
 
 function splitSiteName(siteTitle: string): { first: string; last: string } {
@@ -448,6 +488,8 @@ Measured telemetry (CITE REAL NUMBERS, TEXT & SELECTORS):
 - Flagged axe DOM nodes: ${JSON.stringify(artifacts.axeNodeSamples)}
 - SEO / OG tags: title="${artifacts.seoOg.title}", ogTitle="${artifacts.seoOg.ogTitle}", hasOgImage=${Boolean(artifacts.seoOg.ogImage)}, twitterCard="${artifacts.seoOg.twitterCard}"
 - Link health: checked=${artifacts.linkHealth.totalChecked}, broken=${JSON.stringify(artifacts.linkHealth.brokenLinks)}, missingAlt=${artifacts.linkHealth.missingAltImages}/${artifacts.linkHealth.totalImages}
+- Runtime health: consoleErrors=${artifacts.runtimeHealth.consoleErrors.length}, pageErrors=${artifacts.runtimeHealth.pageErrors.length}, failedRequests=${JSON.stringify(artifacts.runtimeHealth.failedRequests.slice(0, 4))}, brokenImages=${artifacts.runtimeHealth.brokenImages.length}, oversizedImages=${artifacts.runtimeHealth.oversizedImages.length}, transfer=${artifacts.runtimeHealth.totalTransferKb}KB (${artifacts.runtimeHealth.requestCount} requests), mobile4xCpuLcp=${artifacts.runtimeHealth.throttledMobileLcpMs ?? "n/a"}ms
+- AI discovery files & semantics: llms.txt=${artifacts.aiDiscovery.hasLlmsTxt}, robots.txt=${artifacts.aiDiscovery.hasRobotsTxt}, sitemap.xml=${artifacts.aiDiscovery.hasSitemapXml}, jsonLdTypes=${JSON.stringify(artifacts.aiDiscovery.jsonLdTypes)}, landmarks=${artifacts.aiDiscovery.landmarkCount}, headingHierarchyValid=${artifacts.aiDiscovery.headingHierarchyValid}
 - 4-mode AI readability: raw=${artifacts.modes.raw.score}/9, nojs=${artifacts.modes.nojs.score}/9, rendered=${artifacts.modes.rendered.score}/9, interactive=${artifacts.modes.interactive.score}/9
 - Rendered H1: ${artifacts.renderedSignals.h1}
 - Rendered headings: ${JSON.stringify(artifacts.renderedSignals.headings.slice(0, 8))}
@@ -458,7 +500,7 @@ Scoring anchors (BE CONSISTENT AND FAIR across Desktop & Mobile):
 - 1 (Friction): Usable but has measurable friction (e.g. small tap targets >3, minor axe findings, weak H1 ratio, or slow LCP >2.5s).
 - 0 (Missing): Core signal completely absent, broken flow, severe horizontal overflow, or completely unreadable on that viewport.
 
-Attached screenshots in order: (1) Desktop 1s arrival, (2) Desktop 10s hero, (3) Desktop interactive/clicked view, (4) Mobile 3s arrival, (5) Mobile scrolled detail.
+Attached screenshots in order: (1) Desktop 1s arrival, (2) Desktop 10s hero, (3) Desktop interactive/clicked view, (4) Desktop full-page scroll, (5) Mobile 3s arrival, (6) Mobile scrolled detail.
 
 Return ONLY valid JSON matching this schema:
 {
@@ -558,6 +600,7 @@ export async function generateReportFromAudit(params: {
   const frame1B64 = artifacts.images.desktop1?.toString("base64");
   const heroB64 = artifacts.images.desktop10?.toString("base64");
   const projB64 = artifacts.images.desktopproject?.toString("base64");
+  const fullB64 = artifacts.images.desktopfull?.toString("base64");
   const mobB64 = artifacts.images.mobile3?.toString("base64");
   const mobCaseB64 = artifacts.images.mobilecase?.toString("base64");
 
@@ -572,6 +615,7 @@ export async function generateReportFromAudit(params: {
       if (frame1B64) parts.push({ inlineData: { mimeType: "image/jpeg", data: frame1B64 } });
       parts.push({ inlineData: { mimeType: "image/jpeg", data: heroB64 } });
       if (projB64) parts.push({ inlineData: { mimeType: "image/jpeg", data: projB64 } });
+      if (fullB64) parts.push({ inlineData: { mimeType: "image/jpeg", data: fullB64 } });
       if (mobB64) parts.push({ inlineData: { mimeType: "image/jpeg", data: mobB64 } });
       if (mobCaseB64) parts.push({ inlineData: { mimeType: "image/jpeg", data: mobCaseB64 } });
 
@@ -600,13 +644,19 @@ export async function generateReportFromAudit(params: {
         { type: "text", text: prompt },
         {
           type: "image_url",
-          image_url: { url: `data:image/jpeg;base64,${heroB64}`, detail: "low" },
+          image_url: { url: `data:image/jpeg;base64,${heroB64}`, detail: "high" },
         },
       ];
       if (projB64) {
         content.push({
           type: "image_url",
           image_url: { url: `data:image/jpeg;base64,${projB64}`, detail: "low" },
+        });
+      }
+      if (fullB64) {
+        content.push({
+          type: "image_url",
+          image_url: { url: `data:image/jpeg;base64,${fullB64}`, detail: "low" },
         });
       }
       if (mobB64) {
@@ -713,9 +763,12 @@ export async function generateReportFromAudit(params: {
     horizontalOverflowMobile: artifacts.horizontalOverflowMobile,
     smallTapTargetCount: artifacts.mobileMetrics.smallTapTargetCount,
     axeMobileViolations: artifacts.axeMobileViolations,
+    brokenImagesCount: artifacts.runtimeHealth.brokenImages.length,
+    pageErrorsCount: artifacts.runtimeHealth.pageErrors.length,
   });
 
   const scores = computeOverallScores(normalizedTasks, artifacts.modes.rendered.score);
+  const recommendedLlmsTxt = buildRecommendedLlmsTxt(artifacts, category, targetRole);
 
   return {
     id,
@@ -888,6 +941,9 @@ export async function generateReportFromAudit(params: {
       mobileMetrics: artifacts.mobileMetrics,
       journeyPages: artifacts.journeyPages,
       scores,
+      runtimeHealth: artifacts.runtimeHealth,
+      aiDiscovery: artifacts.aiDiscovery,
+      recommendedLlmsTxt,
     },
   };
 }

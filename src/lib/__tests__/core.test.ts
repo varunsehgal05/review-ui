@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { validateTargetUrl } from "@/lib/auditor";
+import {
+  analyzeHtmlTextSignals,
+  buildFactsForCategory,
+  validateTargetUrl,
+} from "@/lib/auditor";
 import { isAdminEmail } from "@/lib/admin";
 import { calibrateTasks, computeOverallScores } from "@/lib/llm-critic";
 import { slugifyReportName } from "@/lib/storage";
@@ -79,5 +83,42 @@ describe("SiteScope core helpers", () => {
     expect(calibrated[4].desktopGrade).toBe(1);
     expect(calibrated[0].mobileGrade).toBe(1);
     expect(calibrated[2].mobileGrade).toBe(1);
+  });
+
+  it("extracts JSON-LD types, evidence snippets, and SaaS AI facts", () => {
+    const html = `
+      <html><head>
+        <script type="application/ld+json">{"@type":"SoftwareApplication","name":"Acme"}</script>
+      </head><body><h1>Acme Cloud</h1></body></html>
+    `;
+    const signals = analyzeHtmlTextSignals(
+      html,
+      "Acme Cloud helps product teams automate QA without flaky scripts and cut bugs by 42%.",
+      "Acme Cloud — Automated QA",
+      "Ship faster for engineering teams.",
+      ["Acme Cloud", "Why Teams Switch", "Pricing"],
+      [
+        { href: "/pricing", text: "Pricing" },
+        { href: "/docs", text: "Docs" },
+        { href: "mailto:hi@acme.dev", text: "Contact" },
+        { href: "/features", text: "Features" },
+      ]
+    );
+    expect(signals.jsonLdTypes).toContain("SoftwareApplication");
+    expect(signals.hasMetricsOrNumbers).toBe(true);
+    expect(signals.metricSnippet).toContain("42%");
+
+    const saasFacts = buildFactsForCategory("saas", signals, {
+      hasLlmsTxt: true,
+      hasRobotsTxt: true,
+      hasSitemapXml: true,
+      jsonLdTypes: signals.jsonLdTypes,
+      landmarkCount: 3,
+      headingHierarchyValid: true,
+    });
+    expect(saasFacts).toHaveLength(9);
+    expect(saasFacts.find((f) => f.label === "Product name")?.evidence).toBe("Acme Cloud");
+    expect(saasFacts.find((f) => f.label === "Structured / Agent files")?.found).toBe(true);
+    expect(saasFacts.find((f) => f.label === "Structured / Agent files")?.evidence).toBe("/llms.txt available");
   });
 });

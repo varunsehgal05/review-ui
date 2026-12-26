@@ -30,13 +30,16 @@ function extractBearer(request: Request): string | null {
 function buildPrMarkdown(report: ReportData, origin: string): string {
   const scores = report.diagnostics.scores;
   const vitals = report.diagnostics.webVitals;
+  const rh = report.diagnostics.runtimeHealth;
+  const ai = report.diagnostics.aiDiscovery;
   return [
     `### SiteScope Dual-Lens Audit — **${report.siteTitle}**`,
     `- **Grade:** \`${scores?.grade ?? "B"}\` | **Desktop UX:** \`${scores?.desktopScore ?? 0}/10\` | **Mobile UX:** \`${scores?.mobileScore ?? 0}/10\` | **AI Readability:** \`${scores?.aiScore ?? 0}/9\``,
     vitals
-      ? `- **Web Vitals:** LCP \`${vitals.lcpMs}ms\` · FCP \`${vitals.fcpMs}ms\` · CLS \`${vitals.cls}\``
+      ? `- **Web Vitals:** LCP \`${vitals.lcpMs}ms\` · FCP \`${vitals.fcpMs}ms\` · CLS \`${vitals.cls}\`${rh ? ` · Transfer \`${rh.totalTransferKb}KB\`` : ""}`
       : "",
-    `- **Axe-core:** \`${report.diagnostics.axeDesktopViolations}\` desktop / \`${report.diagnostics.axeMobileViolations}\` mobile issues`,
+    `- **Axe-core:** \`${report.diagnostics.axeDesktopViolations}\` desktop / \`${report.diagnostics.axeMobileViolations}\` mobile issues${rh ? ` · **Broken images:** \`${rh.brokenImages.length}\` · **Runtime errors:** \`${rh.consoleErrors.length + rh.pageErrors.length}\`` : ""}`,
+    ai ? `- **AI Crawler Readiness:** \`/llms.txt\` ${ai.hasLlmsTxt ? "✓" : "missing"} · \`robots.txt\` ${ai.hasRobotsTxt ? "✓" : "—"} · JSON-LD ${ai.jsonLdTypes.length > 0 ? ai.jsonLdTypes.join(", ") : "none"}` : "",
     `- **Full Interactive Report:** ${origin}/r/${report.slug}`,
   ]
     .filter(Boolean)
