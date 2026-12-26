@@ -117,7 +117,40 @@ export function ReportView({
   const [stageMode, setStageMode] = useState<"screenshot" | "full" | "live">(
     "screenshot"
   );
+  const [showPins, setShowPins] = useState<boolean>(true);
+  const [embedStatus, setEmbedStatus] = useState<{
+    checked: boolean;
+    blocked: boolean;
+    reason?: string;
+  }>(() => ({
+    checked: typeof report.diagnostics.iframeBlocked === "boolean",
+    blocked: Boolean(report.diagnostics.iframeBlocked),
+    reason: report.diagnostics.iframeBlockReason,
+  }));
+  const [forceEmbed, setForceEmbed] = useState(false);
   const [iframeFailedHint, setIframeFailedHint] = useState(false);
+
+  useEffect(() => {
+    if (stageMode !== "live" || embedStatus.checked) return;
+    let cancelled = false;
+    fetch(`/api/embed-check?url=${encodeURIComponent(report.targetUrl)}`)
+      .then((res) => (res.ok ? res.json() : { blocked: false }))
+      .then((data: { blocked?: boolean; reason?: string }) => {
+        if (!cancelled) {
+          setEmbedStatus({
+            checked: true,
+            blocked: Boolean(data.blocked),
+            reason: data.reason,
+          });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setEmbedStatus({ checked: true, blocked: false });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [stageMode, embedStatus.checked, report.targetUrl]);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const shareDialogRef = useRef<HTMLDialogElement | null>(null);
   const noteButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -725,7 +758,7 @@ export function ReportView({
                   className="w-full h-auto block object-cover"
                 />
 
-                {report.hero.pins.map((pin) => (
+                {showPins && report.hero.pins.map((pin) => (
                   <button
                     key={pin.number}
                     type="button"
@@ -733,7 +766,7 @@ export function ReportView({
                     title={pin.label}
                     onClick={() => jumpToNote(pin.noteIndex ?? pin.number - 1)}
                     style={{ left: `${pin.x}%`, top: `${pin.y}%` }}
-                    className="no-print group absolute -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-[#f5d565] text-[#141b33] font-mono-meta text-[13px] font-bold shadow-[0_0_0_5px_rgba(255,255,255,0.65)] hover:bg-white hover:ring-3 hover:ring-[#ea734b] transition-all cursor-pointer flex items-center justify-center"
+                    className="no-print group absolute -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-[#f5d565]/95 text-[#141b33] font-mono-meta text-[12px] font-bold shadow-[0_0_0_4px_rgba(255,255,255,0.65)] hover:bg-white hover:ring-3 hover:ring-[#ea734b] hover:scale-110 transition-all cursor-pointer flex items-center justify-center"
                   >
                     {pin.number}
                   </button>
@@ -743,12 +776,21 @@ export function ReportView({
 
             <div className="flex flex-wrap items-center justify-between gap-3 font-mono-meta text-[12px] text-[#4a5572] px-1">
               <span>FIG. 01 / {report.siteTitle} home</span>
-              <a
-                href="#review"
-                className="text-[#141b33] underline underline-offset-4"
-              >
-                Explore annotations ↗
-              </a>
+              <div className="flex items-center gap-4">
+                <button
+                  type="button"
+                  onClick={() => setShowPins((v) => !v)}
+                  className="no-print text-[#4a5572] hover:text-[#141b33] underline underline-offset-4 cursor-pointer"
+                >
+                  {showPins ? "Hide pins" : "Show pins"}
+                </button>
+                <a
+                  href="#review"
+                  className="text-[#141b33] underline underline-offset-4"
+                >
+                  Explore annotations ↗
+                </a>
+              </div>
             </div>
           </div>
         </section>
@@ -1049,14 +1091,14 @@ export function ReportView({
                         className="w-full h-auto block object-cover"
                       />
 
-                      {activeNote.pins.map((pin) => (
+                      {showPins && activeNote.pins.map((pin) => (
                         <button
                           key={pin.number}
                           type="button"
                           aria-label={pin.label}
                           title={pin.label}
                           style={{ left: `${pin.x}%`, top: `${pin.y}%` }}
-                          className="absolute -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white text-[#141b33] ring-3 ring-[#ea734b] font-mono-meta text-[13px] font-bold shadow-md flex items-center justify-center"
+                          className="absolute -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-white/95 text-[#141b33] ring-3 ring-[#ea734b] font-mono-meta text-[12px] font-bold shadow-md hover:scale-110 transition-transform flex items-center justify-center"
                         >
                           {pin.number}
                         </button>
@@ -1065,13 +1107,22 @@ export function ReportView({
 
                     <div className="flex items-center justify-between gap-3 font-mono-meta text-[12px] text-[#4a5572]">
                       <span>{activeNote.figureLabel}</span>
-                      <button
-                        type="button"
-                        onClick={() => dialogRef.current?.showModal()}
-                        className="no-print text-[#141b33] underline underline-offset-4 cursor-pointer"
-                      >
-                        Enlarge image ⤢
-                      </button>
+                      <div className="no-print flex items-center gap-4">
+                        <button
+                          type="button"
+                          onClick={() => setShowPins((v) => !v)}
+                          className="text-[#4a5572] hover:text-[#141b33] underline underline-offset-4 cursor-pointer"
+                        >
+                          {showPins ? "Hide pins" : "Show pins"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => dialogRef.current?.showModal()}
+                          className="text-[#141b33] underline underline-offset-4 cursor-pointer"
+                        >
+                          Enlarge image ⤢
+                        </button>
+                      </div>
                     </div>
                   </>
                 ) : stageMode === "full" ? (
@@ -1109,30 +1160,87 @@ export function ReportView({
                         Open in new tab ↗
                       </a>
                     </div>
-                    <div className="relative h-[500px] bg-[#faf9f4]">
-                      <iframe
-                        src={report.targetUrl}
-                        title={`Live interactive preview of ${report.siteTitle}`}
-                        sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
-                        className="w-full h-full border-0"
-                        onError={() => setIframeFailedHint(true)}
-                      />
-                    </div>
-                    <div className="px-4 py-2.5 border-t border-[#d4d8e4] bg-[#eef1f8] text-[12px] text-[#4a5572] flex flex-wrap items-center justify-between gap-2">
-                      <span>
-                        {iframeFailedHint
-                          ? "This site blocks embedded framing via X-Frame-Options/CSP."
-                          : "If the frame looks blank, the target site restricts iframe embedding (X-Frame-Options / CSP)."}
-                      </span>
-                      <a
-                        href={report.targetUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="font-medium text-[#141b33] underline underline-offset-4"
-                      >
-                        Open live site directly ↗
-                      </a>
-                    </div>
+                    {embedStatus.blocked && !forceEmbed ? (
+                      <div className="relative h-[500px] bg-[#141b33] overflow-hidden">
+                        <img
+                          src={report.hero.heroImage}
+                          alt={`Captured preview of ${report.siteTitle}`}
+                          className="w-full h-full object-cover opacity-30 scale-[1.01] blur-[1px]"
+                        />
+                        <div className="absolute inset-0 bg-[#141b33]/72 flex items-center justify-center p-6">
+                          <div className="max-w-[460px] w-full rounded-[14px] border border-[#3a4773] bg-[#faf9f4] text-[#141b33] p-6 space-y-4 shadow-2xl">
+                            <div className="space-y-1.5">
+                              <div className="font-eyebrow text-[#394982]">
+                                LIVE EMBED RESTRICTED BY SITE
+                              </div>
+                              <h4 className="font-editorial text-[24px] leading-tight text-[#141b33]">
+                                {report.siteHost} prevents iframe embedding
+                              </h4>
+                              <p className="text-[13px] leading-relaxed text-[#4a5572]">
+                                This website sends{" "}
+                                <code className="font-mono-meta text-[11px] bg-[#eef1f8] px-1.5 py-0.5 rounded">
+                                  {embedStatus.reason || "X-Frame-Options / CSP"}
+                                </code>{" "}
+                                so browsers block embedding it inside another page.
+                              </p>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                              <a
+                                href={report.targetUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="rounded-full bg-[#141b33] text-[#f5d565] px-5 py-2 text-[13px] font-medium hover:bg-[#1f2a4d]"
+                              >
+                                Open live site in new tab ↗
+                              </a>
+                              <button
+                                type="button"
+                                onClick={() => setStageMode("full")}
+                                className="rounded-full border border-[#cbd0de] bg-[#fffefa] px-4 py-2 text-[13px] font-medium text-[#141b33] hover:bg-[#eef1f8] cursor-pointer"
+                              >
+                                Inspect full-page capture
+                              </button>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => setForceEmbed(true)}
+                              className="font-mono-meta text-[11px] text-[#4a5572] underline underline-offset-4 hover:text-[#141b33] cursor-pointer"
+                            >
+                              Try iframe embed anyway
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="relative h-[500px] bg-[#faf9f4]">
+                          <iframe
+                            src={report.targetUrl}
+                            title={`Live interactive preview of ${report.siteTitle}`}
+                            sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+                            className="w-full h-full border-0"
+                            onError={() => setIframeFailedHint(true)}
+                          />
+                        </div>
+                        <div className="px-4 py-2.5 border-t border-[#d4d8e4] bg-[#eef1f8] text-[12px] text-[#4a5572] flex flex-wrap items-center justify-between gap-2">
+                          <span>
+                            {iframeFailedHint
+                              ? "This site blocks embedded framing via X-Frame-Options/CSP."
+                              : "If the frame looks blank, the target site restricts iframe embedding (X-Frame-Options / CSP)."}
+                          </span>
+                          <a
+                            href={report.targetUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-medium text-[#141b33] underline underline-offset-4"
+                          >
+                            Open live site directly ↗
+                          </a>
+                        </div>
+                      </>
+                    )}
                   </div>
                 )}
               </div>

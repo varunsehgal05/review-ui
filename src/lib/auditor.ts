@@ -86,6 +86,33 @@ export interface AuditArtifacts {
   navLabels: string[];
   runtimeHealth: RuntimeHealthMetrics;
   aiDiscovery: AiDiscoverySignals;
+  iframeBlocked?: boolean;
+  iframeBlockReason?: string;
+}
+
+export function detectIframeBlockFromHeaders(headers: {
+  xFrameOptions?: string | null;
+  csp?: string | null;
+}): { blocked: boolean; reason?: string } {
+  const xfo = (headers.xFrameOptions || "").trim();
+  if (xfo) {
+    const upper = xfo.toUpperCase();
+    if (upper.includes("DENY") || upper.includes("SAMEORIGIN")) {
+      return { blocked: true, reason: `X-Frame-Options: ${xfo}` };
+    }
+  }
+  const csp = (headers.csp || "").trim();
+  if (csp) {
+    const faMatch = csp.match(/frame-ancestors\s+([^;]+)/i);
+    if (faMatch) {
+      const value = faMatch[1].trim();
+      const lower = value.toLowerCase();
+      if (lower.includes("'none'") || lower.includes("'self'") || !lower.includes("*")) {
+        return { blocked: true, reason: `CSP frame-ancestors ${value.slice(0, 60)}` };
+      }
+    }
+  }
+  return { blocked: false };
 }
 
 const ANTI_BOT_SOCIAL_HOSTS = [
@@ -482,16 +509,21 @@ function buildModeData(
 
 async function extractFromPage(page: Page): Promise<{ html: string; signals: ExtractedFactsSignals }> {
   const payload = await page.evaluate(() => {
+    const readClean = (el: Element | null) => {
+      if (!el) return "";
+      const h = el as HTMLElement;
+      return (h.innerText || h.textContent || "").replace(/\s+/g, " ").trim();
+    };
     const html = document.documentElement.outerHTML || "";
     const title = document.title || "";
     const metaDesc =
       document.querySelector('meta[name="description"]')?.getAttribute("content") || "";
     const headings = Array.from(document.querySelectorAll("h1, h2, h3"))
-      .map((el) => (el.textContent || "").replace(/\s+/g, " ").trim())
+      .map((el) => readClean(el))
       .filter(Boolean);
     const links = Array.from(document.querySelectorAll("a[href]")).map((a) => ({
       href: a.getAttribute("href") || "",
-      text: (a.textContent || "").replace(/\s+/g, " ").trim(),
+      text: readClean(a),
     }));
     const visibleText = document.body?.innerText || "";
     return { html, title, metaDesc, headings, links, visibleText };
@@ -697,7 +729,15 @@ export async function runPlaywrightAudit(
     });
 
     const startTime = Date.now();
-    await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
+    const docResponse = await page.goto(normalizedUrl, {
+      waitUntil: "domcontentloaded",
+      timeout: 25000,
+    });
+    const docHeaders = docResponse?.headers() ?? {};
+    const iframeCheck = detectIframeBlockFromHeaders({
+      xFrameOptions: docHeaders["x-frame-options"],
+      csp: docHeaders["content-security-policy"],
+    });
 
     // Capture 1s frame & early text hydration check
     await page.waitForTimeout(700);
@@ -1032,7 +1072,10 @@ export async function runPlaywrightAudit(
         .filter(Boolean);
 
       const navLabels = Array.from(document.querySelectorAll("header a, nav a"))
-        .map((a) => (a.textContent || "").replace(/\s+/g, " ").trim())
+        .map((a) => {
+          const el = a as HTMLElement;
+          return (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+        })
         .filter(Boolean)
         .slice(0, 8);
 
@@ -1052,7 +1095,13 @@ export async function runPlaywrightAudit(
       };
 
       const elementBoxes = [
-        boxFor(h1El, "h1", h1El?.textContent?.trim() || "Primary heading"),
+        boxFor(
+          h1El,
+          "h1",
+          ((h1El as HTMLElement | null)?.innerText || h1El?.textContent || "")
+            .replace(/\s+/g, " ")
+            .trim() || "Primary heading"
+        ),
         boxFor(document.querySelector("header nav, nav"), "nav", "Top navigation"),
         boxFor(
           interactiveEls.find((el) => {
@@ -1424,6 +1473,8 @@ export async function runPlaywrightAudit(
         throttledMobileLcpMs,
       },
       aiDiscovery,
+      iframeBlocked: iframeCheck.blocked,
+      iframeBlockReason: iframeCheck.reason,
     };
   } finally {
     await browser.close();

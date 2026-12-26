@@ -333,15 +333,16 @@ function buildModeData(key, name, category, signals, reasonTitle, reasonBody, ai
 
 async function extractFromPage(page) {
   const payload = await page.evaluate(() => {
+    const readClean = (el) => (el ? (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim() : "");
     const html = document.documentElement.outerHTML || "";
     const title = document.title || "";
     const metaDesc = document.querySelector('meta[name="description"]')?.getAttribute("content") || "";
     const headings = Array.from(document.querySelectorAll("h1, h2, h3"))
-      .map((el) => (el.textContent || "").replace(/\s+/g, " ").trim())
+      .map((el) => readClean(el))
       .filter(Boolean);
     const links = Array.from(document.querySelectorAll("a[href]")).map((a) => ({
       href: a.getAttribute("href") || "",
-      text: (a.textContent || "").replace(/\s+/g, " ").trim(),
+      text: readClean(a),
     }));
     const visibleText = document.body?.innerText || "";
     return { html, title, metaDesc, headings, links, visibleText };
@@ -503,7 +504,20 @@ app.post("/audit", async (req, res) => {
     });
 
     const startTime = Date.now();
-    await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
+    const docResponse = await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
+    const docHeaders = docResponse?.headers() ?? {};
+    const xfo = String(docHeaders["x-frame-options"] || "").trim();
+    const csp = String(docHeaders["content-security-policy"] || "").trim();
+    const faMatch = csp.match(/frame-ancestors\s+([^;]+)/i);
+    let iframeBlocked = false;
+    let iframeBlockReason;
+    if (xfo && (/DENY|SAMEORIGIN/i.test(xfo))) {
+      iframeBlocked = true;
+      iframeBlockReason = `X-Frame-Options: ${xfo}`;
+    } else if (faMatch && (/('none'|'self')/i.test(faMatch[1]) || !faMatch[1].includes("*"))) {
+      iframeBlocked = true;
+      iframeBlockReason = `CSP frame-ancestors ${faMatch[1].trim().slice(0, 60)}`;
+    }
     await page.waitForTimeout(700);
     images.desktop1 = await page.screenshot({ type: "jpeg", quality: 82 });
     const earlyTextLength = await page.evaluate(() => (document.body?.innerText || "").trim().length).catch(() => 0);
@@ -652,7 +666,7 @@ app.post("/audit", async (req, res) => {
         .filter(Boolean);
 
       const navLabels = Array.from(document.querySelectorAll("header a, nav a"))
-        .map((a) => (a.textContent || "").replace(/\s+/g, " ").trim())
+        .map((a) => (a.innerText || a.textContent || "").replace(/\s+/g, " ").trim())
         .filter(Boolean)
         .slice(0, 8);
 
@@ -670,7 +684,7 @@ app.post("/audit", async (req, res) => {
         };
       };
       const elementBoxes = [
-        boxFor(h1El, "h1", h1El?.textContent?.trim() || "Primary heading"),
+        boxFor(h1El, "h1", (h1El?.innerText || h1El?.textContent || "").replace(/\s+/g, " ").trim() || "Primary heading"),
         boxFor(document.querySelector("header nav, nav"), "nav", "Top navigation"),
         boxFor(interactiveEls.find((el) => { const r = el.getBoundingClientRect(); return r.width > 40 && r.height > 24 && r.top > 100 && r.top < 820; }) || null, "cta", aboveFoldCtaLabels[0] || "Primary CTA"),
         boxFor(document.querySelector("main article, main section:nth-of-type(2), .card") || document.querySelector("main"), "featured", "Featured region"),
@@ -884,6 +898,8 @@ app.post("/audit", async (req, res) => {
           throttledMobileLcpMs,
         },
         aiDiscovery,
+        iframeBlocked,
+        iframeBlockReason,
       },
       imagesBase64,
     });

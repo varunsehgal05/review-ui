@@ -275,6 +275,8 @@ export interface ReportData {
     recommendedLlmsTxt?: string;
     workerOrigin?: "render" | "vercel";
     storageBackend?: "mongodb" | "postgres" | "local";
+    iframeBlocked?: boolean;
+    iframeBlockReason?: string;
   };
 }
 

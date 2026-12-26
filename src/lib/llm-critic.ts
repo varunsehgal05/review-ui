@@ -500,6 +500,12 @@ Scoring anchors (BE CONSISTENT AND FAIR across Desktop & Mobile):
 - 1 (Friction): Usable but has measurable friction (e.g. small tap targets >3, minor axe findings, weak H1 ratio, or slow LCP >2.5s).
 - 0 (Missing): Core signal completely absent, broken flow, severe horizontal overflow, or completely unreadable on that viewport.
 
+Critical grounding rules:
+- Use the attached screenshots as visual truth for spacing and typography. NEVER claim missing word spaces (e.g. mashed words from adjacent inline/block spans) when the screenshot shows normal spaces.
+- Only cite contrast failures if axe-core reports a contrast violation (${artifacts.axeDesktopViolations} desktop / ${artifacts.axeMobileViolations} mobile axe findings currently). If axe contrast issues are 0, focus your critique on information hierarchy, conversion clarity, proof, or interactive UX instead of inventing WCAG AAA or contrast nitpicks.
+- In codeFix snippets, write standard concrete CSS/HTML/ARIA properties—NEVER invent unverified CSS variables like var(--color-ink).
+- Only include rewriteBefore/rewriteAfter when proposing a genuinely stronger headline or CTA message—never for minor punctuation/spacing tweaks.
+
 Attached screenshots in order: (1) Desktop 1s arrival, (2) Desktop 10s hero, (3) Desktop interactive/clicked view, (4) Desktop full-page scroll, (5) Mobile 3s arrival, (6) Mobile scrolled detail.
 
 Return ONLY valid JSON matching this schema:
@@ -705,14 +711,15 @@ export async function generateReportFromAudit(params: {
       : useProj
         ? "FIG. 02 / Interactive view"
         : "FIG. 03 / Deeper section";
+    const sanitizedRewrite = sanitizeRewritePair(n.rewriteBefore, n.rewriteAfter);
 
     return {
       index: String(idx + 1).padStart(2, "0"),
       title: n.title,
       body: n.body,
       recommendation: n.recommendation,
-      rewriteBefore: n.rewriteBefore?.trim() || undefined,
-      rewriteAfter: n.rewriteAfter?.trim() || undefined,
+      rewriteBefore: sanitizedRewrite.rewriteBefore,
+      rewriteAfter: sanitizedRewrite.rewriteAfter,
       codeFix: n.codeFix?.trim() || undefined,
       figureLabel: figLabel,
       image: imageUrls[imgKey] || imageUrls.desktop10,
@@ -944,6 +951,24 @@ export async function generateReportFromAudit(params: {
       runtimeHealth: artifacts.runtimeHealth,
       aiDiscovery: artifacts.aiDiscovery,
       recommendedLlmsTxt,
+      iframeBlocked: artifacts.iframeBlocked,
+      iframeBlockReason: artifacts.iframeBlockReason,
     },
   };
+}
+
+export function sanitizeRewritePair(
+  before?: string,
+  after?: string
+): { rewriteBefore?: string; rewriteAfter?: string } {
+  const b = before?.trim();
+  const a = after?.trim();
+  if (!b || !a) return {};
+  const stripWsAndPunct = (s: string) =>
+    s.toLowerCase().replace(/[\s.,!?;:'"`\-–—]+/g, "");
+  // Drop rewrites that only fix concatenated spaces/punctuation (e.g. "growswith" -> "grows with")
+  if (stripWsAndPunct(b) === stripWsAndPunct(a)) {
+    return {};
+  }
+  return { rewriteBefore: b, rewriteAfter: a };
 }

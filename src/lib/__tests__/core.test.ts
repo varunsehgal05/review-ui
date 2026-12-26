@@ -2,11 +2,16 @@ import { describe, expect, it } from "vitest";
 import {
   analyzeHtmlTextSignals,
   buildFactsForCategory,
+  detectIframeBlockFromHeaders,
   isBrokenExternalResponse,
   validateTargetUrl,
 } from "@/lib/auditor";
 import { isAdminEmail } from "@/lib/admin";
-import { calibrateTasks, computeOverallScores } from "@/lib/llm-critic";
+import {
+  calibrateTasks,
+  computeOverallScores,
+  sanitizeRewritePair,
+} from "@/lib/llm-critic";
 import { slugifyReportName } from "@/lib/storage";
 import type { RubricTaskRow } from "@/types/review";
 
@@ -133,5 +138,24 @@ describe("SiteScope core helpers", () => {
     expect(isBrokenExternalResponse("https://example.com/missing-page", 404)).toBe(true);
     expect(isBrokenExternalResponse("https://example.com/boom", 500)).toBe(true);
     expect(isBrokenExternalResponse("https://www.linkedin.com/in/varunsehgal", 200)).toBe(false);
+  });
+
+  it("detects iframe embed blocking headers and strips whitespace-only copy rewrites", () => {
+    expect(detectIframeBlockFromHeaders({ xFrameOptions: "SAMEORIGIN" })).toEqual({
+      blocked: true,
+      reason: "X-Frame-Options: SAMEORIGIN",
+    });
+    expect(detectIframeBlockFromHeaders({ csp: "default-src 'self'; frame-ancestors 'none'" }).blocked).toBe(true);
+    expect(detectIframeBlockFromHeaders({ csp: "frame-ancestors *" }).blocked).toBe(false);
+
+    expect(
+      sanitizeRewritePair("Good work growswith good feedback.", "Good work grows with good feedback.")
+    ).toEqual({});
+    expect(
+      sanitizeRewritePair("Ship faster.", "Cut QA release cycles by 40% with automated visual audits.")
+    ).toEqual({
+      rewriteBefore: "Ship faster.",
+      rewriteAfter: "Cut QA release cycles by 40% with automated visual audits.",
+    });
   });
 });
