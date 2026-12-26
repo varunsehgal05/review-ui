@@ -1686,6 +1686,12 @@ export function ReportView({
                 Diagnostics: {report.diagnostics.axeDesktopViolations} desktop /{" "}
                 {report.diagnostics.axeMobileViolations} mobile axe-core findings
                 · Engine: {report.diagnostics.analysisEngine}
+                {report.diagnostics.workerOrigin
+                  ? ` · Worker: ${report.diagnostics.workerOrigin}`
+                  : ""}
+                {report.diagnostics.storageBackend
+                  ? ` · DB: ${report.diagnostics.storageBackend}`
+                  : ""}
               </span>
             </div>
           </div>

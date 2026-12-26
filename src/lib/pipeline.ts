@@ -1,6 +1,7 @@
-import { runPlaywrightAudit } from "@/lib/auditor";
+import { runPlaywrightAudit, type AuditArtifacts } from "@/lib/auditor";
 import { generateReportFromAudit } from "@/lib/llm-critic";
 import { isEmailDeliveryConfigured, sendNotificationEmail } from "@/lib/mailer";
+import { isMongoConfigured } from "@/lib/mongo";
 import {
   saveReport,
   saveReportImage,
@@ -8,6 +9,53 @@ import {
   updateRequest,
 } from "@/lib/storage";
 import type { ReportData, ReviewRequestRecord } from "@/types/review";
+
+async function tryRenderWorkerAudit(
+  record: ReviewRequestRecord,
+  advanceStage: (stage: string) => Promise<void>
+): Promise<AuditArtifacts | null> {
+  const workerUrl = process.env.RENDER_WORKER_URL?.trim().replace(/\/$/, "");
+  if (!workerUrl) return null;
+
+  try {
+    await advanceStage("Dispatching browser audit to Render worker");
+    const secret = process.env.RENDER_WORKER_SECRET?.trim() || "";
+    const res = await fetch(`${workerUrl}/audit`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(secret ? { "x-worker-secret": secret } : {}),
+      },
+      body: JSON.stringify({
+        url: record.url,
+        category: record.siteCategory,
+        focusQuestion: record.focusQuestion,
+      }),
+      signal: AbortSignal.timeout(95000),
+    });
+    if (!res.ok) return null;
+
+    const payload = (await res.json()) as {
+      artifacts?: Omit<AuditArtifacts, "images">;
+      imagesBase64?: Record<string, string>;
+    };
+    if (!payload.artifacts || !payload.imagesBase64?.desktop10) return null;
+
+    const images: Record<string, Buffer> = {};
+    for (const [k, b64] of Object.entries(payload.imagesBase64)) {
+      if (typeof b64 === "string" && b64.length > 0) {
+        images[k] = Buffer.from(b64, "base64");
+      }
+    }
+
+    return {
+      ...payload.artifacts,
+      images,
+    };
+  } catch {
+    return null;
+  }
+}
 
 export async function runReviewPipeline(
   record: ReviewRequestRecord
@@ -35,23 +83,39 @@ export async function runReviewPipeline(
     });
 
     let earlyHeroUrl: string | undefined;
+    let workerOrigin: "render" | "vercel" = "vercel";
 
-    const artifacts = await runPlaywrightAudit(
-      record.url,
-      record.siteCategory,
-      advanceStage,
-      record.focusQuestion,
-      async (heroBuf) => {
-        earlyHeroUrl = await saveReportImage(record.id, "desktop10", heroBuf).catch(
-          () => undefined
-        );
+    let artifacts = await tryRenderWorkerAudit(record, advanceStage);
+    if (artifacts) {
+      workerOrigin = "render";
+      if (artifacts.images.desktop10) {
+        earlyHeroUrl = await saveReportImage(
+          record.id,
+          "desktop10",
+          artifacts.images.desktop10
+        ).catch(() => undefined);
         if (earlyHeroUrl) {
-          await updateRequest(record.id, {
-            previewImageUrl: earlyHeroUrl,
-          });
+          await updateRequest(record.id, { previewImageUrl: earlyHeroUrl });
         }
       }
-    );
+    } else {
+      artifacts = await runPlaywrightAudit(
+        record.url,
+        record.siteCategory,
+        advanceStage,
+        record.focusQuestion,
+        async (heroBuf) => {
+          earlyHeroUrl = await saveReportImage(record.id, "desktop10", heroBuf).catch(
+            () => undefined
+          );
+          if (earlyHeroUrl) {
+            await updateRequest(record.id, {
+              previewImageUrl: earlyHeroUrl,
+            });
+          }
+        }
+      );
+    }
 
     await advanceStage("Saving captured screenshots");
 
@@ -80,6 +144,13 @@ export async function runReviewPipeline(
       artifacts,
       imageUrls,
     });
+
+    report.diagnostics.workerOrigin = workerOrigin;
+    report.diagnostics.storageBackend = isMongoConfigured()
+      ? "mongodb"
+      : process.env.DATABASE_URL || process.env.POSTGRES_URL
+        ? "postgres"
+        : "local";
 
     await saveReport(report);
 

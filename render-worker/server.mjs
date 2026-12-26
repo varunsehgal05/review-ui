@@ -1,0 +1,835 @@
+import express from "express";
+import { chromium } from "playwright";
+import AxeBuilder from "@axe-core/playwright";
+
+const app = express();
+app.use(express.json({ limit: "2mb" }));
+
+const PORT = Number(process.env.PORT || 10000);
+const WORKER_SECRET = process.env.RENDER_WORKER_SECRET?.trim() || "";
+
+function validateTargetUrl(rawUrl) {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) throw new Error("Missing URL.");
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const parsed = new URL(withScheme);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Only http/https supported.");
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "::1" ||
+    host.endsWith(".local") ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^169\.254\./.test(host)
+  ) {
+    throw new Error("Private network hosts cannot be audited by the remote worker.");
+  }
+  return parsed.toString();
+}
+
+function extractJsonLdTypes(html) {
+  const types = new Set();
+  const matches = Array.from(
+    html.matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)
+  );
+  const collectType = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) return node.forEach(collectType);
+    const t = node["@type"];
+    if (typeof t === "string" && t.trim()) types.add(t.trim());
+    else if (Array.isArray(t)) t.forEach((x) => typeof x === "string" && types.add(x.trim()));
+    if (Array.isArray(node["@graph"])) node["@graph"].forEach(collectType);
+  };
+  for (const m of matches.slice(0, 6)) {
+    try {
+      collectType(JSON.parse(m[1]));
+    } catch {}
+  }
+  return Array.from(types).slice(0, 6);
+}
+
+function findSentenceMatch(text, regex) {
+  const m = text.match(regex);
+  if (!m || m.index === undefined) return "";
+  const start = Math.max(0, m.index - 28);
+  const end = Math.min(text.length, m.index + m[0].length + 48);
+  return text.slice(start, end).replace(/\s+/g, " ").trim().slice(0, 92);
+}
+
+function analyzeHtmlTextSignals(html, visibleText, title, metaDescription, headings, links) {
+  const fullDisplay = `${headings.join(" . ")} . ${metaDescription} . ${visibleText}`;
+  const combined = `${title} ${metaDescription} ${headings.join(" ")} ${visibleText}`.toLowerCase();
+  const cleanText = visibleText.replace(/\s+/g, " ").trim();
+  const jsonLdTypes = extractJsonLdTypes(html);
+
+  const directProjectLinks = links.filter((l) => {
+    const h = (l.href || "").toLowerCase();
+    return h && !h.startsWith("#") && !h.startsWith("javascript:") && !h.startsWith("mailto:") && !h.startsWith("tel:");
+  }).length;
+
+  const contactLink = links.find((l) =>
+    /mailto:|contact|get in touch|email|linkedin|github|twitter|x\.com|book a demo|talk to us/i.test(`${l.href} ${l.text}`)
+  );
+  const hasContact =
+    Boolean(contactLink) ||
+    /mailto:|contact|get in touch|email|linkedin|github|twitter|x\.com|book a demo|talk to us/i.test(html + " " + combined);
+
+  const docsLink = links.find((l) =>
+    /résumé|resume|cv\.pdf|curriculum|docs|documentation|about|changelog|guide/i.test(`${l.href} ${l.text}`)
+  );
+  const hasResumeOrDocs =
+    Boolean(docsLink) || /résumé|resume|cv\.pdf|curriculum|docs|documentation|about|changelog/i.test(combined);
+
+  const metricSnippet =
+    findSentenceMatch(fullDisplay, /\b\d+(?:\.\d+)?%|\b\d+x\b|\$\d[\d,.]*/i) ||
+    findSentenceMatch(
+      fullDisplay,
+      /\b(?:increased|reduced|improved|grew|saved|cut)\s+[^.]{0,36}|\b\d+\+?\s+(?:users|customers|projects|teams)/i
+    );
+  const hasMetricsOrNumbers = Boolean(metricSnippet);
+
+  const actionLink = links.find((l) =>
+    /pricing|free|start|try|sign up|get started|request|download|demo|case study|project|view work/i.test(l.text || "")
+  );
+  const hasPricingOrAction =
+    Boolean(actionLink) ||
+    /pricing|free|start|try|sign up|get started|request|download|demo|case study|project|view work/i.test(combined);
+
+  const roleSnippet = findSentenceMatch(
+    `${headings[0] ?? ""} ${metaDescription} ${cleanText}`,
+    /\b(designer|engineer|developer|product|founder|studio|platform|teams|builders|saas|portfolio|workflow|developers|researchers|agencies)\b/i
+  );
+  const hasRoleOrAudience = Boolean(roleSnippet) || jsonLdTypes.length > 0;
+
+  const problemSnippet =
+    findSentenceMatch(
+      fullDisplay,
+      /\b(problem|challenge|why|helps|automate|simplify|built for|without|instead of|bottleneck|friction|so you can|eliminates|replaces)\b/i
+    ) || (metaDescription.trim().length > 36 ? metaDescription.trim().slice(0, 92) : "");
+  const hasProblemLanguage = Boolean(problemSnippet);
+
+  const hasToolsOrStack =
+    /\b(figma|react|next\.js|typescript|python|tailwind|ai|api|sdk|chrome|design system|analytics|postgres|vercel|graphql)\b/i.test(
+      combined
+    );
+
+  return {
+    title: title.trim(),
+    metaDescription: metaDescription.trim(),
+    h1: headings[0] ?? "",
+    headings: headings.slice(0, 12),
+    textSample: cleanText.slice(0, 1800),
+    textLength: cleanText.length,
+    linkCount: links.length,
+    directProjectLinks,
+    hasContact,
+    hasResumeOrDocs,
+    hasMetricsOrNumbers,
+    hasPricingOrAction,
+    hasRoleOrAudience,
+    hasProblemLanguage,
+    hasToolsOrStack,
+    jsonLdTypes,
+    metricSnippet,
+    problemSnippet,
+    roleSnippet,
+    contactHref: contactLink ? `${contactLink.text || contactLink.href}`.slice(0, 52) : "",
+    docsHref: docsLink ? `${docsLink.text || docsLink.href}`.slice(0, 52) : "",
+    actionLabel: actionLink ? String(actionLink.text).slice(0, 40) : "",
+  };
+}
+
+function buildFactsForCategory(category, signals, aiDiscovery) {
+  const hasText = signals.textLength > 80;
+  const hasTitle = signals.title.length > 2 || signals.h1.length > 2;
+  const nameEvidence = (signals.h1 || signals.title).slice(0, 64) || undefined;
+
+  if (category === "portfolio") {
+    return [
+      { label: "Name", found: hasTitle, evidence: hasTitle ? nameEvidence : undefined },
+      {
+        label: "Role",
+        found: hasText && signals.hasRoleOrAudience,
+        evidence: hasText && signals.hasRoleOrAudience ? signals.roleSnippet || signals.jsonLdTypes.join(", ") : undefined,
+      },
+      {
+        label: "Experience",
+        found: hasText && (signals.hasRoleOrAudience || signals.textLength > 400),
+        evidence: hasText ? `${signals.textLength} rendered chars · ${signals.headings.length} headings` : undefined,
+      },
+      {
+        label: "Project",
+        found: hasText && (signals.directProjectLinks >= 2 || signals.hasPricingOrAction),
+        evidence: hasText ? `${signals.directProjectLinks} direct links discovered` : undefined,
+      },
+      {
+        label: "Problem",
+        found: hasText && signals.hasProblemLanguage,
+        evidence: hasText && signals.hasProblemLanguage ? signals.problemSnippet : undefined,
+      },
+      {
+        label: "Result",
+        found: hasText && signals.hasMetricsOrNumbers,
+        evidence: hasText && signals.hasMetricsOrNumbers ? signals.metricSnippet : undefined,
+      },
+      { label: "Applied tools", found: hasText && signals.hasToolsOrStack },
+      {
+        label: "Contact",
+        found: signals.hasContact,
+        evidence: signals.hasContact ? signals.contactHref || "Contact or social link matched" : undefined,
+      },
+      {
+        label: "Résumé",
+        found: signals.hasResumeOrDocs,
+        evidence: signals.hasResumeOrDocs ? signals.docsHref || "Résumé/about link matched" : undefined,
+      },
+    ];
+  }
+
+  if (category === "saas" || category === "webapp") {
+    return [
+      { label: "Product name", found: hasTitle, evidence: hasTitle ? nameEvidence : undefined },
+      {
+        label: "Value proposition",
+        found: hasText && (signals.h1.length > 4 || signals.metaDescription.length > 20),
+        evidence: (signals.metaDescription || signals.h1).slice(0, 80) || undefined,
+      },
+      {
+        label: "Target users",
+        found: hasText && signals.hasRoleOrAudience,
+        evidence: hasText && signals.hasRoleOrAudience ? signals.roleSnippet : undefined,
+      },
+      {
+        label: category === "webapp" ? "Core workflow" : "Core capabilities",
+        found: hasText && signals.headings.length >= 2,
+        evidence: signals.headings.slice(0, 3).join(" · ").slice(0, 80) || undefined,
+      },
+      {
+        label: "Problem solved",
+        found: hasText && signals.hasProblemLanguage,
+        evidence: hasText && signals.hasProblemLanguage ? signals.problemSnippet : undefined,
+      },
+      {
+        label: "Proof / Metrics",
+        found: hasText && signals.hasMetricsOrNumbers,
+        evidence: hasText && signals.hasMetricsOrNumbers ? signals.metricSnippet : undefined,
+      },
+      {
+        label: category === "webapp" ? "Entry / Launch CTA" : "Pricing / CTA",
+        found: hasText && signals.hasPricingOrAction,
+        evidence: hasText && signals.hasPricingOrAction ? signals.actionLabel || "Action path found" : undefined,
+      },
+      {
+        label: "Docs / Support",
+        found: signals.hasResumeOrDocs || signals.hasContact,
+        evidence: signals.docsHref || signals.contactHref || undefined,
+      },
+      {
+        label: "Structured / Agent files",
+        found:
+          signals.jsonLdTypes.length > 0 ||
+          Boolean(aiDiscovery?.hasLlmsTxt) ||
+          signals.directProjectLinks >= 4,
+        evidence: aiDiscovery?.hasLlmsTxt
+          ? "/llms.txt available"
+          : signals.jsonLdTypes.length > 0
+            ? `JSON-LD: ${signals.jsonLdTypes.join(", ")}`
+            : `${signals.directProjectLinks} direct links`,
+      },
+    ];
+  }
+
+  return [
+    { label: "Brand / Name", found: hasTitle, evidence: hasTitle ? nameEvidence : undefined },
+    {
+      label: "Value proposition",
+      found: hasText && (signals.h1.length > 4 || signals.metaDescription.length > 20),
+      evidence: (signals.metaDescription || signals.h1).slice(0, 80) || undefined,
+    },
+    {
+      label: "Target audience",
+      found: hasText && signals.hasRoleOrAudience,
+      evidence: hasText && signals.hasRoleOrAudience ? signals.roleSnippet : undefined,
+    },
+    {
+      label: "Core feature",
+      found: hasText && signals.headings.length >= 2,
+      evidence: signals.headings.slice(0, 3).join(" · ").slice(0, 80) || undefined,
+    },
+    {
+      label: "Problem solved",
+      found: hasText && signals.hasProblemLanguage,
+      evidence: hasText && signals.hasProblemLanguage ? signals.problemSnippet : undefined,
+    },
+    {
+      label: "Proof / Metrics",
+      found: hasText && signals.hasMetricsOrNumbers,
+      evidence: hasText && signals.hasMetricsOrNumbers ? signals.metricSnippet : undefined,
+    },
+    {
+      label: "Pricing / CTA",
+      found: hasText && signals.hasPricingOrAction,
+      evidence: hasText && signals.hasPricingOrAction ? signals.actionLabel || "Primary action matched" : undefined,
+    },
+    { label: "Contact / Support", found: signals.hasContact, evidence: signals.contactHref || undefined },
+    { label: "Direct links", found: signals.directProjectLinks >= 3, evidence: `${signals.directProjectLinks} direct routes` },
+  ];
+}
+
+function buildModeData(key, name, category, signals, reasonTitle, reasonBody, aiDiscovery) {
+  const facts = buildFactsForCategory(category, signals, aiDiscovery);
+  return {
+    key,
+    name,
+    score: facts.filter((f) => f.found).length,
+    total: facts.length,
+    reasonTitle,
+    reasonBody,
+    facts,
+  };
+}
+
+async function extractFromPage(page) {
+  const payload = await page.evaluate(() => {
+    const html = document.documentElement.outerHTML || "";
+    const title = document.title || "";
+    const metaDesc = document.querySelector('meta[name="description"]')?.getAttribute("content") || "";
+    const headings = Array.from(document.querySelectorAll("h1, h2, h3"))
+      .map((el) => (el.textContent || "").replace(/\s+/g, " ").trim())
+      .filter(Boolean);
+    const links = Array.from(document.querySelectorAll("a[href]")).map((a) => ({
+      href: a.getAttribute("href") || "",
+      text: (a.textContent || "").replace(/\s+/g, " ").trim(),
+    }));
+    const visibleText = document.body?.innerText || "";
+    return { html, title, metaDesc, headings, links, visibleText };
+  });
+
+  return analyzeHtmlTextSignals(
+    payload.html,
+    payload.visibleText,
+    payload.title,
+    payload.metaDesc,
+    payload.headings,
+    payload.links
+  );
+}
+
+app.get("/health", (_req, res) => {
+  res.json({
+    ok: true,
+    service: "sitescope-render-worker",
+    timestamp: new Date().toISOString(),
+  });
+});
+
+app.post("/audit", async (req, res) => {
+  if (WORKER_SECRET) {
+    const incoming = req.headers["x-worker-secret"];
+    if (incoming !== WORKER_SECRET) {
+      return res.status(401).json({ error: "Unauthorized worker call." });
+    }
+  }
+
+  const { url, category = "other", focusQuestion = "" } = req.body || {};
+  let normalizedUrl;
+  try {
+    normalizedUrl = validateTargetUrl(url);
+  } catch (err) {
+    return res.status(400).json({ error: err instanceof Error ? err.message : "Invalid URL" });
+  }
+
+  const parsed = new URL(normalizedUrl);
+  const host = parsed.hostname.replace(/^www\./, "");
+  const images = {};
+
+  let rawSignals = analyzeHtmlTextSignals("", "", "", "", [], []);
+  try {
+    const rawRes = await fetch(normalizedUrl, {
+      signal: AbortSignal.timeout(10000),
+      headers: { "User-Agent": "Mozilla/5.0 (compatible; SiteScopeWorker/1.0)" },
+    });
+    const html = await rawRes.text();
+    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const metaMatch = html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)["']/i);
+    const headingMatches = Array.from(html.matchAll(/<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/gi)).map((m) =>
+      m[1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()
+    );
+    const linkMatches = Array.from(html.matchAll(/<a[^>]+href=["']([^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi)).map((m) => ({
+      href: m[1],
+      text: m[2].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(),
+    }));
+    const strippedBody = html
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    rawSignals = analyzeHtmlTextSignals(
+      html,
+      strippedBody,
+      titleMatch?.[1] ?? "",
+      metaMatch?.[1] ?? "",
+      headingMatches.filter(Boolean),
+      linkMatches
+    );
+  } catch {}
+
+  const browser = await chromium.launch({ headless: true });
+
+  try {
+    const noJsContext = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      javaScriptEnabled: false,
+    });
+    const noJsPage = await noJsContext.newPage();
+    let noJsSignals = analyzeHtmlTextSignals("", "", "", "", [], []);
+    try {
+      await noJsPage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 15000 });
+      noJsSignals = await extractFromPage(noJsPage);
+    } catch {} finally {
+      await noJsContext.close();
+    }
+
+    const desktopContext = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      reducedMotion: "reduce",
+    });
+    const page = await desktopContext.newPage();
+
+    const consoleErrors = [];
+    const pageErrors = [];
+    const failedRequests = [];
+    const oversizedImages = [];
+    let totalTransferBytes = 0;
+    let requestCount = 0;
+
+    page.on("console", (msg) => {
+      if (msg.type() === "error" && consoleErrors.length < 8) {
+        const txt = msg.text().replace(/\s+/g, " ").trim().slice(0, 160);
+        if (txt && !consoleErrors.includes(txt)) consoleErrors.push(txt);
+      }
+    });
+    page.on("pageerror", (err) => {
+      if (pageErrors.length < 6) pageErrors.push(err.message.replace(/\s+/g, " ").trim().slice(0, 160));
+    });
+    page.on("response", (response) => {
+      requestCount++;
+      const status = response.status();
+      const reqUrl = response.url();
+      const resourceType = response.request().resourceType();
+      const len = Number(response.headers()["content-length"] || "0");
+      if (Number.isFinite(len) && len > 0) {
+        totalTransferBytes += len;
+        if (resourceType === "image" && len > 450 * 1024 && oversizedImages.length < 6) {
+          oversizedImages.push({ url: reqUrl.slice(0, 120), kb: Math.round(len / 1024) });
+        }
+      }
+      if (status >= 400 && !reqUrl.includes("favicon") && failedRequests.length < 8) {
+        failedRequests.push({ url: reqUrl.slice(0, 120), status, resourceType });
+      }
+    });
+
+    await page.addInitScript(() => {
+      window.__ssLcp = 0;
+      window.__ssCls = 0;
+      try {
+        new PerformanceObserver((list) => {
+          const entries = list.getEntries();
+          const last = entries[entries.length - 1];
+          if (last) window.__ssLcp = Math.round(last.startTime);
+        }).observe({ type: "largest-contentful-paint", buffered: true });
+      } catch {}
+      try {
+        new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) {
+            if (!entry.hadRecentInput && typeof entry.value === "number") {
+              window.__ssCls += entry.value;
+            }
+          }
+        }).observe({ type: "layout-shift", buffered: true });
+      } catch {}
+    });
+
+    const startTime = Date.now();
+    await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
+    await page.waitForTimeout(700);
+    images.desktop1 = await page.screenshot({ type: "jpeg", quality: 82 });
+    const earlyTextLength = await page.evaluate(() => (document.body?.innerText || "").trim().length).catch(() => 0);
+
+    await page.waitForTimeout(1200);
+    images.desktop3 = await page.screenshot({ type: "jpeg", quality: 82 });
+    await page.waitForLoadState("networkidle", { timeout: 6000 }).catch(() => {});
+    const loadTimeMs = Date.now() - startTime;
+    images.desktop10 = await page.screenshot({ type: "jpeg", quality: 85 });
+    images.desktopfull = await page.screenshot({ type: "jpeg", quality: 72, fullPage: true }).catch(() => images.desktop10);
+
+    const renderedSignals = await extractFromPage(page);
+
+    let hasSkipOrOverlay = false;
+    let skipButtonText;
+    const skipBtn = page.locator("button, a").filter({ hasText: /^(skip|skip intro|enter|continue|accept|close|got it)$/i }).first();
+    if (await skipBtn.isVisible().catch(() => false)) {
+      hasSkipOrOverlay = true;
+      skipButtonText = ((await skipBtn.textContent()) || "Skip").trim();
+      await skipBtn.click({ timeout: 2000 }).catch(() => {});
+      await page.waitForTimeout(450);
+    }
+    images.desktopskip = await page.screenshot({ type: "jpeg", quality: 82 });
+
+    const prefersReducedMotionSafe = await page.evaluate(() => {
+      const active = (document.getAnimations?.() ?? []).filter(
+        (a) => a.playState === "running" && a.effect?.getComputedTiming?.()?.iterations === Infinity
+      );
+      return active.length <= 2;
+    });
+
+    await page.evaluate(() => window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.42, 1100), behavior: "instant" }));
+    await page.waitForTimeout(450);
+    images.desktop20 = await page.screenshot({ type: "jpeg", quality: 82 });
+
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+    await page.waitForTimeout(250);
+
+    const workedLabels = [];
+    let focusVisibleCount = 0;
+    for (let i = 0; i < 6; i++) {
+      await page.keyboard.press("Tab").catch(() => {});
+      const info = await page.evaluate(() => {
+        const el = document.activeElement;
+        if (!el || el === document.body) return null;
+        const st = window.getComputedStyle(el);
+        const hasFocusStyle = st.outlineStyle !== "none" || st.boxShadow !== "none";
+        const rawLabel = el.getAttribute("aria-label") || el.textContent?.replace(/\s+/g, " ").trim() || el.tagName;
+        return { label: rawLabel.slice(0, 36), hasFocusStyle };
+      });
+      if (info) {
+        if (info.hasFocusStyle) focusVisibleCount++;
+        if (info.label && !workedLabels.includes(info.label)) workedLabels.push(info.label);
+      }
+    }
+
+    let interactiveSignals = renderedSignals;
+    let escapeClosedModal = null;
+    const journeyPages = [normalizedUrl];
+
+    const trigger = page
+      .locator("main a, main button, article a, [role='button'], section a")
+      .filter({ hasNotText: /^(sign in|log in|login|subscribe|skip)/i })
+      .first();
+    if (await trigger.isVisible().catch(() => false)) {
+      const beforeUrl = page.url();
+      await trigger.click({ timeout: 3000 }).catch(() => {});
+      await page.waitForTimeout(900);
+      if (page.url() !== beforeUrl && !journeyPages.includes(page.url())) journeyPages.push(page.url());
+      images.desktopproject = await page.screenshot({ type: "jpeg", quality: 84 });
+      const hasDialog = await page.locator('[role="dialog"], dialog[open], [aria-modal="true"]').first().isVisible().catch(() => false);
+      if (hasDialog) {
+        await page.keyboard.press("Escape").catch(() => {});
+        await page.waitForTimeout(250);
+        const stillOpen = await page.locator('[role="dialog"], dialog[open], [aria-modal="true"]').first().isVisible().catch(() => false);
+        escapeClosedModal = !stillOpen;
+      }
+      await page.evaluate(() => window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.5, 950), behavior: "instant" }));
+      await page.waitForTimeout(450);
+      images.desktop30 = await page.screenshot({ type: "jpeg", quality: 82 });
+      images.desktopcase = images.desktop30;
+      interactiveSignals = await extractFromPage(page);
+      if (page.url() !== beforeUrl) {
+        await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 15000 }).catch(() => {});
+      }
+    } else {
+      await page.evaluate(() => window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.72, 1600), behavior: "instant" }));
+      await page.waitForTimeout(450);
+      images.desktopproject = images.desktop20;
+      images.desktop30 = await page.screenshot({ type: "jpeg", quality: 82 });
+      images.desktopcase = images.desktop30;
+    }
+
+    const extraAudit = await page.evaluate((baseUrl) => {
+      const nav = performance.getEntriesByType("navigation")[0];
+      const ttfbMs = nav ? Math.max(0, Math.round(nav.responseStart - nav.requestStart)) : 0;
+      const fcpEntry = performance.getEntriesByType("paint").find((p) => p.name === "first-contentful-paint");
+      const fcpMs = fcpEntry ? Math.round(fcpEntry.startTime) : 0;
+      const lcpMs = window.__ssLcp && window.__ssLcp > 0 ? window.__ssLcp : fcpMs;
+      const cls = window.__ssCls ? Math.round(window.__ssCls * 1000) / 1000 : 0;
+
+      const meta = (sel) => document.querySelector(sel)?.getAttribute("content")?.trim() || "";
+      const ogImgRaw = meta('meta[property="og:image"]');
+      let ogImage = ogImgRaw;
+      if (ogImgRaw) {
+        try { ogImage = new URL(ogImgRaw, baseUrl).toString(); } catch {}
+      }
+      const seoOg = {
+        title: document.title?.trim() || "",
+        description: meta('meta[name="description"]'),
+        ogTitle: meta('meta[property="og:title"]'),
+        ogDescription: meta('meta[property="og:description"]'),
+        ogImage,
+        twitterCard: meta('meta[name="twitter:card"]'),
+        canonicalUrl: document.querySelector('link[rel="canonical"]')?.getAttribute("href")?.trim() || "",
+      };
+
+      const imgs = Array.from(document.querySelectorAll("img"));
+      const missingAltImages = imgs.filter((i) => !i.hasAttribute("alt")).length;
+      const brokenImages = imgs
+        .filter((i) => i.complete && i.naturalWidth === 0 && Boolean(i.currentSrc || i.getAttribute("src")))
+        .slice(0, 8)
+        .map((i) => ({ src: (i.currentSrc || i.getAttribute("src") || "").slice(0, 120), alt: (i.getAttribute("alt") || "").slice(0, 60) }));
+
+      const landmarkCount = document.querySelectorAll("main, nav, header, footer, article").length;
+      const h1Count = document.querySelectorAll("h1").length;
+      const headingHierarchyValid = h1Count === 1;
+
+      const uniqueHrefs = Array.from(
+        new Set(Array.from(document.querySelectorAll("a[href]")).map((a) => a.href).filter((h) => h.startsWith("http")))
+      ).slice(0, 8);
+
+      const h1El = document.querySelector("h1");
+      const h1FontSizePx = h1El ? Math.round(parseFloat(window.getComputedStyle(h1El).fontSize) || 0) : 0;
+      const bodyFontSizePx = Math.round(parseFloat(window.getComputedStyle(document.body).fontSize) || 16);
+      const h1BodyRatio = bodyFontSizePx > 0 ? Math.round((h1FontSizePx / bodyFontSizePx) * 100) / 100 : 0;
+
+      const interactiveEls = Array.from(document.querySelectorAll("a, button"));
+      const aboveFoldCtaLabels = interactiveEls
+        .filter((el) => {
+          const r = el.getBoundingClientRect();
+          const txt = (el.innerText || el.getAttribute("aria-label") || "").trim();
+          return r.width > 20 && r.height > 16 && r.top >= 0 && r.top < 850 && txt.length > 1;
+        })
+        .map((el) => (el.innerText || el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().slice(0, 32))
+        .filter(Boolean);
+
+      const navLabels = Array.from(document.querySelectorAll("header a, nav a"))
+        .map((a) => (a.textContent || "").replace(/\s+/g, " ").trim())
+        .filter(Boolean)
+        .slice(0, 8);
+
+      const vw = window.innerWidth || 1440;
+      const vh = window.innerHeight || 900;
+      const boxFor = (el, role, label) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        if (r.width < 10 || r.height < 10 || r.bottom < 0 || r.top > vh) return null;
+        return {
+          role,
+          label: label.slice(0, 40),
+          xPct: Math.max(6, Math.min(94, Math.round(((r.left + r.width / 2) / vw) * 100))),
+          yPct: Math.max(6, Math.min(94, Math.round(((r.top + r.height / 2) / vh) * 100))),
+        };
+      };
+      const elementBoxes = [
+        boxFor(h1El, "h1", h1El?.textContent?.trim() || "Primary heading"),
+        boxFor(document.querySelector("header nav, nav"), "nav", "Top navigation"),
+        boxFor(interactiveEls.find((el) => { const r = el.getBoundingClientRect(); return r.width > 40 && r.height > 24 && r.top > 100 && r.top < 820; }) || null, "cta", aboveFoldCtaLabels[0] || "Primary CTA"),
+        boxFor(document.querySelector("main article, main section:nth-of-type(2), .card") || document.querySelector("main"), "featured", "Featured region"),
+      ].filter(Boolean);
+
+      return {
+        webVitals: { ttfbMs, fcpMs, lcpMs, cls },
+        seoOg,
+        totalImages: imgs.length,
+        missingAltImages,
+        brokenImages,
+        landmarkCount,
+        headingHierarchyValid,
+        uniqueHrefs,
+        uxSignals: {
+          h1FontSizePx,
+          bodyFontSizePx,
+          h1BodyRatio,
+          aboveFoldCtaCount: aboveFoldCtaLabels.length,
+          aboveFoldCtaLabels: Array.from(new Set(aboveFoldCtaLabels)).slice(0, 6),
+          hasLangAttr: Boolean(document.documentElement.getAttribute("lang")?.trim()),
+          hasViewportMeta: Boolean(document.querySelector('meta[name="viewport"]')),
+        },
+        elementBoxes,
+        navLabels,
+      };
+    }, normalizedUrl);
+
+    const brokenLinks = [];
+    const probeTextFile = async (filePath) => {
+      try {
+        const r = await fetch(`${parsed.origin}${filePath}`, { signal: AbortSignal.timeout(2500), redirect: "follow" });
+        return r.ok;
+      } catch {
+        return false;
+      }
+    };
+
+    const [, hasLlmsTxt, hasRobotsTxt, hasSitemapXml] = await Promise.all([
+      Promise.all(
+        extraAudit.uniqueHrefs.map(async (linkUrl) => {
+          try {
+            let lr = await fetch(linkUrl, { method: "HEAD", signal: AbortSignal.timeout(3000), redirect: "follow" });
+            if (lr.status === 405 || lr.status === 403) {
+              lr = await fetch(linkUrl, { method: "GET", signal: AbortSignal.timeout(3000), redirect: "follow" });
+            }
+            if (lr.status >= 400) brokenLinks.push({ url: linkUrl, status: lr.status });
+          } catch {}
+        })
+      ),
+      probeTextFile("/llms.txt"),
+      probeTextFile("/robots.txt"),
+      probeTextFile("/sitemap.xml"),
+    ]);
+
+    const aiDiscovery = {
+      hasLlmsTxt,
+      llmsTxtUrl: hasLlmsTxt ? `${parsed.origin}/llms.txt` : undefined,
+      hasRobotsTxt,
+      hasSitemapXml,
+      jsonLdTypes: renderedSignals.jsonLdTypes,
+      landmarkCount: extraAudit.landmarkCount,
+      headingHierarchyValid: extraAudit.headingHierarchyValid,
+    };
+
+    let axeDesktopViolations = 0;
+    const axeSummary = [];
+    const axeNodeSamples = [];
+    try {
+      const axeD = await new AxeBuilder({ page }).analyze();
+      axeDesktopViolations = axeD.violations.length;
+      for (const v of axeD.violations.slice(0, 6)) {
+        axeSummary.push({ id: v.id, impact: v.impact || "moderate", description: v.help, nodes: v.nodes.length });
+        const fn = v.nodes[0];
+        if (fn && axeNodeSamples.length < 4) {
+          axeNodeSamples.push({ ruleId: v.id, target: String(fn.target?.[0] ?? ""), html: String(fn.html ?? "").slice(0, 140) });
+        }
+      }
+    } catch {}
+    await desktopContext.close();
+
+    const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    const mobilePage = await mobileContext.newPage();
+    await mobilePage.addInitScript(() => {
+      window.__ssMobileLcp = 0;
+      try {
+        new PerformanceObserver((list) => {
+          const last = list.getEntries().at(-1);
+          if (last) window.__ssMobileLcp = Math.round(last.startTime);
+        }).observe({ type: "largest-contentful-paint", buffered: true });
+      } catch {}
+    });
+    const cdp = await mobileContext.newCDPSession(mobilePage).catch(() => null);
+    if (cdp) await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 }).catch(() => {});
+    const mobileStart = Date.now();
+    await mobilePage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
+    await mobilePage.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
+    const mobileElapsedMs = Date.now() - mobileStart;
+    const throttledMobileLcpMs = await mobilePage.evaluate((fb) => {
+      const fcp = performance.getEntriesByType("paint").find((p) => p.name === "first-contentful-paint");
+      return (window.__ssMobileLcp > 0 ? window.__ssMobileLcp : Math.round(fcp?.startTime || 0)) || fb;
+    }, mobileElapsedMs).catch(() => mobileElapsedMs);
+    images.mobile3 = await mobilePage.screenshot({ type: "jpeg", quality: 82 });
+
+    const mobileMetrics = await mobilePage.evaluate(() => {
+      const horizontalOverflow = document.documentElement.scrollWidth > window.innerWidth + 4;
+      const visibleTaps = Array.from(document.querySelectorAll('a, button, [role="button"], input[type="submit"]')).filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && r.top >= 0 && r.top < 1600;
+      });
+      const smallTapTargetCount = visibleTaps.filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width < 44 || r.height < 44;
+      }).length;
+      const smallTextNodes = Array.from(document.querySelectorAll("p, li, span, a")).filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && (el.innerText || "").trim().length >= 4 && parseFloat(window.getComputedStyle(el).fontSize || "16") < 13;
+      }).length;
+      return { horizontalOverflow, smallTapTargetCount, totalTapTargets: visibleTaps.length, smallTextNodes };
+    });
+
+    await mobilePage.evaluate(() => window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.35, 700), behavior: "instant" }));
+    await mobilePage.waitForTimeout(450);
+    images.mobilefolders = await mobilePage.screenshot({ type: "jpeg", quality: 82 });
+    await mobilePage.evaluate(() => window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.7, 1400), behavior: "instant" }));
+    await mobilePage.waitForTimeout(450);
+    images.mobilecase = await mobilePage.screenshot({ type: "jpeg", quality: 82 });
+
+    let axeMobileViolations = 0;
+    const mobileAxeSummary = [];
+    try {
+      const axeM = await new AxeBuilder({ page: mobilePage }).analyze();
+      axeMobileViolations = axeM.violations.length;
+      for (const v of axeM.violations.slice(0, 6)) {
+        mobileAxeSummary.push({ id: v.id, impact: v.impact || "moderate", description: v.help, nodes: v.nodes.length });
+      }
+    } catch {}
+    await mobileContext.close();
+
+    const modes = {
+      raw: buildModeData("raw", "Initial HTML", category, rawSignals, "Content availability", rawSignals.textLength < 250 ? "The raw HTTP response ships minimal body copy." : "The initial HTML includes server-rendered headings and summary copy.", aiDiscovery),
+      nojs: buildModeData("nojs", "Scripts disabled", category, noJsSignals, "Fallback access", noJsSignals.textLength < 150 ? "With JavaScript turned off, core content disappears." : "Core copy and navigation remain readable without client scripts.", aiDiscovery),
+      rendered: buildModeData("rendered", "Loaded page", category, renderedSignals, "Link discovery", renderedSignals.directProjectLinks < 3 ? "Key details depend on in-page clicks rather than direct <a href> routes." : `After scripts execute, ${renderedSignals.directProjectLinks} navigable links and primary headings are exposed.`, aiDiscovery),
+      interactive: buildModeData("interactive", "Interactive browser", category, interactiveSignals, "Shareability", "Navigating into primary links and scrolled sections surfaces the deepest context.", aiDiscovery),
+    };
+
+    const siteTitle = (renderedSignals.h1 || renderedSignals.title.split(/[|\-–—]/)[0]?.trim() || host).slice(0, 64);
+    const imagesBase64 = Object.fromEntries(
+      Object.entries(images).map(([k, buf]) => [k, buf.toString("base64")])
+    );
+
+    res.json({
+      artifacts: {
+        normalizedUrl,
+        host,
+        siteTitle,
+        loadTimeMs,
+        hasSkipOrOverlay,
+        skipButtonText,
+        prefersReducedMotionSafe,
+        horizontalOverflowMobile: mobileMetrics.horizontalOverflow,
+        earlyTextLength,
+        keyboardSummary: { tabStops: workedLabels.length, focusVisibleCount, escapeClosedModal, workedLabels: workedLabels.slice(0, 5) },
+        modes,
+        rawSignals,
+        renderedSignals,
+        interactiveSignals,
+        axeDesktopViolations,
+        axeMobileViolations,
+        axeSummary,
+        mobileAxeSummary,
+        axeNodeSamples,
+        webVitals: { ...extraAudit.webVitals, lcpMs: extraAudit.webVitals.lcpMs || loadTimeMs },
+        seoOg: extraAudit.seoOg,
+        linkHealth: {
+          totalChecked: extraAudit.uniqueHrefs.length,
+          brokenLinks,
+          missingAltImages: extraAudit.missingAltImages,
+          totalImages: extraAudit.totalImages,
+        },
+        uxSignals: extraAudit.uxSignals,
+        mobileMetrics,
+        elementBoxes: extraAudit.elementBoxes,
+        journeyPages,
+        navLabels: extraAudit.navLabels,
+        runtimeHealth: {
+          consoleErrors,
+          pageErrors,
+          failedRequests,
+          brokenImages: extraAudit.brokenImages,
+          oversizedImages,
+          totalTransferKb: Math.round(totalTransferBytes / 1024),
+          requestCount,
+          throttledMobileLcpMs,
+        },
+        aiDiscovery,
+      },
+      imagesBase64,
+    });
+  } catch (error) {
+    res.status(500).json({ error: error instanceof Error ? error.message : "Worker audit error" });
+  } finally {
+    await browser.close();
+  }
+});
+
+app.listen(PORT, () => {
+  console.log(`SiteScope Render Playwright Worker listening on port ${PORT}`);
+});

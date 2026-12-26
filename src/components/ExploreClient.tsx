@@ -21,10 +21,11 @@ const CATEGORIES: Array<{ value: SiteCategory | "all"; label: string }> = [
 export function ExploreClient({ reports, userEmail }: ExploreClientProps) {
   const [category, setCategory] = useState<SiteCategory | "all">("all");
   const [query, setQuery] = useState("");
+  const [sortBy, setSortBy] = useState<"newest" | "grade" | "lcp" | "ai">("newest");
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return reports.filter((r) => {
+    const list = reports.filter((r) => {
       if (category !== "all" && r.siteCategory !== category) return false;
       if (!q) return true;
       return (
@@ -33,7 +34,27 @@ export function ExploreClient({ reports, userEmail }: ExploreClientProps) {
         r.hero.lead.toLowerCase().includes(q)
       );
     });
-  }, [reports, category, query]);
+    const gradeWeight: Record<string, number> = { A: 4, B: 3, C: 2, D: 1 };
+    return [...list].sort((a, b) => {
+      if (sortBy === "grade") {
+        const ga = gradeWeight[a.diagnostics.scores?.grade ?? "C"] ?? 2;
+        const gb = gradeWeight[b.diagnostics.scores?.grade ?? "C"] ?? 2;
+        if (gb !== ga) return gb - ga;
+        return (b.diagnostics.scores?.desktopScore ?? 0) - (a.diagnostics.scores?.desktopScore ?? 0);
+      }
+      if (sortBy === "lcp") {
+        const la = a.diagnostics.webVitals?.lcpMs ?? a.diagnostics.loadTimeMs;
+        const lb = b.diagnostics.webVitals?.lcpMs ?? b.diagnostics.loadTimeMs;
+        return la - lb;
+      }
+      if (sortBy === "ai") {
+        const aa = a.diagnostics.scores?.aiScore ?? a.agents.modes.rendered.score;
+        const ab = b.diagnostics.scores?.aiScore ?? b.agents.modes.rendered.score;
+        return ab - aa;
+      }
+      return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+    });
+  }, [reports, category, query, sortBy]);
 
   return (
     <div className="min-h-screen flex flex-col bg-[#faf9f4] text-[#141b33]">
@@ -86,13 +107,28 @@ export function ExploreClient({ reports, userEmail }: ExploreClientProps) {
             })}
           </div>
 
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search by site or thesis..."
-            className="w-full sm:w-[280px] rounded-full border border-[#cbd0de] bg-[#fffefa] px-4 py-2 text-[13px]"
-          />
+          <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+            <select
+              aria-label="Sort public reviews"
+              value={sortBy}
+              onChange={(e) =>
+                setSortBy(e.target.value as "newest" | "grade" | "lcp" | "ai")
+              }
+              className="rounded-full border border-[#cbd0de] bg-[#fffefa] px-3.5 py-2 text-[13px] text-[#141b33]"
+            >
+              <option value="newest">Sort: Newest</option>
+              <option value="grade">Sort: Highest grade</option>
+              <option value="lcp">Sort: Fastest LCP</option>
+              <option value="ai">Sort: Best AI score</option>
+            </select>
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search by site or thesis..."
+              className="w-full sm:w-[250px] rounded-full border border-[#cbd0de] bg-[#fffefa] px-4 py-2 text-[13px]"
+            />
+          </div>
         </div>
 
         {/* Grid */}

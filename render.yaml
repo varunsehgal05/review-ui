@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: sitescope-audit-worker
+    runtime: docker
+    rootDir: render-worker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: RENDER_WORKER_SECRET
+        generateValue: true

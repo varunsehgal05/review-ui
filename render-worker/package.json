@@ -1,0 +1,14 @@
+{
+  "name": "sitescope-render-worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@axe-core/playwright": "^4.10.0",
+    "express": "^4.21.2",
+    "playwright": "^1.51.1"
+  }
+}

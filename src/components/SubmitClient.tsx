@@ -5,6 +5,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { signIn, signOut } from "next-auth/react";
 import { BrandMark } from "@/components/BrandMark";
+import {
+  signInWithFirebaseGoogle,
+  signOutFirebaseClient,
+} from "@/lib/firebase-client";
 import type {
   ApiKeyRecord,
   ReportData,
@@ -18,6 +22,7 @@ interface SubmitClientProps {
   userName?: string | null;
   isAdmin?: boolean;
   hasGoogleAuth: boolean;
+  hasFirebaseGoogleAuth?: boolean;
   allowDemoAuth?: boolean;
   magicTokenFromUrl?: string;
   callbackUrl?: string;
@@ -45,6 +50,7 @@ export function SubmitClient({
   userName,
   isAdmin = false,
   hasGoogleAuth,
+  hasFirebaseGoogleAuth = false,
   allowDemoAuth = false,
   magicTokenFromUrl,
   callbackUrl,
@@ -67,6 +73,7 @@ export function SubmitClient({
   const [passwordInput, setPasswordInput] = useState("");
   const [quickEmail, setQuickEmail] = useState("varun@sitescope.local");
   const [showQuickPicker, setShowQuickPicker] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
 
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -197,21 +204,52 @@ export function SubmitClient({
   async function handleGoogleSignIn(customEmail?: string) {
     setAuthError(null);
     setAuthBusy(true);
-    if (hasGoogleAuth) {
-      await signIn("google", { callbackUrl: safeCallback || "/submit" });
-      return;
-    }
-    const targetEmail = (customEmail || quickEmail).trim() || "varun@sitescope.local";
-    const res = await signIn("email-link", {
-      mode: "demo-google",
-      demoEmail: targetEmail,
-      redirect: false,
-    });
-    if (res?.error) {
-      setAuthError("Could not sign in with quick account.");
+    try {
+      if (hasGoogleAuth && !customEmail) {
+        await signIn("google", { callbackUrl: safeCallback || "/submit" });
+        return;
+      }
+      if (hasFirebaseGoogleAuth && !customEmail) {
+        const fb = await signInWithFirebaseGoogle();
+        const res = await signIn("firebase", {
+          idToken: fb.idToken,
+          redirect: false,
+        });
+        if (res?.error) {
+          setAuthError("Could not complete Google sign-in session.");
+          setAuthBusy(false);
+          return;
+        }
+        finishSignInRedirect();
+        return;
+      }
+      if (allowDemoAuth) {
+        const targetEmail =
+          (customEmail || quickEmail).trim() || "varun@sitescope.local";
+        const res = await signIn("email-link", {
+          mode: "demo-google",
+          demoEmail: targetEmail,
+          redirect: false,
+        });
+        if (res?.error) {
+          setAuthError("Could not sign in with quick account.");
+          setAuthBusy(false);
+        } else {
+          finishSignInRedirect();
+        }
+        return;
+      }
+      setAuthError("Google sign-in is not enabled in this environment.");
       setAuthBusy(false);
-    } else {
-      finishSignInRedirect();
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Google sign-in was cancelled.";
+      setAuthError(
+        msg.includes("popup-closed")
+          ? "Google sign-in popup was closed before completing."
+          : msg
+      );
+      setAuthBusy(false);
     }
   }
 
@@ -438,7 +476,10 @@ export function SubmitClient({
           {userEmail && (
             <button
               type="button"
-              onClick={() => signOut({ callbackUrl: "/submit" })}
+              onClick={async () => {
+                await signOutFirebaseClient();
+                await signOut({ callbackUrl: "/submit" });
+              }}
               className="text-[#4a5572] hover:text-[#141b33] underline underline-offset-4 cursor-pointer"
             >
               Sign out ({userEmail})
@@ -580,15 +621,24 @@ export function SubmitClient({
                 </div>
 
                 <div className="space-y-1.5">
-                  <label
-                    htmlFor="auth-password"
-                    className="block font-eyebrow text-[#394982]"
-                  >
-                    Password
-                  </label>
+                  <div className="flex items-center justify-between">
+                    <label
+                      htmlFor="auth-password"
+                      className="block font-eyebrow text-[#394982]"
+                    >
+                      Password
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      className="font-mono-meta text-[11px] text-[#4a5572] hover:text-[#141b33] cursor-pointer"
+                    >
+                      {showPassword ? "Hide" : "Show"}
+                    </button>
+                  </div>
                   <input
                     id="auth-password"
-                    type="password"
+                    type={showPassword ? "text" : "password"}
                     required
                     minLength={6}
                     value={passwordInput}
@@ -600,6 +650,11 @@ export function SubmitClient({
                     }
                     className="w-full rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-4 py-3 text-[15px] text-[#141b33] placeholder:text-[#8690a9]"
                   />
+                  {authTab === "register" && passwordInput.length > 0 && passwordInput.length < 6 && (
+                    <p className="font-mono-meta text-[11px] text-[#8a5612]">
+                      Use at least 6 characters ({6 - passwordInput.length} more needed).
+                    </p>
+                  )}
                 </div>
 
                 <button
@@ -630,24 +685,42 @@ export function SubmitClient({
               </div>
             )}
 
-            {(hasGoogleAuth || allowDemoAuth) && (
+            {(hasGoogleAuth || hasFirebaseGoogleAuth || allowDemoAuth) && (
               <>
                 <div className="relative flex items-center py-1">
                   <div className="flex-grow border-t border-[#d4d8e4]" />
                   <span className="mx-3 font-mono-meta text-[11px] uppercase tracking-wider text-[#4a5572]">
-                    or quick continue
+                    or continue with
                   </span>
                   <div className="flex-grow border-t border-[#d4d8e4]" />
                 </div>
 
-                {hasGoogleAuth ? (
+                {hasGoogleAuth || hasFirebaseGoogleAuth ? (
                   <button
                     type="button"
                     disabled={authBusy}
                     onClick={() => handleGoogleSignIn()}
-                    className="w-full rounded-full border border-[#141b33] bg-[#fffefa] px-5 py-3 text-[14px] font-medium text-[#141b33] hover:bg-[#eef1f8] transition-colors cursor-pointer disabled:opacity-60"
+                    className="w-full inline-flex items-center justify-center gap-2.5 rounded-full border border-[#141b33] bg-[#fffefa] px-5 py-3 text-[14px] font-medium text-[#141b33] hover:bg-[#eef1f8] transition-colors cursor-pointer disabled:opacity-60"
                   >
-                    Continue with Google
+                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="#4285F4"
+                        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                      />
+                      <path
+                        fill="#EA4335"
+                        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                      />
+                    </svg>
+                    <span>{authBusy ? "Connecting Google..." : "Continue with Google"}</span>
                   </button>
                 ) : (
                   <div className="space-y-2.5">

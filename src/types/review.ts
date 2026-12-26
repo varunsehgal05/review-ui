@@ -273,6 +273,8 @@ export interface ReportData {
     runtimeHealth?: RuntimeHealthMetrics;
     aiDiscovery?: AiDiscoverySignals;
     recommendedLlmsTxt?: string;
+    workerOrigin?: "render" | "vercel";
+    storageBackend?: "mongodb" | "postgres" | "local";
   };
 }
 

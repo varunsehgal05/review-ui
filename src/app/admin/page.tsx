@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { auth } from "@/lib/auth";
 import { isAdminEmail } from "@/lib/admin";
+import { getCloudStackStatus } from "@/lib/cloud-status";
 import {
   listAllMonitors,
   listAllReports,
@@ -47,11 +48,12 @@ export default async function AdminPage() {
     );
   }
 
-  const [requests, reports, users, monitors] = await Promise.all([
+  const [requests, reports, users, monitors, cloudStatus] = await Promise.all([
     listAllRequests(150),
     listAllReports(150),
     listAllUsers(150),
     listAllMonitors(),
+    getCloudStackStatus(true),
   ]);
 
   return (
@@ -61,6 +63,7 @@ export default async function AdminPage() {
       initialReports={reports}
       initialUsers={users}
       initialMonitors={monitors}
+      cloudStatus={cloudStatus}
     />
   );
 }

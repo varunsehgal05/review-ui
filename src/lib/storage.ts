@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import { neon } from "@neondatabase/serverless";
 import { Redis } from "@upstash/redis";
 import { del, list, put } from "@vercel/blob";
+import { getMongoDb } from "@/lib/mongo";
 import type {
   ApiKeyRecord,
   NoteComment,
@@ -210,6 +211,22 @@ function verifyPasswordHash(password: string, stored: string): boolean {
 
 export async function getUserByEmail(email: string): Promise<StoredUser | null> {
   const normalized = email.trim().toLowerCase();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const doc = await mongo
+      .collection<StoredUser>("sitescope_users")
+      .findOne({ email: normalized });
+    if (doc) {
+      return {
+        email: doc.email,
+        name: doc.name,
+        passwordHash: doc.passwordHash,
+        provider: doc.provider,
+        createdAt: doc.createdAt,
+      };
+    }
+  }
+
   const sql = await ensureSchema();
   if (sql) {
     const rows = (await sql`
@@ -265,6 +282,16 @@ export async function createUserAccount(params: {
     createdAt: new Date().toISOString(),
   };
 
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection("sitescope_users").updateOne(
+      { email: user.email },
+      { $setOnInsert: user },
+      { upsert: true }
+    );
+    return user;
+  }
+
   const sql = await ensureSchema();
   if (sql) {
     await sql`
@@ -299,6 +326,23 @@ export async function upsertOAuthUser(
   provider: string
 ): Promise<void> {
   const normalized = email.trim().toLowerCase();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection("sitescope_users").updateOne(
+      { email: normalized },
+      {
+        $setOnInsert: {
+          email: normalized,
+          name: name || normalized.split("@")[0],
+          provider,
+          createdAt: new Date().toISOString(),
+        },
+      },
+      { upsert: true }
+    );
+    return;
+  }
+
   const sql = await ensureSchema();
   if (sql) {
     await sql`
@@ -332,6 +376,19 @@ export async function upsertOAuthUser(
 
 export async function saveRequest(req: ReviewRequestRecord): Promise<void> {
   const email = req.ownerEmail.trim().toLowerCase();
+  const normalizedReq: ReviewRequestRecord = { ...req, ownerEmail: email };
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo
+      .collection("sitescope_requests")
+      .updateOne(
+        { id: sanitizeId(normalizedReq.id) },
+        { $set: normalizedReq },
+        { upsert: true }
+      );
+    return;
+  }
+
   const sql = await ensureSchema();
   if (sql) {
     await sql`
@@ -356,6 +413,15 @@ export async function saveRequest(req: ReviewRequestRecord): Promise<void> {
 }
 
 export async function getRequest(id: string): Promise<ReviewRequestRecord | null> {
+  const safeId = sanitizeId(id);
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const doc = await mongo
+      .collection<ReviewRequestRecord>("sitescope_requests")
+      .findOne({ id: safeId }, { projection: { _id: 0 } });
+    if (doc) return doc;
+  }
+
   const sql = await ensureSchema();
   if (sql) {
     const rows = (await sql`
@@ -398,6 +464,17 @@ export async function updateRequest(
 
 export async function listRequestsByEmail(email: string): Promise<ReviewRequestRecord[]> {
   const normalized = email.trim().toLowerCase();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const docs = await mongo
+      .collection<ReviewRequestRecord>("sitescope_requests")
+      .find({ ownerEmail: normalized }, { projection: { _id: 0 } })
+      .sort({ createdAt: -1 })
+      .limit(40)
+      .toArray();
+    if (docs.length > 0) return docs;
+  }
+
   const sql = await ensureSchema();
   if (sql) {
     const rows = (await sql`
@@ -457,6 +534,18 @@ export async function saveReport(report: ReportData): Promise<void> {
     sharedWith,
   };
 
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo
+      .collection("sitescope_reports")
+      .updateOne(
+        { slug: sanitizeId(normalizedReport.slug) },
+        { $set: normalizedReport },
+        { upsert: true }
+      );
+    return;
+  }
+
   const sql = await ensureSchema();
   if (sql) {
     await sql`
@@ -493,6 +582,15 @@ export async function saveReport(report: ReportData): Promise<void> {
 }
 
 export async function getReportBySlug(slug: string): Promise<ReportData | null> {
+  const safeSlug = sanitizeId(slug);
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const doc = await mongo
+      .collection<ReportData>("sitescope_reports")
+      .findOne({ slug: safeSlug }, { projection: { _id: 0 } });
+    if (doc) return doc;
+  }
+
   const sql = await ensureSchema();
   if (sql) {
     const rows = (await sql`
@@ -533,24 +631,48 @@ export async function getReportBySlug(slug: string): Promise<ReportData | null> 
 
 export async function listReportsByEmail(email: string): Promise<ReportData[]> {
   const normalized = email.trim().toLowerCase();
+  const mongo = await getMongoDb();
+  const mongoReports = mongo
+    ? await mongo
+        .collection<ReportData>("sitescope_reports")
+        .find({ ownerEmail: normalized }, { projection: { _id: 0 } })
+        .sort({ createdAt: -1 })
+        .limit(40)
+        .toArray()
+    : null;
+
   const sql = await ensureSchema();
+  const pgReports: ReportData[] = sql
+    ? (
+        (await sql`
+          SELECT data, visibility, shared_with
+          FROM sitescope_reports
+          WHERE owner_email = ${normalized}
+          ORDER BY created_at DESC
+          LIMIT 40
+        `) as Array<{
+          data: ReportData;
+          visibility: ReportVisibility;
+          shared_with: string[];
+        }>
+      ).map((row) => ({
+        ...row.data,
+        visibility: row.visibility ?? row.data.visibility ?? "private",
+        sharedWith: row.shared_with ?? row.data.sharedWith ?? [],
+      }))
+    : [];
+
+  if (mongoReports) {
+    const map = new Map<string, ReportData>();
+    for (const r of [...mongoReports, ...pgReports]) {
+      if (!map.has(r.slug)) map.set(r.slug, r);
+    }
+    return Array.from(map.values())
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .slice(0, 40);
+  }
   if (sql) {
-    const rows = (await sql`
-      SELECT data, visibility, shared_with
-      FROM sitescope_reports
-      WHERE owner_email = ${normalized}
-      ORDER BY created_at DESC
-      LIMIT 40
-    `) as Array<{
-      data: ReportData;
-      visibility: ReportVisibility;
-      shared_with: string[];
-    }>;
-    return rows.map((row) => ({
-      ...row.data,
-      visibility: row.visibility ?? row.data.visibility ?? "private",
-      sharedWith: row.shared_with ?? row.data.sharedWith ?? [],
-    }));
+    return pgReports;
   }
 
   const redis = getRedisClient();
@@ -592,6 +714,20 @@ export async function listReportsByEmail(email: string): Promise<ReportData[]> {
 
 export async function listSharedReportsForEmail(email: string): Promise<ReportData[]> {
   const normalized = email.trim().toLowerCase();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const docs = await mongo
+      .collection<ReportData>("sitescope_reports")
+      .find(
+        { ownerEmail: { $ne: normalized }, sharedWith: normalized },
+        { projection: { _id: 0 } }
+      )
+      .sort({ createdAt: -1 })
+      .limit(40)
+      .toArray();
+    if (docs.length > 0) return docs;
+  }
+
   const sql = await ensureSchema();
   if (sql) {
     const rows = (await sql`
@@ -752,6 +888,12 @@ export async function createMagicToken(email: string): Promise<MagicTokenRecord>
     expiresAt: Date.now() + 1000 * 60 * 30,
   };
 
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection("sitescope_magic_tokens").insertOne(record);
+    return record;
+  }
+
   const sql = await ensureSchema();
   if (sql) {
     await sql`
@@ -778,6 +920,17 @@ export async function createMagicToken(email: string): Promise<MagicTokenRecord>
 
 export async function consumeMagicToken(token: string): Promise<string | null> {
   const safeToken = sanitizeId(token);
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const doc = await mongo
+      .collection<MagicTokenRecord>("sitescope_magic_tokens")
+      .findOneAndDelete({ token: safeToken });
+    if (doc) {
+      if (Date.now() > Number(doc.expiresAt)) return null;
+      return doc.email;
+    }
+  }
+
   const sql = await ensureSchema();
   if (sql) {
     const rows = (await sql`
@@ -817,15 +970,35 @@ export async function consumeMagicToken(token: string): Promise<string | null> {
 /* ---------------- Admin Queries & Mutations ---------------- */
 
 export async function listAllRequests(limit = 100): Promise<ReviewRequestRecord[]> {
+  const mongo = await getMongoDb();
+  const mongoReqs = mongo
+    ? await mongo
+        .collection<ReviewRequestRecord>("sitescope_requests")
+        .find({}, { projection: { _id: 0 } })
+        .sort({ createdAt: -1 })
+        .limit(limit)
+        .toArray()
+    : null;
+
   const sql = await ensureSchema();
-  if (sql) {
-    const rows = (await sql`
-      SELECT data FROM sitescope_requests
-      ORDER BY created_at DESC
-      LIMIT ${limit}
-    `) as Array<{ data: ReviewRequestRecord }>;
-    return rows.map((r) => r.data);
+  const pgReqs: ReviewRequestRecord[] = sql
+    ? ((await sql`
+        SELECT data FROM sitescope_requests
+        ORDER BY created_at DESC
+        LIMIT ${limit}
+      `) as Array<{ data: ReviewRequestRecord }>).map((r) => r.data)
+    : [];
+
+  if (mongoReqs) {
+    const map = new Map<string, ReviewRequestRecord>();
+    for (const r of [...mongoReqs, ...pgReqs]) {
+      if (!map.has(r.id)) map.set(r.id, r);
+    }
+    return Array.from(map.values())
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .slice(0, limit);
   }
+  if (sql) return pgReqs;
 
   await ensureDir(REQUESTS_DIR);
   const entries = await fs.readdir(REQUESTS_DIR);
@@ -845,24 +1018,46 @@ export async function listAllRequests(limit = 100): Promise<ReviewRequestRecord[
 }
 
 export async function listAllReports(limit = 100): Promise<ReportData[]> {
+  const mongo = await getMongoDb();
+  const mongoReports = mongo
+    ? await mongo
+        .collection<ReportData>("sitescope_reports")
+        .find({}, { projection: { _id: 0 } })
+        .sort({ createdAt: -1 })
+        .limit(limit)
+        .toArray()
+    : null;
+
   const sql = await ensureSchema();
-  if (sql) {
-    const rows = (await sql`
-      SELECT data, visibility, shared_with
-      FROM sitescope_reports
-      ORDER BY created_at DESC
-      LIMIT ${limit}
-    `) as Array<{
-      data: ReportData;
-      visibility: ReportVisibility;
-      shared_with: string[];
-    }>;
-    return rows.map((row) => ({
-      ...row.data,
-      visibility: row.visibility ?? row.data.visibility ?? "private",
-      sharedWith: row.shared_with ?? row.data.sharedWith ?? [],
-    }));
+  const pgReports: ReportData[] = sql
+    ? (
+        (await sql`
+          SELECT data, visibility, shared_with
+          FROM sitescope_reports
+          ORDER BY created_at DESC
+          LIMIT ${limit}
+        `) as Array<{
+          data: ReportData;
+          visibility: ReportVisibility;
+          shared_with: string[];
+        }>
+      ).map((row) => ({
+        ...row.data,
+        visibility: row.visibility ?? row.data.visibility ?? "private",
+        sharedWith: row.shared_with ?? row.data.sharedWith ?? [],
+      }))
+    : [];
+
+  if (mongoReports) {
+    const map = new Map<string, ReportData>();
+    for (const r of [...mongoReports, ...pgReports]) {
+      if (!map.has(r.slug)) map.set(r.slug, r);
+    }
+    return Array.from(map.values())
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .slice(0, limit);
   }
+  if (sql) return pgReports;
 
   await ensureDir(REPORTS_DIR);
   const entries = await fs.readdir(REPORTS_DIR);
@@ -882,26 +1077,46 @@ export async function listAllReports(limit = 100): Promise<ReportData[]> {
 }
 
 export async function listAllUsers(limit = 100): Promise<StoredUser[]> {
+  const mongo = await getMongoDb();
+  const mongoUsers = mongo
+    ? await mongo
+        .collection<StoredUser>("sitescope_users")
+        .find({}, { projection: { _id: 0, passwordHash: 0 } })
+        .sort({ createdAt: -1 })
+        .limit(limit)
+        .toArray()
+    : null;
+
   const sql = await ensureSchema();
-  if (sql) {
-    const rows = (await sql`
-      SELECT email, name, provider, created_at
-      FROM sitescope_users
-      ORDER BY created_at DESC
-      LIMIT ${limit}
-    `) as Array<{
-      email: string;
-      name: string;
-      provider: string;
-      created_at: string;
-    }>;
-    return rows.map((r) => ({
-      email: r.email,
-      name: r.name,
-      provider: r.provider,
-      createdAt: String(r.created_at),
-    }));
+  const pgUsers: StoredUser[] = sql
+    ? (
+        (await sql`
+          SELECT email, name, provider, created_at
+          FROM sitescope_users
+          ORDER BY created_at DESC
+          LIMIT ${limit}
+        `) as Array<{
+          email: string;
+          name: string;
+          provider: string;
+          created_at: string;
+        }>
+      ).map((r) => ({
+        email: r.email,
+        name: r.name,
+        provider: r.provider,
+        createdAt: String(r.created_at),
+      }))
+    : [];
+
+  if (mongoUsers) {
+    const map = new Map<string, StoredUser>();
+    for (const u of [...mongoUsers, ...pgUsers]) {
+      if (!map.has(u.email)) map.set(u.email, u);
+    }
+    return Array.from(map.values()).slice(0, limit);
   }
+  if (sql) return pgUsers;
 
   await ensureDir(USERS_DIR);
   const entries = await fs.readdir(USERS_DIR);
@@ -928,6 +1143,10 @@ export async function listAllUsers(limit = 100): Promise<StoredUser[]> {
 
 export async function deleteRequestById(id: string): Promise<void> {
   const safeId = sanitizeId(id);
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection("sitescope_requests").deleteOne({ id: safeId });
+  }
   const sql = await ensureSchema();
   if (sql) {
     await sql`DELETE FROM sitescope_requests WHERE id = ${safeId}`;
@@ -951,6 +1170,12 @@ export async function deleteReportBySlug(slug: string): Promise<void> {
     }
   }
 
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection("sitescope_comments").deleteMany({ reportSlug: safeSlug });
+    await mongo.collection("sitescope_reports").deleteOne({ slug: safeSlug });
+  }
+
   const sql = await ensureSchema();
   if (sql) {
     await sql`DELETE FROM sitescope_comments WHERE report_slug = ${safeSlug}`;
@@ -966,6 +1191,14 @@ export async function countRecentRequestsByEmail(
   windowMinutes = 60
 ): Promise<number> {
   const normalized = email.trim().toLowerCase();
+  const cutoff = new Date(Date.now() - windowMinutes * 60 * 1000).toISOString();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    return mongo
+      .collection("sitescope_requests")
+      .countDocuments({ ownerEmail: normalized, createdAt: { $gte: cutoff } });
+  }
+
   const sql = await ensureSchema();
   if (sql) {
     const cutoff = new Date(Date.now() - windowMinutes * 60 * 1000).toISOString();
@@ -985,6 +1218,17 @@ export async function countRecentRequestsByEmail(
 
 export async function listCommentsBySlug(slug: string): Promise<NoteComment[]> {
   const safeSlug = sanitizeId(slug);
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const docs = await mongo
+      .collection<NoteComment>("sitescope_comments")
+      .find({ reportSlug: safeSlug }, { projection: { _id: 0 } })
+      .sort({ createdAt: 1 })
+      .limit(200)
+      .toArray();
+    if (docs.length > 0) return docs;
+  }
+
   const sql = await ensureSchema();
   if (sql) {
     const rows = (await sql`
@@ -1041,6 +1285,12 @@ export async function addNoteComment(params: {
     createdAt: new Date().toISOString(),
   };
 
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection("sitescope_comments").insertOne(comment);
+    return comment;
+  }
+
   const sql = await ensureSchema();
   if (sql) {
     await sql`
@@ -1087,6 +1337,18 @@ export async function saveMonitor(monitor: ScheduledMonitor): Promise<void> {
   const email = monitor.ownerEmail.trim().toLowerCase();
   const normalized: ScheduledMonitor = { ...monitor, ownerEmail: email };
 
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo
+      .collection("sitescope_monitors")
+      .updateOne(
+        { id: sanitizeId(normalized.id) },
+        { $set: normalized },
+        { upsert: true }
+      );
+    return;
+  }
+
   const sql = await ensureSchema();
   if (sql) {
     await sql`
@@ -1107,6 +1369,17 @@ export async function saveMonitor(monitor: ScheduledMonitor): Promise<void> {
 
 export async function listMonitorsByEmail(email: string): Promise<ScheduledMonitor[]> {
   const normalized = email.trim().toLowerCase();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const docs = await mongo
+      .collection<ScheduledMonitor>("sitescope_monitors")
+      .find({ ownerEmail: normalized }, { projection: { _id: 0 } })
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .toArray();
+    if (docs.length > 0) return docs;
+  }
+
   const sql = await ensureSchema();
   if (sql) {
     const rows = (await sql`
@@ -1137,6 +1410,17 @@ export async function listMonitorsByEmail(email: string): Promise<ScheduledMonit
 }
 
 export async function listAllMonitors(): Promise<ScheduledMonitor[]> {
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const docs = await mongo
+      .collection<ScheduledMonitor>("sitescope_monitors")
+      .find({}, { projection: { _id: 0 } })
+      .sort({ createdAt: -1 })
+      .limit(100)
+      .toArray();
+    if (docs.length > 0) return docs;
+  }
+
   const sql = await ensureSchema();
   if (sql) {
     const rows = (await sql`
@@ -1164,6 +1448,10 @@ export async function listAllMonitors(): Promise<ScheduledMonitor[]> {
 
 export async function deleteMonitorById(id: string): Promise<void> {
   const safeId = sanitizeId(id);
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection("sitescope_monitors").deleteOne({ id: safeId });
+  }
   const sql = await ensureSchema();
   if (sql) {
     await sql`DELETE FROM sitescope_monitors WHERE id = ${safeId}`;
@@ -1175,25 +1463,47 @@ export async function deleteMonitorById(id: string): Promise<void> {
 /* ---------------- Public Gallery & API Keys ---------------- */
 
 export async function listPublicReports(limit = 48): Promise<ReportData[]> {
+  const mongo = await getMongoDb();
+  const mongoPub = mongo
+    ? await mongo
+        .collection<ReportData>("sitescope_reports")
+        .find({ visibility: "public" }, { projection: { _id: 0 } })
+        .sort({ createdAt: -1 })
+        .limit(limit)
+        .toArray()
+    : null;
+
   const sql = await ensureSchema();
-  if (sql) {
-    const rows = (await sql`
-      SELECT data, visibility, shared_with
-      FROM sitescope_reports
-      WHERE visibility = 'public'
-      ORDER BY created_at DESC
-      LIMIT ${limit}
-    `) as Array<{
-      data: ReportData;
-      visibility: ReportVisibility;
-      shared_with: string[];
-    }>;
-    return rows.map((row) => ({
-      ...row.data,
-      visibility: row.visibility ?? "public",
-      sharedWith: row.shared_with ?? row.data.sharedWith ?? [],
-    }));
+  const pgPub: ReportData[] = sql
+    ? (
+        (await sql`
+          SELECT data, visibility, shared_with
+          FROM sitescope_reports
+          WHERE visibility = 'public'
+          ORDER BY created_at DESC
+          LIMIT ${limit}
+        `) as Array<{
+          data: ReportData;
+          visibility: ReportVisibility;
+          shared_with: string[];
+        }>
+      ).map((row) => ({
+        ...row.data,
+        visibility: row.visibility ?? "public",
+        sharedWith: row.shared_with ?? row.data.sharedWith ?? [],
+      }))
+    : [];
+
+  if (mongoPub) {
+    const map = new Map<string, ReportData>();
+    for (const r of [...mongoPub, ...pgPub]) {
+      if (!map.has(r.slug)) map.set(r.slug, r);
+    }
+    return Array.from(map.values())
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .slice(0, limit);
   }
+  if (sql) return pgPub;
 
   const all = await listAllReports(limit * 2);
   return all.filter((r) => r.visibility === "public").slice(0, limit);
@@ -1221,6 +1531,13 @@ export async function createApiKey(params: {
     createdAt: new Date().toISOString(),
   };
 
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const stored: StoredApiKey = { ...record, keyHash };
+    await mongo.collection("sitescope_api_keys").insertOne(stored);
+    return { record, rawKey };
+  }
+
   const sql = await ensureSchema();
   if (sql) {
     await sql`
@@ -1242,6 +1559,17 @@ export async function createApiKey(params: {
 
 export async function listApiKeysByEmail(email: string): Promise<ApiKeyRecord[]> {
   const normalized = email.trim().toLowerCase();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const docs = await mongo
+      .collection<StoredApiKey>("sitescope_api_keys")
+      .find({ ownerEmail: normalized }, { projection: { _id: 0, keyHash: 0 } })
+      .sort({ createdAt: -1 })
+      .limit(30)
+      .toArray();
+    if (docs.length > 0) return docs;
+  }
+
   const sql = await ensureSchema();
   if (sql) {
     const rows = (await sql`
@@ -1300,6 +1628,18 @@ export async function verifyApiKey(rawKey: string): Promise<ApiKeyRecord | null>
   if (!trimmed.startsWith("ss_live_")) return null;
   const keyHash = hashApiKey(trimmed);
 
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const doc = await mongo
+      .collection<StoredApiKey>("sitescope_api_keys")
+      .findOneAndUpdate(
+        { keyHash },
+        { $set: { lastUsedAt: new Date().toISOString() } },
+        { returnDocument: "after", projection: { _id: 0, keyHash: 0 } }
+      );
+    if (doc) return doc;
+  }
+
   const sql = await ensureSchema();
   if (sql) {
     const rows = (await sql`
@@ -1357,6 +1697,12 @@ export async function verifyApiKey(rawKey: string): Promise<ApiKeyRecord | null>
 export async function deleteApiKeyById(id: string, ownerEmail: string): Promise<void> {
   const safeId = sanitizeId(id);
   const norm = ownerEmail.trim().toLowerCase();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo
+      .collection("sitescope_api_keys")
+      .deleteOne({ id: safeId, ownerEmail: norm });
+  }
   const sql = await ensureSchema();
   if (sql) {
     await sql`

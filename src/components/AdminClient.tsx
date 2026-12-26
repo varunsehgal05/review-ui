@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { signOut } from "next-auth/react";
 import { BrandMark } from "@/components/BrandMark";
+import type { CloudStackStatus } from "@/lib/cloud-status";
 import type {
   ReportData,
   ReportVisibility,
@@ -20,6 +21,7 @@ interface AdminClientProps {
   initialReports: ReportData[];
   initialUsers: StoredUser[];
   initialMonitors?: ScheduledMonitor[];
+  cloudStatus?: CloudStackStatus;
 }
 
 type DeskTab = "queue" | "reports" | "monitors" | "users";
@@ -47,6 +49,7 @@ export function AdminClient({
   initialReports,
   initialUsers,
   initialMonitors = [],
+  cloudStatus,
 }: AdminClientProps) {
   const [tab, setTab] = useState<DeskTab>("queue");
   const [requests, setRequests] = useState<ReviewRequestRecord[]>(initialRequests);
@@ -398,6 +401,100 @@ export function AdminClient({
             Refresh desk ↻
           </button>
         </div>
+
+        {/* Multi-Cloud Stack Health */}
+        {cloudStatus && (
+          <section className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-4 sm:p-5 space-y-3">
+            <div className="font-eyebrow text-[#394982]">
+              MULTI-CLOUD INFRASTRUCTURE STACK
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[12px] font-mono-meta">
+              <div className="rounded-[10px] border border-[#d4d8e4] bg-[#faf9f4] p-3 flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-semibold text-[#141b33]">Vercel App &amp; Blob</div>
+                  <div className="text-[11px] text-[#4a5572]">
+                    {cloudStatus.vercel.blob ? "Blob storage connected" : "Local images fallback"}
+                  </div>
+                </div>
+                <span className="rounded-full bg-[#e3f2ec] text-[#245c4b] px-2 py-0.5 text-[10px]">
+                  ACTIVE
+                </span>
+              </div>
+
+              <div className="rounded-[10px] border border-[#d4d8e4] bg-[#faf9f4] p-3 flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-semibold text-[#141b33]">MongoDB Atlas</div>
+                  <div className="text-[11px] text-[#4a5572]">
+                    {cloudStatus.mongodb.configured
+                      ? `DB: ${cloudStatus.mongodb.dbName}`
+                      : cloudStatus.postgres.configured
+                        ? "Fallback: Neon Postgres"
+                        : "Local fallback"}
+                  </div>
+                </div>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] ${
+                    cloudStatus.mongodb.configured
+                      ? "bg-[#e3f2ec] text-[#245c4b]"
+                      : "bg-[#fef4d6] text-[#8a5612]"
+                  }`}
+                >
+                  {cloudStatus.mongodb.configured ? "CONNECTED" : "STANDBY"}
+                </span>
+              </div>
+
+              <div className="rounded-[10px] border border-[#d4d8e4] bg-[#faf9f4] p-3 flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-semibold text-[#141b33]">Render Audit Worker</div>
+                  <div className="text-[11px] text-[#4a5572] truncate max-w-[165px]">
+                    {cloudStatus.render.configured
+                      ? cloudStatus.render.workerUrl
+                      : "Vercel Chromium fallback"}
+                  </div>
+                </div>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] ${
+                    cloudStatus.render.configured && cloudStatus.render.healthy
+                      ? "bg-[#e3f2ec] text-[#245c4b]"
+                      : cloudStatus.render.configured
+                        ? "bg-[#fef4d6] text-[#8a5612]"
+                        : "bg-[#eef1f8] text-[#4a5572]"
+                  }`}
+                >
+                  {cloudStatus.render.configured
+                    ? cloudStatus.render.healthy
+                      ? "HEALTHY"
+                      : "WAKING"
+                    : "STANDBY"}
+                </span>
+              </div>
+
+              <div className="rounded-[10px] border border-[#d4d8e4] bg-[#faf9f4] p-3 flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-semibold text-[#141b33]">Firebase Google Auth</div>
+                  <div className="text-[11px] text-[#4a5572]">
+                    {cloudStatus.firebase.configured
+                      ? `Project: ${cloudStatus.firebase.projectId}`
+                      : cloudStatus.googleOAuth.configured
+                        ? "NextAuth Google OAuth"
+                        : "Email & Password active"}
+                  </div>
+                </div>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] ${
+                    cloudStatus.firebase.configured || cloudStatus.googleOAuth.configured
+                      ? "bg-[#e3f2ec] text-[#245c4b]"
+                      : "bg-[#fef4d6] text-[#8a5612]"
+                  }`}
+                >
+                  {cloudStatus.firebase.configured || cloudStatus.googleOAuth.configured
+                    ? "ENABLED"
+                    : "STANDBY"}
+                </span>
+              </div>
+            </div>
+          </section>
+        )}
 
         {/* KPI Cards */}
         <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">

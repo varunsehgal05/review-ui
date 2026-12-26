@@ -1,4 +1,9 @@
-import { allowDemoAuth, auth, hasGoogleAuth } from "@/lib/auth";
+import {
+  allowDemoAuth,
+  auth,
+  hasFirebaseGoogleAuth,
+  hasGoogleAuth,
+} from "@/lib/auth";
 import { isAdminEmail } from "@/lib/admin";
 import {
   listApiKeysByEmail,
@@ -42,6 +47,7 @@ export default async function SubmitPage({
       userName={session?.user?.name ?? null}
       isAdmin={isAdminEmail(email)}
       hasGoogleAuth={hasGoogleAuth}
+      hasFirebaseGoogleAuth={hasFirebaseGoogleAuth}
       allowDemoAuth={allowDemoAuth}
       magicTokenFromUrl={params.magicToken}
       callbackUrl={params.callbackUrl}

@@ -11,6 +11,13 @@ export const hasGoogleAuth = Boolean(
   process.env.AUTH_GOOGLE_ID && process.env.AUTH_GOOGLE_SECRET
 );
 
+export const hasFirebaseGoogleAuth = Boolean(
+  process.env.NEXT_PUBLIC_FIREBASE_API_KEY &&
+    process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID
+);
+
+export const hasAnyGoogleLogin = hasGoogleAuth || hasFirebaseGoogleAuth;
+
 export const hasEmailSmtp = Boolean(process.env.EMAIL_SERVER);
 
 export const allowDemoAuth =
@@ -49,6 +56,52 @@ const providers = [
         email: user.email,
         name: user.name,
       };
+    },
+  }),
+  Credentials({
+    id: "firebase",
+    name: "Firebase Google Sign-In",
+    credentials: {
+      idToken: { label: "Firebase ID Token", type: "text" },
+    },
+    async authorize(credentials) {
+      const apiKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY?.trim();
+      const idToken =
+        typeof credentials?.idToken === "string" ? credentials.idToken.trim() : "";
+      if (!apiKey || !idToken) return null;
+
+      try {
+        const res = await fetch(
+          `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ idToken }),
+            signal: AbortSignal.timeout(8000),
+          }
+        );
+        if (!res.ok) return null;
+        const payload = (await res.json()) as {
+          users?: Array<{
+            localId?: string;
+            email?: string;
+            emailVerified?: boolean;
+            displayName?: string;
+          }>;
+        };
+        const fbUser = payload.users?.[0];
+        const email = fbUser?.email?.trim().toLowerCase();
+        if (!email || !fbUser?.localId) return null;
+        const name = fbUser.displayName?.trim() || email.split("@")[0];
+        await upsertOAuthUser(email, name, "firebase-google");
+        return {
+          id: email,
+          email,
+          name,
+        };
+      } catch {
+        return null;
+      }
     },
   }),
   Credentials({
