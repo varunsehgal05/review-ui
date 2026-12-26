@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { signOut } from "next-auth/react";
 import type {
   AgentModeKey,
@@ -104,7 +105,10 @@ export function ReportView({
   initialComments = [],
   previousReport = null,
 }: ReportViewProps) {
+  const router = useRouter();
   const [activeSection, setActiveSection] = useState<string>("overview");
+  const [deletingReport, setDeletingReport] = useState(false);
+  const [confirmDeleteReport, setConfirmDeleteReport] = useState(false);
 
   const [deviceKey, setDeviceKey] = useState<"desktop" | "skip" | "mobile">("desktop");
   const currentDevice = report.arrival.devices[deviceKey];
@@ -456,6 +460,22 @@ export function ReportView({
     setTimeout(() => setExportStatus(null), 2400);
   }
 
+  async function handleDeleteCurrentReport() {
+    if (report.isPublicSample || (!isOwner && !isAdmin)) return;
+    setDeletingReport(true);
+    try {
+      const res = await fetch(`/api/reviews/${encodeURIComponent(report.id)}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        router.push("/submit");
+        router.refresh();
+      }
+    } finally {
+      setDeletingReport(false);
+    }
+  }
+
   const activeStep = currentDevice.steps[stepIndex] ?? currentDevice.steps[0];
   const activeNote = notesState[activeNoteIndex] ?? notesState[0];
   const activeAgentMode = report.agents.modes[agentMode];
@@ -607,6 +627,42 @@ export function ReportView({
                   >
                     Copy as GitHub Issue
                   </button>
+                  {(isOwner || isAdmin) && !report.isPublicSample && (
+                    <div className="border-t border-[#e5e8f1] mt-1 pt-1">
+                      {confirmDeleteReport ? (
+                        <div className="px-4 py-2 space-y-2">
+                          <div className="font-mono-meta text-[11px] text-[#963c29]">
+                            Delete this report permanently?
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={deletingReport}
+                              onClick={() => void handleDeleteCurrentReport()}
+                              className="rounded-full bg-[#963c29] text-[#faf9f4] px-3 py-1 text-[11px] font-medium cursor-pointer disabled:opacity-60"
+                            >
+                              {deletingReport ? "Deleting…" : "Confirm"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteReport(false)}
+                              className="rounded-full border border-[#cbd0de] px-2.5 py-1 text-[11px] text-[#4a5572] cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteReport(true)}
+                          className="w-full text-left px-4 py-2 text-[#963c29] hover:bg-[#fce8e6] cursor-pointer"
+                        >
+                          Delete report…
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

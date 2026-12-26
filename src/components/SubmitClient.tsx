@@ -121,6 +121,8 @@ export function SubmitClient({
   const [formError, setFormError] = useState<string | null>(null);
   const [monitorNotice, setMonitorNotice] = useState<string | null>(null);
   const [monitorActionId, setMonitorActionId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingReviewId, setDeletingReviewId] = useState<string | null>(null);
 
   // Ephemeral Post-Login Audit Session state (never stored in DB)
   const [useAuthAudit, setUseAuthAudit] = useState(false);
@@ -432,6 +434,31 @@ export function SubmitClient({
       setFormError("Could not submit review request.");
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleDeleteReview(id: string) {
+    setFormError(null);
+    setDeletingReviewId(id);
+    try {
+      const res = await fetch(`/api/reviews/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        setFormError(data.error || "Could not delete review.");
+        return;
+      }
+      setRequests((prev) => prev.filter((r) => r.id !== id));
+      setReports((prev) => prev.filter((r) => r.id !== id));
+      if (activeRequestId === id) {
+        setActiveRequestId(null);
+      }
+      setConfirmDeleteId(null);
+    } catch {
+      setFormError("Network error while deleting review.");
+    } finally {
+      setDeletingReviewId(null);
     }
   }
 
@@ -991,29 +1018,59 @@ export function SubmitClient({
                               </div>
                             </div>
 
-                            {req.status === "Completed" && req.reportSlug && (
-                              <div className="flex items-center gap-2">
-                                <Link
-                                  href={`/r/${req.reportSlug}`}
-                                  className="rounded-full bg-[#141b33] text-[#f5d565] px-3.5 py-1.5 text-[12px] font-medium hover:bg-[#1f2a4d]"
-                                >
-                                  Open report ↗
-                                </Link>
-                                {matchedReport && (
+                            <div className="flex flex-wrap items-center gap-2">
+                              {req.status === "Completed" && req.reportSlug && (
+                                <>
+                                  <Link
+                                    href={`/r/${req.reportSlug}`}
+                                    className="rounded-full bg-[#141b33] text-[#f5d565] px-3.5 py-1.5 text-[12px] font-medium hover:bg-[#1f2a4d]"
+                                  >
+                                    Open report ↗
+                                  </Link>
+                                  {matchedReport && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setUrl(matchedReport.targetUrl);
+                                        setSiteCategory(matchedReport.siteCategory);
+                                        setTargetRole(matchedReport.targetRole);
+                                      }}
+                                      className="rounded-full border border-[#cbd0de] px-3 py-1.5 text-[12px] text-[#141b33] hover:bg-[#eef1f8] cursor-pointer"
+                                    >
+                                      Fill URL
+                                    </button>
+                                  )}
+                                </>
+                              )}
+
+                              {confirmDeleteId === req.id ? (
+                                <div className="flex items-center gap-1.5">
                                   <button
                                     type="button"
-                                    onClick={() => {
-                                      setUrl(matchedReport.targetUrl);
-                                      setSiteCategory(matchedReport.siteCategory);
-                                      setTargetRole(matchedReport.targetRole);
-                                    }}
-                                    className="rounded-full border border-[#cbd0de] px-3 py-1.5 text-[12px] text-[#141b33] hover:bg-[#eef1f8] cursor-pointer"
+                                    disabled={deletingReviewId === req.id}
+                                    onClick={() => void handleDeleteReview(req.id)}
+                                    className="rounded-full bg-[#963c29] text-[#faf9f4] px-3 py-1.5 text-[11px] font-medium cursor-pointer disabled:opacity-60"
                                   >
-                                    Fill URL
+                                    {deletingReviewId === req.id ? "Deleting…" : "Confirm"}
                                   </button>
-                                )}
-                              </div>
-                            )}
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    className="rounded-full border border-[#cbd0de] px-2.5 py-1.5 text-[11px] text-[#4a5572] cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(req.id)}
+                                  className="rounded-full border border-[#e6beb7] px-3 py-1.5 text-[12px] text-[#963c29] hover:bg-[#fce8e6] cursor-pointer transition-colors"
+                                >
+                                  Delete
+                                </button>
+                              )}
+                            </div>
                           </div>
                         );
                       })}
