@@ -654,6 +654,9 @@ export async function generateReportFromAudit(params: {
       axeSummary: artifacts.axeSummary,
       analysisEngine,
       loadTimeMs: artifacts.loadTimeMs,
+      webVitals: artifacts.webVitals,
+      seoOg: artifacts.seoOg,
+      linkHealth: artifacts.linkHealth,
     },
   };
 }

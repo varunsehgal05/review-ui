@@ -5,7 +5,9 @@ import Link from "next/link";
 import { signOut } from "next-auth/react";
 import type {
   AgentModeKey,
+  DesignNote,
   GradeLevel,
+  NoteComment,
   ReportData,
   ReportVisibility,
 } from "@/types/review";
@@ -15,8 +17,11 @@ import { TopographicWaves } from "@/components/TopographicWaves";
 interface ReportViewProps {
   report: ReportData;
   userEmail: string | null;
+  userName?: string | null;
   isOwner: boolean;
   isAdmin?: boolean;
+  initialComments?: NoteComment[];
+  previousReport?: ReportData | null;
 }
 
 const SECTIONS = [
@@ -40,11 +45,64 @@ function GradeBadge({ grade }: { grade: GradeLevel | null }) {
   return <span className="font-semibold text-[#4a5572]">Unverified</span>;
 }
 
+function sumRubric(report: ReportData, platform: "desktop" | "mobile"): number {
+  return report.review.tasks.reduce((sum, row) => {
+    const val = platform === "desktop" ? row.desktopGrade : row.mobileGrade;
+    return sum + (val ?? 0);
+  }, 0);
+}
+
+function buildMarkdownReport(report: ReportData): string {
+  const lines: string[] = [
+    `# SiteScope Review — ${report.siteTitle}`,
+    `- **URL:** ${report.targetUrl}`,
+    `- **Category:** ${report.siteCategory} | **Target Role:** ${report.targetRole}`,
+    `- **Version:** v${report.version}`,
+    "",
+    `## Executive Thesis`,
+    `> ${report.hero.lead}`,
+    "",
+    report.hero.intro,
+    "",
+    `## Human UX Rubric (Desktop ${sumRubric(report, "desktop")}/10 · Mobile ${sumRubric(report, "mobile")}/10)`,
+    ...report.review.tasks.map(
+      (t) =>
+        `- **${t.task}**: Desktop=${t.desktopGrade ?? "?"}/2 (${t.desktopNote}) | Mobile=${t.mobileGrade ?? "?"}/2 (${t.mobileNote})`
+    ),
+    "",
+    `## Five Design Notes`,
+    ...report.review.notes.map(
+      (n) =>
+        `### ${n.index}. ${n.title}${n.resolved ? " (Resolved)" : ""}\n${n.body}\n- **Recommendation:** ${n.recommendation}`
+    ),
+    "",
+    `## AI Readability`,
+    `- Initial HTML: ${report.agents.modes.raw.score}/9`,
+    `- Scripts disabled: ${report.agents.modes.nojs.score}/9`,
+    `- Loaded page: ${report.agents.modes.rendered.score}/9`,
+    `- Interactive browser: ${report.agents.modes.interactive.score}/9`,
+    "",
+    `## Next Steps`,
+    ...report.plan.tasks.map((t) => `- [ ] ${t.label} (${t.tag})`),
+  ];
+
+  if (report.diagnostics.axeSummary.length > 0) {
+    lines.push("", `## Axe-Core Accessibility Findings`);
+    for (const v of report.diagnostics.axeSummary) {
+      lines.push(`- **${v.id}** (${v.impact}, ${v.nodes} nodes): ${v.description}`);
+    }
+  }
+
+  return lines.join("\n");
+}
+
 export function ReportView({
   report,
   userEmail,
   isOwner,
   isAdmin = false,
+  initialComments = [],
+  previousReport = null,
 }: ReportViewProps) {
   const [activeSection, setActiveSection] = useState<string>("overview");
 
@@ -54,12 +112,21 @@ export function ReportView({
     report.arrival.devices.desktop.defaultIndex ?? 0
   );
 
+  const [notesState, setNotesState] = useState<DesignNote[]>(report.review.notes);
   const [activeNoteIndex, setActiveNoteIndex] = useState<number>(0);
   const [stageMode, setStageMode] = useState<"screenshot" | "live">("screenshot");
   const [iframeFailedHint, setIframeFailedHint] = useState(false);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const shareDialogRef = useRef<HTMLDialogElement | null>(null);
   const noteButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  // Version Diff toggle
+  const [showCompare, setShowCompare] = useState(Boolean(previousReport));
+
+  // Comments state
+  const [comments, setComments] = useState<NoteComment[]>(initialComments);
+  const [commentInput, setCommentInput] = useState<Record<string, string>>({});
+  const [commentBusy, setCommentBusy] = useState(false);
 
   // Share state
   const [visibility, setVisibility] = useState<ReportVisibility>(
@@ -69,7 +136,12 @@ export function ReportView({
   const [inviteEmail, setInviteEmail] = useState("");
   const [shareBusy, setShareBusy] = useState(false);
   const [shareError, setShareError] = useState<string | null>(null);
+  const [shareFeedback, setShareFeedback] = useState<string | null>(null);
   const [copiedShareLink, setCopiedShareLink] = useState(false);
+
+  // Export menu
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportStatus, setExportStatus] = useState<string | null>(null);
 
   const [agentMode, setAgentMode] = useState<AgentModeKey>(report.agents.defaultMode);
   const [promptOpen, setPromptOpen] = useState<boolean>(false);
@@ -149,7 +221,7 @@ export function ReportView({
   }
 
   function jumpToNote(noteIdx: number) {
-    const clamped = Math.max(0, Math.min(report.review.notes.length - 1, noteIdx));
+    const clamped = Math.max(0, Math.min(notesState.length - 1, noteIdx));
     setActiveNoteIndex(clamped);
     setStageMode("screenshot");
     window.history.replaceState(null, "", "#review");
@@ -187,6 +259,7 @@ export function ReportView({
     removeEmail?: string;
   }) {
     setShareError(null);
+    setShareFeedback(null);
     setShareBusy(true);
     try {
       const res = await fetch(`/api/reports/${report.slug}/share`, {
@@ -198,6 +271,7 @@ export function ReportView({
         error?: string;
         visibility?: ReportVisibility;
         sharedWith?: string[];
+        emailSent?: boolean;
       };
       if (!res.ok) {
         setShareError(data.error || "Could not update sharing settings.");
@@ -205,7 +279,14 @@ export function ReportView({
       }
       if (data.visibility) setVisibility(data.visibility);
       if (data.sharedWith) setSharedWith(data.sharedWith);
-      if (payload.addEmail) setInviteEmail("");
+      if (payload.addEmail) {
+        setInviteEmail("");
+        setShareFeedback(
+          data.emailSent
+            ? `Invited ${payload.addEmail} and sent email notification.`
+            : `Invited ${payload.addEmail}. They can see it after signing in.`
+        );
+      }
     } catch {
       setShareError("Network error updating sharing settings.");
     } finally {
@@ -213,11 +294,68 @@ export function ReportView({
     }
   }
 
+  async function handleAddComment(noteIndex: string) {
+    const body = (commentInput[noteIndex] || "").trim();
+    if (!body || !userEmail) return;
+    setCommentBusy(true);
+    try {
+      const res = await fetch(`/api/reports/${report.slug}/comments`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ noteIndex, body }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { comment: NoteComment };
+        setComments((prev) => [...prev, data.comment]);
+        setCommentInput((prev) => ({ ...prev, [noteIndex]: "" }));
+      }
+    } finally {
+      setCommentBusy(false);
+    }
+  }
+
+  async function handleToggleResolve(noteIndex: string, current: boolean) {
+    if (!userEmail || report.isPublicSample) return;
+    const nextResolved = !current;
+    setNotesState((prev) =>
+      prev.map((n) =>
+        n.index === noteIndex ? { ...n, resolved: nextResolved } : n
+      )
+    );
+    await fetch(`/api/reports/${report.slug}/comments`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ noteIndex, resolved: nextResolved }),
+    }).catch(() => {});
+  }
+
+  function downloadFile(filename: string, content: string, type: string) {
+    const blob = new Blob([content], { type });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+    setExportOpen(false);
+  }
+
+  async function copyGitHubIssue() {
+    const md = buildMarkdownReport(report);
+    await navigator.clipboard.writeText(md).catch(() => {});
+    setExportStatus("Copied Markdown issue");
+    setExportOpen(false);
+    setTimeout(() => setExportStatus(null), 2400);
+  }
+
   const activeStep = currentDevice.steps[stepIndex] ?? currentDevice.steps[0];
-  const activeNote =
-    report.review.notes[activeNoteIndex] ?? report.review.notes[0];
+  const activeNote = notesState[activeNoteIndex] ?? notesState[0];
   const activeAgentMode = report.agents.modes[agentMode];
   const completedCount = checkedTasks.filter(Boolean).length;
+
+  const vitals = report.diagnostics.webVitals;
+  const seoOg = report.diagnostics.seoOg;
+  const linkHealth = report.diagnostics.linkHealth;
 
   return (
     <div className="min-h-screen bg-[#faf9f4] text-[#141b33]">
@@ -252,7 +390,7 @@ export function ReportView({
             </nav>
           </div>
 
-          <div className="flex items-center gap-3 sm:gap-4 shrink-0 text-[13px]">
+          <div className="flex items-center gap-2.5 sm:gap-3.5 shrink-0 text-[13px] relative">
             {isAdmin && (
               <Link
                 href="/admin"
@@ -263,9 +401,9 @@ export function ReportView({
             )}
             <Link
               href="/submit"
-              className="hidden sm:inline-block text-[#4a5572] hover:text-[#141b33] underline underline-offset-4"
+              className="hidden lg:inline-block text-[#4a5572] hover:text-[#141b33] underline underline-offset-4"
             >
-              Review another site
+              Review another
             </Link>
 
             {userEmail ? (
@@ -303,13 +441,63 @@ export function ReportView({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="rounded-full border border-[#141b33] px-4 py-1.5 font-medium text-[#141b33] hover:bg-[#eef1f8] transition-colors cursor-pointer"
-            >
-              Save PDF
-            </button>
+            {/* Export Dropdown */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setExportOpen((v) => !v)}
+                className="rounded-full border border-[#141b33] px-4 py-1.5 font-medium text-[#141b33] hover:bg-[#eef1f8] transition-colors cursor-pointer"
+              >
+                {exportStatus || "Export ▾"}
+              </button>
+              {exportOpen && (
+                <div className="absolute right-0 mt-2 w-52 rounded-[12px] border border-[#cbd0de] bg-[#fffefa] shadow-xl py-1.5 z-50 text-[13px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportOpen(false);
+                      window.print();
+                    }}
+                    className="w-full text-left px-4 py-2 hover:bg-[#eef1f8] cursor-pointer"
+                  >
+                    Save PDF (Print)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadFile(
+                        `${report.slug}.md`,
+                        buildMarkdownReport(report),
+                        "text/markdown"
+                      )
+                    }
+                    className="w-full text-left px-4 py-2 hover:bg-[#eef1f8] cursor-pointer"
+                  >
+                    Download Markdown (.md)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadFile(
+                        `${report.slug}.json`,
+                        JSON.stringify(report, null, 2),
+                        "application/json"
+                      )
+                    }
+                    className="w-full text-left px-4 py-2 hover:bg-[#eef1f8] cursor-pointer"
+                  >
+                    Download JSON (.json)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void copyGitHubIssue()}
+                    className="w-full text-left px-4 py-2 hover:bg-[#eef1f8] cursor-pointer"
+                  >
+                    Copy as GitHub Issue
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </header>
@@ -338,7 +526,7 @@ export function ReportView({
                 <em className="italic text-[#394982]">{report.siteNameLast}</em>
               </h1>
 
-              <div className="flex flex-wrap items-center gap-4 pt-1">
+              <div className="flex flex-wrap items-center gap-3 pt-1">
                 <a
                   href={report.targetUrl}
                   target="_blank"
@@ -352,13 +540,16 @@ export function ReportView({
                     Shared by {report.ownerEmail}
                   </span>
                 )}
-                {report.previousReportSlug && (
-                  <Link
-                    href={`/r/${report.previousReportSlug}`}
-                    className="font-mono-meta text-[12px] rounded-full bg-[#eef1f8] px-2.5 py-0.5 text-[#394982]"
+                {previousReport && (
+                  <button
+                    type="button"
+                    onClick={() => setShowCompare((v) => !v)}
+                    className="font-mono-meta text-[12px] rounded-full bg-[#141b33] text-[#f5d565] px-3 py-0.5 cursor-pointer"
                   >
-                    v{report.version} · View prior version
-                  </Link>
+                    {showCompare
+                      ? `Hide v${previousReport.version} vs v${report.version}`
+                      : `Compare v${previousReport.version} vs v${report.version}`}
+                  </button>
                 )}
               </div>
             </div>
@@ -487,6 +678,89 @@ export function ReportView({
             </div>
           </div>
         </section>
+
+        {/* VERSION COMPARISON DIFF PANEL (when re-review exists) */}
+        {previousReport && showCompare && (
+          <section className="wrap-editorial pb-12">
+            <div className="rounded-[16px] border border-[#394982] bg-[#eef1f8] p-6 sm:p-8 space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#cbd0de] pb-4">
+                <div>
+                  <p className="font-eyebrow text-[#394982]">
+                    SIDE-BY-SIDE VERSION COMPARISON
+                  </p>
+                  <h2 className="editorial-h2 text-[28px] text-[#141b33]">
+                    v{previousReport.version} → v{report.version} changes
+                  </h2>
+                </div>
+                <Link
+                  href={`/r/${previousReport.slug}`}
+                  className="rounded-full border border-[#141b33] px-4 py-1.5 text-[12px] font-medium text-[#141b33] hover:bg-[#fffefa]"
+                >
+                  Open v{previousReport.version} report ↗
+                </Link>
+              </div>
+
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                {[
+                  {
+                    label: "Desktop UX",
+                    before: `${sumRubric(previousReport, "desktop")}/10`,
+                    after: `${sumRubric(report, "desktop")}/10`,
+                  },
+                  {
+                    label: "Mobile UX",
+                    before: `${sumRubric(previousReport, "mobile")}/10`,
+                    after: `${sumRubric(report, "mobile")}/10`,
+                  },
+                  {
+                    label: "Initial HTML AI",
+                    before: `${previousReport.agents.modes.raw.score}/9`,
+                    after: `${report.agents.modes.raw.score}/9`,
+                  },
+                  {
+                    label: "Desktop Axe issues",
+                    before: String(previousReport.diagnostics.axeDesktopViolations),
+                    after: String(report.diagnostics.axeDesktopViolations),
+                  },
+                ].map((stat) => (
+                  <div
+                    key={stat.label}
+                    className="rounded-[12px] border border-[#cbd0de] bg-[#fffefa] p-4"
+                  >
+                    <div className="font-eyebrow text-[#394982]">{stat.label}</div>
+                    <div className="font-editorial text-[24px] text-[#141b33] mt-1">
+                      <span className="text-[#4a5572]">{stat.before}</span> →{" "}
+                      <span>{stat.after}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <div className="space-y-2">
+                  <div className="font-mono-meta text-[12px] text-[#4a5572]">
+                    BEFORE · v{previousReport.version}
+                  </div>
+                  <img
+                    src={previousReport.hero.heroImage}
+                    alt={`v${previousReport.version} screenshot`}
+                    className="w-full rounded-[10px] border border-[#cbd0de] shadow-xs"
+                  />
+                </div>
+                <div className="space-y-2">
+                  <div className="font-mono-meta text-[12px] text-[#394982] font-semibold">
+                    AFTER · v{report.version}
+                  </div>
+                  <img
+                    src={report.hero.heroImage}
+                    alt={`v${report.version} screenshot`}
+                    className="w-full rounded-[10px] border border-[#394982] shadow-sm"
+                  />
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
 
         {/* 01 / HUMAN REVIEW · MOTION & CONTROL */}
         <section
@@ -759,8 +1033,11 @@ export function ReportView({
               </div>
 
               <div className="lg:col-span-5 divide-y divide-[#d4d8e4] border-t border-b border-[#d4d8e4]">
-                {report.review.notes.map((note, idx) => {
+                {notesState.map((note, idx) => {
                   const isOpen = idx === activeNoteIndex;
+                  const noteComments = comments.filter(
+                    (c) => c.noteIndex === note.index
+                  );
                   return (
                     <div key={note.index} className="print-avoid-break">
                       <button
@@ -775,19 +1052,26 @@ export function ReportView({
                         }}
                         className="w-full py-4 text-left flex items-baseline justify-between gap-4 cursor-pointer group"
                       >
-                        <div className="flex items-baseline gap-3">
+                        <div className="flex items-baseline gap-3 min-w-0">
                           <span className="font-mono-meta text-[12px] text-[#394982]">
                             {note.index}
                           </span>
                           <span
                             className={`font-editorial text-[22px] transition-colors ${
-                              isOpen
-                                ? "text-[#141b33]"
-                                : "text-[#4a5572] group-hover:text-[#141b33]"
+                              note.resolved
+                                ? "line-through text-[#6d7690]"
+                                : isOpen
+                                  ? "text-[#141b33]"
+                                  : "text-[#4a5572] group-hover:text-[#141b33]"
                             }`}
                           >
                             {note.title}
                           </span>
+                          {noteComments.length > 0 && (
+                            <span className="rounded-full bg-[#e8ecf5] px-2 py-0.5 font-mono-meta text-[10px] text-[#394982]">
+                              {noteComments.length}
+                            </span>
+                          )}
                         </div>
                         <span
                           className="no-print font-mono-meta text-[16px] text-[#4a5572]"
@@ -798,11 +1082,89 @@ export function ReportView({
                       </button>
 
                       {isOpen && (
-                        <div className="pb-5 pl-7 space-y-3 text-[15px] leading-[1.6] text-[#4a5572]">
+                        <div className="pb-5 pl-7 space-y-4 text-[15px] leading-[1.6] text-[#4a5572]">
                           <p>{note.body}</p>
                           <p className="text-[#141b33]">
                             <strong>Recommendation:</strong> {note.recommendation}
                           </p>
+
+                          {/* Resolution & Discussion */}
+                          <div className="no-print pt-3 border-t border-[#e5e8f1] space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-mono-meta text-[11px] uppercase tracking-wider text-[#394982]">
+                                Discussion ({noteComments.length})
+                              </span>
+                              {!report.isPublicSample && userEmail && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleToggleResolve(
+                                      note.index,
+                                      Boolean(note.resolved)
+                                    )
+                                  }
+                                  className={`rounded-full px-3 py-1 font-mono-meta text-[11px] border cursor-pointer ${
+                                    note.resolved
+                                      ? "bg-[#e3f2ec] text-[#245c4b] border-[#b7dccd]"
+                                      : "bg-[#faf9f4] text-[#4a5572] border-[#cbd0de] hover:text-[#141b33]"
+                                  }`}
+                                >
+                                  {note.resolved ? "Resolved ✓" : "Mark resolved"}
+                                </button>
+                              )}
+                            </div>
+
+                            {noteComments.length > 0 && (
+                              <div className="space-y-2">
+                                {noteComments.map((c) => (
+                                  <div
+                                    key={c.id}
+                                    className="rounded-[10px] bg-[#eef1f8] px-3.5 py-2.5 text-[13px]"
+                                  >
+                                    <div className="font-mono-meta text-[11px] text-[#394982]">
+                                      {c.authorName} · {c.authorEmail}
+                                    </div>
+                                    <p className="text-[#141b33] mt-0.5">{c.body}</p>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {userEmail ? (
+                              <div className="flex gap-2">
+                                <input
+                                  type="text"
+                                  value={commentInput[note.index] || ""}
+                                  onChange={(e) =>
+                                    setCommentInput((prev) => ({
+                                      ...prev,
+                                      [note.index]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="Add feedback or reply..."
+                                  className="flex-1 rounded-[10px] border border-[#cbd0de] bg-[#fffefa] px-3 py-1.5 text-[13px] text-[#141b33]"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={
+                                    commentBusy ||
+                                    !(commentInput[note.index] || "").trim()
+                                  }
+                                  onClick={() => void handleAddComment(note.index)}
+                                  className="rounded-full bg-[#141b33] text-[#f5d565] px-4 py-1.5 text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                                >
+                                  Post
+                                </button>
+                              </div>
+                            ) : (
+                              <Link
+                                href={`/submit?callbackUrl=${encodeURIComponent(`/r/${report.slug}`)}`}
+                                className="inline-block font-mono-meta text-[11px] text-[#394982] underline underline-offset-4"
+                              >
+                                Sign in to comment on this note ↗
+                              </Link>
+                            )}
+                          </div>
                         </div>
                       )}
                     </div>
@@ -813,12 +1175,12 @@ export function ReportView({
           </div>
         </section>
 
-        {/* 03 / AI READABILITY */}
+        {/* 03 / AI READABILITY + TECHNICAL VITALS & OG CARD */}
         <section
           id="agents"
           className="print-break w-full bg-[#e8ecf5] text-[#141b33] py-20"
         >
-          <div className="wrap-editorial space-y-10">
+          <div className="wrap-editorial space-y-12">
             <div className="max-w-[680px] space-y-3">
               <p className="font-eyebrow text-[#394982]">
                 {report.agents.eyebrow}
@@ -920,6 +1282,106 @@ export function ReportView({
                 </div>
               </div>
             </div>
+
+            {/* Web Vitals, Social Share Card, & Link Health */}
+            {(vitals || seoOg || linkHealth) && (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 pt-4 border-t border-[#cbd0de]">
+                {/* Web Vitals & Link Health */}
+                <div className="lg:col-span-6 rounded-[14px] border border-[#cbd0de] bg-[#faf9f4] p-6 space-y-5">
+                  <div className="font-eyebrow text-[#394982]">
+                    PERFORMANCE &amp; LINK HEALTH
+                  </div>
+
+                  {vitals && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      {[
+                        { label: "TTFB", value: `${vitals.ttfbMs} ms` },
+                        { label: "FCP", value: `${vitals.fcpMs} ms` },
+                        { label: "LCP", value: `${vitals.lcpMs} ms` },
+                        { label: "CLS", value: String(vitals.cls) },
+                      ].map((m) => (
+                        <div
+                          key={m.label}
+                          className="rounded-[10px] border border-[#d4d8e4] bg-[#fffefa] p-3"
+                        >
+                          <div className="font-mono-meta text-[10px] text-[#4a5572]">
+                            {m.label}
+                          </div>
+                          <div className="font-editorial text-[22px] text-[#141b33]">
+                            {m.value}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {linkHealth && (
+                    <div className="space-y-2 text-[13px] text-[#4a5572]">
+                      <div className="flex flex-wrap gap-4 font-mono-meta text-[12px] text-[#141b33]">
+                        <span>
+                          Links checked: {linkHealth.totalChecked} (
+                          {linkHealth.brokenLinks.length} broken)
+                        </span>
+                        <span>
+                          Missing alt tags: {linkHealth.missingAltImages}/
+                          {linkHealth.totalImages}
+                        </span>
+                      </div>
+                      {linkHealth.brokenLinks.length > 0 && (
+                        <ul className="space-y-1 text-[12px] text-[#963c29] font-mono-meta">
+                          {linkHealth.brokenLinks.map((b) => (
+                            <li key={b.url}>
+                              HTTP {b.status}: {b.url}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Social Share Preview Card */}
+                {seoOg && (
+                  <div className="lg:col-span-6 rounded-[14px] border border-[#cbd0de] bg-[#faf9f4] p-6 space-y-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-eyebrow text-[#394982]">
+                        SOCIAL SHARE PREVIEW (OG / TWITTER)
+                      </span>
+                      <span className="font-mono-meta text-[11px] text-[#4a5572]">
+                        {seoOg.twitterCard || "no twitter:card"}
+                      </span>
+                    </div>
+
+                    <div className="rounded-[12px] border border-[#d4d8e4] bg-[#fffefa] overflow-hidden">
+                      {seoOg.ogImage ? (
+                        <img
+                          src={seoOg.ogImage}
+                          alt="OpenGraph preview"
+                          className="w-full h-36 object-cover border-b border-[#d4d8e4]"
+                        />
+                      ) : (
+                        <div className="h-24 bg-[#eef1f8] flex items-center justify-center font-mono-meta text-[12px] text-[#4a5572] border-b border-[#d4d8e4]">
+                          No og:image meta tag detected
+                        </div>
+                      )}
+                      <div className="p-4 space-y-1">
+                        <div className="font-mono-meta text-[11px] uppercase text-[#4a5572]">
+                          {report.siteHost}
+                        </div>
+                        <div className="font-medium text-[15px] text-[#141b33]">
+                          {seoOg.ogTitle || seoOg.title || "Missing title"}
+                        </div>
+                        <p className="text-[13px] text-[#4a5572] line-clamp-2">
+                          {seoOg.ogDescription ||
+                            seoOg.description ||
+                            "Missing meta description / og:description."}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="font-mono-meta text-[12px] text-[#4a5572] pt-2 border-t border-[#cbd0de] flex flex-wrap items-center justify-between gap-3">
               <span>{report.agents.coverageNote}</span>
@@ -1045,7 +1507,7 @@ export function ReportView({
               </div>
               <p className="text-[14px] text-[#4a5572]">
                 Ship your updates and run a versioned follow-up re-review of{" "}
-                {report.siteHost} to compare improvements.
+                {report.siteHost} to compare improvements side by side.
               </p>
             </div>
             <Link
@@ -1088,6 +1550,15 @@ export function ReportView({
               className="rounded-[10px] border border-[#963c29]/30 bg-[#963c29]/5 px-4 py-2.5 text-[13px] text-[#963c29]"
             >
               {shareError}
+            </div>
+          )}
+
+          {shareFeedback && (
+            <div
+              role="status"
+              className="rounded-[10px] border border-[#b7dccd] bg-[#e3f2ec] px-4 py-2.5 text-[13px] text-[#245c4b]"
+            >
+              {shareFeedback}
             </div>
           )}
 

@@ -9,6 +9,7 @@ import type {
   ReportVisibility,
   ReviewRequestRecord,
   ReviewStatus,
+  ScheduledMonitor,
   SiteCategory,
 } from "@/types/review";
 import type { StoredUser } from "@/lib/storage";
@@ -18,9 +19,10 @@ interface AdminClientProps {
   initialRequests: ReviewRequestRecord[];
   initialReports: ReportData[];
   initialUsers: StoredUser[];
+  initialMonitors?: ScheduledMonitor[];
 }
 
-type DeskTab = "queue" | "reports" | "users";
+type DeskTab = "queue" | "reports" | "monitors" | "users";
 
 function StatusPill({ status }: { status: ReviewStatus }) {
   const styles: Record<ReviewStatus, string> = {
@@ -44,11 +46,13 @@ export function AdminClient({
   initialRequests,
   initialReports,
   initialUsers,
+  initialMonitors = [],
 }: AdminClientProps) {
   const [tab, setTab] = useState<DeskTab>("queue");
   const [requests, setRequests] = useState<ReviewRequestRecord[]>(initialRequests);
   const [reports, setReports] = useState<ReportData[]>(initialReports);
-  const [users, setUsers] = useState<StoredUser[]>(initialUsers);
+  const [users] = useState<StoredUser[]>(initialUsers);
+  const [monitors, setMonitors] = useState<ScheduledMonitor[]>(initialMonitors);
 
   const [statusFilter, setStatusFilter] = useState<ReviewStatus | "All">("All");
   const [searchQuery, setSearchQuery] = useState("");
@@ -72,8 +76,17 @@ export function AdminClient({
   const [editSharedCsv, setEditSharedCsv] = useState("");
   const [editPromptText, setEditPromptText] = useState("");
   const [editNotes, setEditNotes] = useState<
-    Array<{ index: string; title: string; body: string; recommendation: string }>
+    Array<{
+      index: string;
+      title: string;
+      body: string;
+      recommendation: string;
+      pinX: number;
+      pinY: number;
+      image: string;
+    }>
   >([]);
+  const [activeStudioPinIdx, setActiveStudioPinIdx] = useState(0);
   const [savingStudio, setSavingStudio] = useState(false);
   const [studioStatus, setStudioStatus] = useState<string | null>(null);
 
@@ -95,7 +108,6 @@ export function AdminClient({
         };
         setRequests(data.requests);
         setReports(data.reports);
-        setUsers(data.users);
       } catch {
         // ignore
       }
@@ -113,7 +125,6 @@ export function AdminClient({
     };
     setRequests(data.requests);
     setReports(data.reports);
-    setUsers(data.users);
   }
 
   function openStudio(report: ReportData) {
@@ -125,15 +136,58 @@ export function AdminClient({
     setEditSharedCsv((report.sharedWith ?? []).join(", "));
     setEditPromptText(report.prompt.promptText);
     setEditNotes(
-      report.review.notes.map((n) => ({
+      report.review.notes.map((n, idx) => ({
         index: n.index,
         title: n.title,
         body: n.body,
         recommendation: n.recommendation,
+        pinX: n.pins[0]?.x ?? 30 + idx * 12,
+        pinY: n.pins[0]?.y ?? 30 + idx * 8,
+        image: n.image,
       }))
     );
+    setActiveStudioPinIdx(0);
     setStudioStatus(null);
     studioRef.current?.showModal();
+  }
+
+  async function toggleMonitor(id: string, enabled: boolean) {
+    const res = await fetch("/api/monitors", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, enabled }),
+    });
+    if (res.ok) {
+      setMonitors((prev) =>
+        prev.map((m) => (m.id === id ? { ...m, enabled } : m))
+      );
+    }
+  }
+
+  async function runMonitorNow(id: string) {
+    setBusyId(id);
+    try {
+      const res = await fetch("/api/monitors", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, runNow: true }),
+      });
+      if (res.ok) {
+        await refreshOverview();
+        setTab("queue");
+      }
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function deleteMonitor(id: string) {
+    const res = await fetch(`/api/monitors?id=${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+    if (res.ok) {
+      setMonitors((prev) => prev.filter((m) => m.id !== id));
+    }
   }
 
   async function saveStudio(e: React.FormEvent) {
@@ -503,6 +557,7 @@ export function AdminClient({
                 [
                   { key: "queue", label: `Queue (${requests.length})` },
                   { key: "reports", label: `Reports & Studio (${reports.length})` },
+                  { key: "monitors", label: `Monitors (${monitors.length})` },
                   { key: "users", label: `Users (${users.length})` },
                 ] as const
               ).map((item) => {
@@ -714,6 +769,80 @@ export function AdminClient({
             </div>
           )}
 
+          {/* TAB 2.5: MONITORS */}
+          {tab === "monitors" && (
+            <div className="space-y-3">
+              {monitors.length === 0 ? (
+                <p className="text-[14px] text-[#4a5572] py-6">
+                  No scheduled monitors created yet. Users can add daily or
+                  weekly monitors from the Submit desk.
+                </p>
+              ) : (
+                monitors.map((m) => (
+                  <div
+                    key={m.id}
+                    className="rounded-[12px] border border-[#d4d8e4] bg-[#fffefa] p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium text-[15px] text-[#141b33]">
+                          {m.url}
+                        </span>
+                        <span className="rounded-full bg-[#e8ecf5] px-2.5 py-0.5 font-mono-meta text-[11px] uppercase text-[#394982]">
+                          {m.frequency}
+                        </span>
+                        <span className="font-mono-meta text-[11px] text-[#4a5572]">
+                          {m.enabled ? "Active" : "Paused"}
+                        </span>
+                      </div>
+                      <div className="font-mono-meta text-[12px] text-[#4a5572]">
+                        Owner: {m.ownerEmail} ·{" "}
+                        {m.lastRunAt
+                          ? `Last run: ${new Date(m.lastRunAt).toLocaleDateString()}`
+                          : "Never run yet"}
+                        {typeof m.lastAxeCount === "number"
+                          ? ` · Last axe: ${m.lastAxeCount}`
+                          : ""}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {m.lastReportSlug && (
+                        <Link
+                          href={`/r/${m.lastReportSlug}`}
+                          className="rounded-full bg-[#141b33] text-[#f5d565] px-3.5 py-1.5 text-[12px] font-medium"
+                        >
+                          Last report ↗
+                        </Link>
+                      )}
+                      <button
+                        type="button"
+                        disabled={busyId === m.id}
+                        onClick={() => void runMonitorNow(m.id)}
+                        className="rounded-full border border-[#394982] px-3.5 py-1.5 text-[12px] font-medium text-[#394982] hover:bg-[#eef1f8] cursor-pointer"
+                      >
+                        Run now ↻
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void toggleMonitor(m.id, !m.enabled)}
+                        className="rounded-full border border-[#cbd0de] px-3 py-1.5 text-[12px] cursor-pointer"
+                      >
+                        {m.enabled ? "Pause" : "Resume"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void deleteMonitor(m.id)}
+                        className="rounded-full border border-[#e6beb7] px-3 py-1.5 text-[12px] text-[#963c29] cursor-pointer"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
           {/* TAB 3: USERS */}
           {tab === "users" && (
             <div className="overflow-x-auto border border-[#d4d8e4] rounded-[12px] bg-[#fffefa]">
@@ -890,6 +1019,84 @@ export function AdminClient({
                 </ul>
               )}
             </div>
+
+            {/* Visual Click-to-Pin Editor */}
+            {editNotes[activeStudioPinIdx] && (
+              <div className="rounded-[12px] border border-[#cbd0de] bg-[#eef1f8] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-eyebrow text-[#394982]">
+                    VISUAL PIN PLACEMENT (CLICK SCREENSHOT TO MOVE PIN{" "}
+                    {activeStudioPinIdx + 1})
+                  </span>
+                  <div className="flex gap-1.5">
+                    {editNotes.map((n, idx) => (
+                      <button
+                        key={n.index}
+                        type="button"
+                        onClick={() => setActiveStudioPinIdx(idx)}
+                        className={`rounded-full px-2.5 py-0.5 font-mono-meta text-[11px] cursor-pointer ${
+                          idx === activeStudioPinIdx
+                            ? "bg-[#141b33] text-[#f5d565]"
+                            : "bg-[#fffefa] border border-[#cbd0de] text-[#4a5572]"
+                        }`}
+                      >
+                        Pin {idx + 1}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div
+                  role="button"
+                  tabIndex={0}
+                  aria-label="Click screenshot to reposition active pin"
+                  onClick={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const x = Math.max(
+                      5,
+                      Math.min(
+                        95,
+                        Math.round(((e.clientX - rect.left) / rect.width) * 100)
+                      )
+                    );
+                    const y = Math.max(
+                      5,
+                      Math.min(
+                        95,
+                        Math.round(((e.clientY - rect.top) / rect.height) * 100)
+                      )
+                    );
+                    setEditNotes((prev) =>
+                      prev.map((item, i) =>
+                        i === activeStudioPinIdx ? { ...item, pinX: x, pinY: y } : item
+                      )
+                    );
+                  }}
+                  className="relative rounded-[10px] overflow-hidden border border-[#cbd0de] cursor-crosshair bg-[#fffefa]"
+                >
+                  <img
+                    src={editNotes[activeStudioPinIdx].image}
+                    alt="Studio pin editor"
+                    className="w-full h-auto block select-none pointer-events-none"
+                  />
+                  <span
+                    style={{
+                      left: `${editNotes[activeStudioPinIdx].pinX}%`,
+                      top: `${editNotes[activeStudioPinIdx].pinY}%`,
+                    }}
+                    className="absolute -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-[#f5d565] text-[#141b33] ring-3 ring-[#ea734b] font-mono-meta text-[13px] font-bold shadow-lg flex items-center justify-center pointer-events-none"
+                  >
+                    {activeStudioPinIdx + 1}
+                  </span>
+                </div>
+
+                <div className="font-mono-meta text-[11px] text-[#4a5572]">
+                  Active: Note {editNotes[activeStudioPinIdx].index} (x:{" "}
+                  {editNotes[activeStudioPinIdx].pinX}%, y:{" "}
+                  {editNotes[activeStudioPinIdx].pinY}%)
+                </div>
+              </div>
+            )}
 
             {/* 5 Design Notes */}
             <div className="space-y-3">

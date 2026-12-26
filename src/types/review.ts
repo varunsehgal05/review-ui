@@ -1,10 +1,17 @@
 export type SiteCategory = "portfolio" | "saas" | "landing" | "webapp" | "other";
 
-export type ReviewStatus = "New" | "Reviewing" | "Completed" | "Failed" | "Declined";
+export type ReviewStatus =
+  | "New"
+  | "Reviewing"
+  | "Completed"
+  | "Failed"
+  | "Declined";
 
 export type GradeLevel = 0 | 1 | 2;
 
 export type AgentModeKey = "raw" | "nojs" | "rendered" | "interactive";
+
+export type ReportVisibility = "private" | "authenticated" | "public";
 
 export interface PinPoint {
   number: number;
@@ -44,6 +51,7 @@ export interface DesignNote {
   figureLabel: string;
   image: string;
   pins: PinPoint[];
+  resolved?: boolean;
 }
 
 export interface AgentFact {
@@ -74,7 +82,53 @@ export interface AxeViolationSummary {
   nodes: number;
 }
 
-export type ReportVisibility = "private" | "authenticated" | "public";
+export interface WebVitalsMetrics {
+  ttfbMs: number;
+  fcpMs: number;
+  lcpMs: number;
+  cls: number;
+}
+
+export interface SeoOgMetadata {
+  title: string;
+  description: string;
+  ogTitle: string;
+  ogDescription: string;
+  ogImage: string;
+  twitterCard: string;
+  canonicalUrl: string;
+}
+
+export interface LinkHealthMetrics {
+  totalChecked: number;
+  brokenLinks: Array<{ url: string; status: number }>;
+  missingAltImages: number;
+  totalImages: number;
+}
+
+export interface NoteComment {
+  id: string;
+  reportSlug: string;
+  noteIndex: string;
+  authorEmail: string;
+  authorName: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface ScheduledMonitor {
+  id: string;
+  ownerEmail: string;
+  url: string;
+  siteCategory: SiteCategory;
+  targetRole: string;
+  frequency: "daily" | "weekly";
+  enabled: boolean;
+  lastRunAt?: string;
+  lastReportSlug?: string;
+  lastAxeCount?: number;
+  createdAt: string;
+}
 
 export interface ReportData {
   id: string;
@@ -151,6 +205,9 @@ export interface ReportData {
     axeSummary: AxeViolationSummary[];
     analysisEngine: "gemini" | "openai" | "heuristic" | "sample";
     loadTimeMs: number;
+    webVitals?: WebVitalsMetrics;
+    seoOg?: SeoOgMetadata;
+    linkHealth?: LinkHealthMetrics;
   };
 }
 

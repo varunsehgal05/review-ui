@@ -6,7 +6,10 @@ import type {
   AgentModeData,
   AgentModeKey,
   AxeViolationSummary,
+  LinkHealthMetrics,
+  SeoOgMetadata,
   SiteCategory,
+  WebVitalsMetrics,
 } from "@/types/review";
 
 export interface ExtractedFactsSignals {
@@ -50,6 +53,9 @@ export interface AuditArtifacts {
   axeDesktopViolations: number;
   axeMobileViolations: number;
   axeSummary: AxeViolationSummary[];
+  webVitals: WebVitalsMetrics;
+  seoOg: SeoOgMetadata;
+  linkHealth: LinkHealthMetrics;
 }
 
 export function validateTargetUrl(rawUrl: string): string {
@@ -478,6 +484,119 @@ export async function runPlaywrightAudit(
       images.desktopcase = images.desktop30;
     }
 
+    // Collect Web Vitals, SEO/OG metadata, and image alt / link candidates
+    const extraAudit = await page.evaluate((baseUrl) => {
+      const nav = performance.getEntriesByType("navigation")[0] as
+        | PerformanceNavigationTiming
+        | undefined;
+      const ttfbMs = nav
+        ? Math.max(0, Math.round(nav.responseStart - nav.requestStart))
+        : 0;
+      const paints = performance.getEntriesByType("paint");
+      const fcpEntry = paints.find((p) => p.name === "first-contentful-paint");
+      const fcpMs = fcpEntry ? Math.round(fcpEntry.startTime) : 0;
+
+      const lcpEntries = performance.getEntriesByType(
+        "largest-contentful-paint"
+      ) as PerformanceEntry[];
+      const lastLcp = lcpEntries[lcpEntries.length - 1];
+      const lcpMs = lastLcp ? Math.round(lastLcp.startTime) : fcpMs;
+
+      let cls = 0;
+      try {
+        const shifts = performance.getEntriesByType("layout-shift") as Array<
+          PerformanceEntry & { value?: number; hadRecentInput?: boolean }
+        >;
+        for (const s of shifts) {
+          if (!s.hadRecentInput && typeof s.value === "number") cls += s.value;
+        }
+      } catch {
+        cls = 0;
+      }
+
+      const meta = (selector: string) =>
+        document.querySelector(selector)?.getAttribute("content")?.trim() || "";
+      const ogImgRaw = meta('meta[property="og:image"]');
+      let ogImage = ogImgRaw;
+      if (ogImgRaw) {
+        try {
+          ogImage = new URL(ogImgRaw, baseUrl).toString();
+        } catch {
+          ogImage = ogImgRaw;
+        }
+      }
+
+      const seoOg = {
+        title: document.title?.trim() || "",
+        description: meta('meta[name="description"]'),
+        ogTitle: meta('meta[property="og:title"]'),
+        ogDescription: meta('meta[property="og:description"]'),
+        ogImage,
+        twitterCard: meta('meta[name="twitter:card"]'),
+        canonicalUrl:
+          document
+            .querySelector('link[rel="canonical"]')
+            ?.getAttribute("href")
+            ?.trim() || "",
+      };
+
+      const imgs = Array.from(document.querySelectorAll("img"));
+      const missingAltImages = imgs.filter(
+        (img) => !img.hasAttribute("alt")
+      ).length;
+
+      const hrefs = Array.from(document.querySelectorAll("a[href]"))
+        .map((a) => (a as HTMLAnchorElement).href)
+        .filter((h) => h.startsWith("http://") || h.startsWith("https://"));
+      const uniqueHrefs = Array.from(new Set(hrefs)).slice(0, 8);
+
+      return {
+        webVitals: {
+          ttfbMs,
+          fcpMs,
+          lcpMs,
+          cls: Math.round(cls * 1000) / 1000,
+        },
+        seoOg,
+        totalImages: imgs.length,
+        missingAltImages,
+        uniqueHrefs,
+      };
+    }, normalizedUrl);
+
+    // Check up to 8 sampled links for 404/5xx
+    const brokenLinks: Array<{ url: string; status: number }> = [];
+    await Promise.all(
+      extraAudit.uniqueHrefs.map(async (linkUrl) => {
+        try {
+          let res = await fetch(linkUrl, {
+            method: "HEAD",
+            signal: AbortSignal.timeout(3000),
+            redirect: "follow",
+          });
+          if (res.status === 405 || res.status === 403) {
+            res = await fetch(linkUrl, {
+              method: "GET",
+              signal: AbortSignal.timeout(3000),
+              redirect: "follow",
+            });
+          }
+          if (res.status >= 400) {
+            brokenLinks.push({ url: linkUrl, status: res.status });
+          }
+        } catch {
+          // ignore transient timeouts on third-party social links
+        }
+      })
+    );
+
+    const linkHealth: LinkHealthMetrics = {
+      totalChecked: extraAudit.uniqueHrefs.length,
+      brokenLinks,
+      missingAltImages: extraAudit.missingAltImages,
+      totalImages: extraAudit.totalImages,
+    };
+
     // Run axe-core on Desktop
     await onStage?.("Running accessibility & contrast diagnostics");
     let axeDesktopViolations = 0;
@@ -605,6 +724,12 @@ export async function runPlaywrightAudit(
       axeDesktopViolations,
       axeMobileViolations,
       axeSummary,
+      webVitals: {
+        ...extraAudit.webVitals,
+        lcpMs: extraAudit.webVitals.lcpMs || loadTimeMs,
+      },
+      seoOg: extraAudit.seoOg,
+      linkHealth,
     };
   } finally {
     await browser.close();

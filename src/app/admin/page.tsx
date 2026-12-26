@@ -2,6 +2,7 @@ import Link from "next/link";
 import { auth } from "@/lib/auth";
 import { isAdminEmail } from "@/lib/admin";
 import {
+  listAllMonitors,
   listAllReports,
   listAllRequests,
   listAllUsers,
@@ -46,10 +47,11 @@ export default async function AdminPage() {
     );
   }
 
-  const [requests, reports, users] = await Promise.all([
+  const [requests, reports, users, monitors] = await Promise.all([
     listAllRequests(150),
     listAllReports(150),
     listAllUsers(150),
+    listAllMonitors(),
   ]);
 
   return (
@@ -58,6 +60,7 @@ export default async function AdminPage() {
       initialRequests={requests}
       initialReports={reports}
       initialUsers={users}
+      initialMonitors={monitors}
     />
   );
 }

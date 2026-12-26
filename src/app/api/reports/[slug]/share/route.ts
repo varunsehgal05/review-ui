@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
+import { isEmailDeliveryConfigured, sendNotificationEmail } from "@/lib/mailer";
 import { getReportBySlug, updateReportSharing } from "@/lib/storage";
 import type { ReportVisibility } from "@/types/review";
 
@@ -77,10 +78,25 @@ export async function POST(
       return NextResponse.json({ error: "Could not update sharing." }, { status: 500 });
     }
 
+    let emailSent = false;
+    if (body.addEmail && isEmailDeliveryConfigured) {
+      const origin =
+        request.headers.get("origin") ||
+        process.env.AUTH_URL ||
+        "http://localhost:3000";
+      const result = await sendNotificationEmail({
+        to: body.addEmail.trim().toLowerCase(),
+        subject: `${email} shared a SiteScope review with you`,
+        text: `${email} invited you to view the SiteScope review for ${updated.siteTitle} (${updated.targetUrl}).\n\nOpen report: ${origin}/r/${updated.slug}`,
+      });
+      emailSent = result.sent;
+    }
+
     return NextResponse.json({
       slug: updated.slug,
       visibility: updated.visibility ?? "private",
       sharedWith: updated.sharedWith ?? [],
+      emailSent,
     });
   } catch {
     return NextResponse.json(

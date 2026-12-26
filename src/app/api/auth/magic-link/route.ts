@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { createMagicToken } from "@/lib/storage";
-import { hasEmailSmtp } from "@/lib/auth";
+import { isEmailDeliveryConfigured, sendNotificationEmail } from "@/lib/mailer";
 
 export async function POST(request: Request) {
   try {
@@ -28,13 +28,23 @@ export async function POST(request: Request) {
         : "";
     const magicUrl = `${origin}/submit?magicToken=${record.token}${cbParam}`;
 
+    let emailSent = false;
+    if (isEmailDeliveryConfigured) {
+      const result = await sendNotificationEmail({
+        to: email,
+        subject: "Your SiteScope sign-in link",
+        text: `Click to sign in to SiteScope:\n\n${magicUrl}\n\nThis link expires in 30 minutes.`,
+      });
+      emailSent = result.sent;
+    }
+
     return NextResponse.json({
       ok: true,
       email,
-      smtpConfigured: hasEmailSmtp,
-      devLink: hasEmailSmtp ? undefined : magicUrl,
-      message: hasEmailSmtp
-        ? `Sign-in link sent to ${email}.`
+      smtpConfigured: emailSent,
+      devLink: emailSent ? undefined : magicUrl,
+      message: emailSent
+        ? `Sign-in link sent to ${email}. Check your inbox.`
         : `Magic sign-in link ready for ${email}. Click below to verify and sign in.`,
     });
   } catch {

@@ -385,6 +385,27 @@ Acceptance and delivery
     ],
     analysisEngine: "sample",
     loadTimeMs: 2450,
+    webVitals: {
+      ttfbMs: 185,
+      fcpMs: 640,
+      lcpMs: 1890,
+      cls: 0.02,
+    },
+    seoOg: {
+      title: "Varun Sehgal — Product Designer",
+      description: "Designing intuitive web apps & modern interfaces.",
+      ogTitle: "Varun Sehgal — Product Designer",
+      ogDescription: "Selected product design work, design systems, and shipped web apps.",
+      ogImage: "/api/images/sample/desktop10",
+      twitterCard: "summary_large_image",
+      canonicalUrl: "https://varunsehgal.runs-on.dev/",
+    },
+    linkHealth: {
+      totalChecked: 6,
+      brokenLinks: [],
+      missingAltImages: 1,
+      totalImages: 8,
+    },
   },
 };
 

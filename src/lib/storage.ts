@@ -5,9 +5,11 @@ import { neon } from "@neondatabase/serverless";
 import { Redis } from "@upstash/redis";
 import { put } from "@vercel/blob";
 import type {
+  NoteComment,
   ReportData,
   ReportVisibility,
   ReviewRequestRecord,
+  ScheduledMonitor,
 } from "@/types/review";
 
 const DATA_ROOT = process.env.VERCEL
@@ -18,6 +20,8 @@ const REPORTS_DIR = path.join(DATA_ROOT, "reports");
 const IMAGES_DIR = path.join(DATA_ROOT, "images");
 const MAGIC_TOKENS_DIR = path.join(DATA_ROOT, "magic-tokens");
 const USERS_DIR = path.join(DATA_ROOT, "users");
+const COMMENTS_DIR = path.join(DATA_ROOT, "comments");
+const MONITORS_DIR = path.join(DATA_ROOT, "monitors");
 
 let schemaReadyPromise: Promise<void> | null = null;
 
@@ -78,6 +82,29 @@ async function ensureSchema() {
           token TEXT PRIMARY KEY,
           email TEXT NOT NULL,
           expires_at BIGINT NOT NULL
+        )
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS sitescope_comments (
+          id TEXT PRIMARY KEY,
+          report_slug TEXT NOT NULL,
+          note_index TEXT NOT NULL,
+          author_email TEXT NOT NULL,
+          author_name TEXT NOT NULL,
+          body TEXT NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `;
+      await sql`
+        CREATE INDEX IF NOT EXISTS idx_sitescope_comments_slug
+        ON sitescope_comments (report_slug)
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS sitescope_monitors (
+          id TEXT PRIMARY KEY,
+          owner_email TEXT NOT NULL,
+          data JSONB NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )
       `;
     })().catch((err) => {
@@ -904,4 +931,195 @@ export async function deleteReportBySlug(slug: string): Promise<void> {
     return;
   }
   await fs.unlink(path.join(REPORTS_DIR, `${safeSlug}.json`)).catch(() => {});
+}
+
+/* ---------------- Note Comments & Resolution ---------------- */
+
+export async function listCommentsBySlug(slug: string): Promise<NoteComment[]> {
+  const safeSlug = sanitizeId(slug);
+  const sql = await ensureSchema();
+  if (sql) {
+    const rows = (await sql`
+      SELECT id, report_slug, note_index, author_email, author_name, body, created_at
+      FROM sitescope_comments
+      WHERE report_slug = ${safeSlug}
+      ORDER BY created_at ASC
+      LIMIT 200
+    `) as Array<{
+      id: string;
+      report_slug: string;
+      note_index: string;
+      author_email: string;
+      author_name: string;
+      body: string;
+      created_at: string;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      reportSlug: r.report_slug,
+      noteIndex: r.note_index,
+      authorEmail: r.author_email,
+      authorName: r.author_name,
+      body: r.body,
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  try {
+    const raw = await fs.readFile(
+      path.join(COMMENTS_DIR, `${safeSlug}.json`),
+      "utf-8"
+    );
+    return JSON.parse(raw) as NoteComment[];
+  } catch {
+    return [];
+  }
+}
+
+export async function addNoteComment(params: {
+  reportSlug: string;
+  noteIndex: string;
+  authorEmail: string;
+  authorName: string;
+  body: string;
+}): Promise<NoteComment> {
+  const comment: NoteComment = {
+    id: generateId(6),
+    reportSlug: sanitizeId(params.reportSlug),
+    noteIndex: params.noteIndex,
+    authorEmail: params.authorEmail.trim().toLowerCase(),
+    authorName: params.authorName.trim() || params.authorEmail.split("@")[0],
+    body: params.body.trim().slice(0, 1000),
+    createdAt: new Date().toISOString(),
+  };
+
+  const sql = await ensureSchema();
+  if (sql) {
+    await sql`
+      INSERT INTO sitescope_comments (id, report_slug, note_index, author_email, author_name, body)
+      VALUES (${comment.id}, ${comment.reportSlug}, ${comment.noteIndex}, ${comment.authorEmail}, ${comment.authorName}, ${comment.body})
+    `;
+    return comment;
+  }
+
+  await ensureDir(COMMENTS_DIR);
+  const existing = await listCommentsBySlug(comment.reportSlug);
+  existing.push(comment);
+  await fs.writeFile(
+    path.join(COMMENTS_DIR, `${comment.reportSlug}.json`),
+    JSON.stringify(existing, null, 2),
+    "utf-8"
+  );
+  return comment;
+}
+
+export async function toggleNoteResolved(params: {
+  slug: string;
+  noteIndex: string;
+  resolved: boolean;
+}): Promise<ReportData | null> {
+  const report = await getReportBySlug(params.slug);
+  if (!report) return null;
+  const updated: ReportData = {
+    ...report,
+    review: {
+      ...report.review,
+      notes: report.review.notes.map((n) =>
+        n.index === params.noteIndex ? { ...n, resolved: params.resolved } : n
+      ),
+    },
+  };
+  await saveReport(updated);
+  return updated;
+}
+
+/* ---------------- Scheduled Monitors ---------------- */
+
+export async function saveMonitor(monitor: ScheduledMonitor): Promise<void> {
+  const email = monitor.ownerEmail.trim().toLowerCase();
+  const normalized: ScheduledMonitor = { ...monitor, ownerEmail: email };
+
+  const sql = await ensureSchema();
+  if (sql) {
+    await sql`
+      INSERT INTO sitescope_monitors (id, owner_email, data)
+      VALUES (${sanitizeId(normalized.id)}, ${email}, ${JSON.stringify(normalized)}::jsonb)
+      ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data
+    `;
+    return;
+  }
+
+  await ensureDir(MONITORS_DIR);
+  await fs.writeFile(
+    path.join(MONITORS_DIR, `${sanitizeId(normalized.id)}.json`),
+    JSON.stringify(normalized, null, 2),
+    "utf-8"
+  );
+}
+
+export async function listMonitorsByEmail(email: string): Promise<ScheduledMonitor[]> {
+  const normalized = email.trim().toLowerCase();
+  const sql = await ensureSchema();
+  if (sql) {
+    const rows = (await sql`
+      SELECT data FROM sitescope_monitors
+      WHERE owner_email = ${normalized}
+      ORDER BY created_at DESC
+      LIMIT 50
+    `) as Array<{ data: ScheduledMonitor }>;
+    return rows.map((r) => r.data);
+  }
+
+  await ensureDir(MONITORS_DIR);
+  const entries = await fs.readdir(MONITORS_DIR);
+  const items: ScheduledMonitor[] = [];
+  for (const entry of entries) {
+    if (!entry.endsWith(".json")) continue;
+    try {
+      const raw = await fs.readFile(path.join(MONITORS_DIR, entry), "utf-8");
+      const m = JSON.parse(raw) as ScheduledMonitor;
+      if (m.ownerEmail.toLowerCase() === normalized) items.push(m);
+    } catch {
+      // ignore
+    }
+  }
+  return items.sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
+}
+
+export async function listAllMonitors(): Promise<ScheduledMonitor[]> {
+  const sql = await ensureSchema();
+  if (sql) {
+    const rows = (await sql`
+      SELECT data FROM sitescope_monitors
+      ORDER BY created_at DESC
+      LIMIT 100
+    `) as Array<{ data: ScheduledMonitor }>;
+    return rows.map((r) => r.data);
+  }
+
+  await ensureDir(MONITORS_DIR);
+  const entries = await fs.readdir(MONITORS_DIR);
+  const items: ScheduledMonitor[] = [];
+  for (const entry of entries) {
+    if (!entry.endsWith(".json")) continue;
+    try {
+      const raw = await fs.readFile(path.join(MONITORS_DIR, entry), "utf-8");
+      items.push(JSON.parse(raw) as ScheduledMonitor);
+    } catch {
+      // ignore
+    }
+  }
+  return items;
+}
+
+export async function deleteMonitorById(id: string): Promise<void> {
+  const safeId = sanitizeId(id);
+  const sql = await ensureSchema();
+  if (sql) {
+    await sql`DELETE FROM sitescope_monitors WHERE id = ${safeId}`;
+    return;
+  }
+  await fs.unlink(path.join(MONITORS_DIR, `${safeId}.json`)).catch(() => {});
 }

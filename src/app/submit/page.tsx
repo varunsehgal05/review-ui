@@ -1,6 +1,7 @@
 import { auth, hasGoogleAuth } from "@/lib/auth";
 import { isAdminEmail } from "@/lib/admin";
 import {
+  listMonitorsByEmail,
   listReportsByEmail,
   listRequestsByEmail,
   listSharedReportsForEmail,
@@ -23,13 +24,14 @@ export default async function SubmitPage({
   const params = await searchParams;
   const email = session?.user?.email ?? null;
 
-  const [requests, reports, sharedReports] = email
+  const [requests, reports, sharedReports, monitors] = email
     ? await Promise.all([
         listRequestsByEmail(email),
         listReportsByEmail(email),
         listSharedReportsForEmail(email),
+        listMonitorsByEmail(email),
       ])
-    : [[], [], []];
+    : [[], [], [], []];
 
   return (
     <SubmitClient
@@ -42,6 +44,7 @@ export default async function SubmitPage({
       initialRequests={requests}
       initialReports={reports}
       initialSharedReports={sharedReports}
+      initialMonitors={monitors}
       initialRereviewUrl={params.rereviewUrl}
       initialRereviewSlug={params.previousSlug}
     />

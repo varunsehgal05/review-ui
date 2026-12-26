@@ -8,6 +8,7 @@ import { BrandMark } from "@/components/BrandMark";
 import type {
   ReportData,
   ReviewRequestRecord,
+  ScheduledMonitor,
   SiteCategory,
 } from "@/types/review";
 
@@ -21,6 +22,7 @@ interface SubmitClientProps {
   initialRequests: ReviewRequestRecord[];
   initialReports: ReportData[];
   initialSharedReports: ReportData[];
+  initialMonitors?: ScheduledMonitor[];
   initialRereviewUrl?: string;
   initialRereviewSlug?: string;
 }
@@ -45,6 +47,7 @@ export function SubmitClient({
   initialRequests,
   initialReports,
   initialSharedReports,
+  initialMonitors = [],
   initialRereviewUrl = "",
   initialRereviewSlug,
 }: SubmitClientProps) {
@@ -80,12 +83,17 @@ export function SubmitClient({
   const [reports, setReports] = useState<ReportData[]>(initialReports);
   const [sharedReports, setSharedReports] =
     useState<ReportData[]>(initialSharedReports);
+  const [monitors, setMonitors] =
+    useState<ScheduledMonitor[]>(initialMonitors);
+  const [monitorFreq, setMonitorFreq] = useState<"daily" | "weekly">("weekly");
+  const [monitorBusy, setMonitorBusy] = useState(false);
 
   useEffect(() => {
     setRequests(initialRequests);
     setReports(initialReports);
     setSharedReports(initialSharedReports);
-  }, [initialRequests, initialReports, initialSharedReports]);
+    setMonitors(initialMonitors);
+  }, [initialRequests, initialReports, initialSharedReports, initialMonitors]);
   const [activeRequestId, setActiveRequestId] = useState<string | null>(() => {
     const running = initialRequests.find(
       (r) => r.status === "New" || r.status === "Reviewing"
@@ -304,6 +312,44 @@ export function SubmitClient({
       setFormError("Could not submit review request.");
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleAddMonitor() {
+    if (!url.trim()) return;
+    setFormError(null);
+    setMonitorBusy(true);
+    try {
+      const res = await fetch("/api/monitors", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          url,
+          siteCategory,
+          targetRole,
+          frequency: monitorFreq,
+        }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        monitor?: ScheduledMonitor;
+      };
+      if (!res.ok || !data.monitor) {
+        setFormError(data.error || "Could not schedule monitor.");
+        return;
+      }
+      setMonitors((prev) => [data.monitor!, ...prev]);
+    } finally {
+      setMonitorBusy(false);
+    }
+  }
+
+  async function handleDeleteMonitor(id: string) {
+    const res = await fetch(`/api/monitors?id=${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+    if (res.ok) {
+      setMonitors((prev) => prev.filter((m) => m.id !== id));
     }
   }
 
@@ -737,6 +783,45 @@ export function SubmitClient({
                     </div>
                   )}
                 </div>
+
+                {/* Scheduled Monitors */}
+                <div className="space-y-3 pt-2 border-t border-[#d4d8e4]">
+                  <h2 className="font-eyebrow text-[#394982]">
+                    Scheduled monitors ({monitors.length})
+                  </h2>
+                  {monitors.length === 0 ? (
+                    <p className="text-[14px] text-[#4a5572]">
+                      Schedule daily or weekly automated re-audits from the
+                      form to track regressions automatically.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {monitors.map((m) => (
+                        <div
+                          key={m.id}
+                          className="rounded-[12px] border border-[#d4d8e4] bg-[#fffefa] px-4 py-3 flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[13px] font-medium truncate">
+                              {m.url}
+                            </div>
+                            <div className="font-mono-meta text-[11px] text-[#4a5572]">
+                              {m.frequency.toUpperCase()} ·{" "}
+                              {m.enabled ? "Active" : "Paused"}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteMonitor(m.id)}
+                            className="font-mono-meta text-[11px] text-[#963c29] hover:underline cursor-pointer"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="lg:col-span-7">
@@ -849,9 +934,27 @@ export function SubmitClient({
                   </div>
 
                   <div className="pt-2 flex flex-wrap items-center justify-between gap-4">
-                    <p className="text-[13px] text-[#4a5572]">
-                      Playwright opens the live site and runs dual-lens checks.
-                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        aria-label="Monitor cadence"
+                        value={monitorFreq}
+                        onChange={(e) =>
+                          setMonitorFreq(e.target.value as "daily" | "weekly")
+                        }
+                        className="rounded-full border border-[#cbd0de] bg-[#faf9f4] px-3 py-2 text-[12px]"
+                      >
+                        <option value="weekly">Weekly monitor</option>
+                        <option value="daily">Daily monitor</option>
+                      </select>
+                      <button
+                        type="button"
+                        disabled={monitorBusy || !url.trim()}
+                        onClick={() => void handleAddMonitor()}
+                        className="rounded-full border border-[#141b33] px-4 py-2 text-[13px] font-medium text-[#141b33] hover:bg-[#eef1f8] cursor-pointer disabled:opacity-50"
+                      >
+                        {monitorBusy ? "Saving..." : "+ Watch URL"}
+                      </button>
+                    </div>
                     <button
                       type="submit"
                       disabled={submitting || Boolean(activeJob)}

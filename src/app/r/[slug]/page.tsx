@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { auth } from "@/lib/auth";
 import { isAdminEmail } from "@/lib/admin";
 import { SAMPLE_REPORT, SAMPLE_REPORT_SLUG } from "@/lib/seed-sample";
-import { getReportBySlug } from "@/lib/storage";
+import { getReportBySlug, listCommentsBySlug } from "@/lib/storage";
 import { ReportView } from "@/components/ReportView";
 
 export const dynamic = "force-dynamic";
@@ -16,15 +16,20 @@ export default async function ReportPage({
   const { slug } = await params;
   const session = await auth();
   const userEmail = session?.user?.email ?? null;
+  const userName = session?.user?.name ?? null;
   const adminAccess = isAdminEmail(userEmail);
 
   if (slug === SAMPLE_REPORT_SLUG) {
+    const sampleComments = await listCommentsBySlug(SAMPLE_REPORT_SLUG);
     return (
       <ReportView
         report={SAMPLE_REPORT}
         userEmail={userEmail}
+        userName={userName}
         isOwner={false}
         isAdmin={adminAccess}
+        initialComments={sampleComments}
+        previousReport={null}
       />
     );
   }
@@ -90,12 +95,20 @@ export default async function ReportPage({
     );
   }
 
+  const [initialComments, previousReport] = await Promise.all([
+    listCommentsBySlug(slug),
+    report.previousReportSlug ? getReportBySlug(report.previousReportSlug) : null,
+  ]);
+
   return (
     <ReportView
       report={report}
       userEmail={userEmail}
+      userName={userName}
       isOwner={isOwner}
       isAdmin={adminAccess}
+      initialComments={initialComments}
+      previousReport={previousReport}
     />
   );
 }

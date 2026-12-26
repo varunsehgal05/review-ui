@@ -1,14 +1,17 @@
 import { runPlaywrightAudit } from "@/lib/auditor";
 import { generateReportFromAudit } from "@/lib/llm-critic";
+import { isEmailDeliveryConfigured, sendNotificationEmail } from "@/lib/mailer";
 import {
   saveReport,
   saveReportImage,
   slugifyReportName,
   updateRequest,
 } from "@/lib/storage";
-import type { ReviewRequestRecord } from "@/types/review";
+import type { ReportData, ReviewRequestRecord } from "@/types/review";
 
-export async function runReviewPipeline(record: ReviewRequestRecord): Promise<void> {
+export async function runReviewPipeline(
+  record: ReviewRequestRecord
+): Promise<ReportData | null> {
   try {
     await updateRequest(record.id, {
       status: "Reviewing",
@@ -63,6 +66,19 @@ export async function runReviewPipeline(record: ReviewRequestRecord): Promise<vo
       progressStage: "Review complete",
       reportSlug: report.slug,
     });
+
+    if (isEmailDeliveryConfigured) {
+      const baseUrl =
+        process.env.AUTH_URL ||
+        (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "http://localhost:3000");
+      await sendNotificationEmail({
+        to: record.ownerEmail,
+        subject: `SiteScope review ready: ${report.siteTitle}`,
+        text: `Your dual-lens review for ${report.targetUrl} is complete.\n\nOpen report: ${baseUrl}/r/${report.slug}`,
+      }).catch(() => {});
+    }
+
+    return report;
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Failed to inspect the submitted site.";
@@ -71,5 +87,6 @@ export async function runReviewPipeline(record: ReviewRequestRecord): Promise<vo
       progressStage: "Review failed",
       errorMessage: message,
     });
+    return null;
   }
 }

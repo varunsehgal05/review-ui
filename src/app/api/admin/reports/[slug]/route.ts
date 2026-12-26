@@ -6,6 +6,12 @@ import type { ReportData, ReportVisibility } from "@/types/review";
 
 const VALID_VISIBILITY: ReportVisibility[] = ["private", "authenticated", "public"];
 
+function clampPin(val: unknown, fallback: number): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(5, Math.min(95, Math.round(n)));
+}
+
 export async function PATCH(
   request: Request,
   context: { params: Promise<{ slug: string }> }
@@ -35,17 +41,51 @@ export async function PATCH(
         title: string;
         body: string;
         recommendation: string;
+        pinX?: number;
+        pinY?: number;
       }>;
     };
 
     const nextNotes = existing.review.notes.map((n, idx) => {
       const incoming = body.notes?.[idx];
       if (!incoming) return n;
+      const existingPin = n.pins[0];
+      const nextPins = existingPin
+        ? [
+            {
+              ...existingPin,
+              x:
+                incoming.pinX !== undefined
+                  ? clampPin(incoming.pinX, existingPin.x)
+                  : existingPin.x,
+              y:
+                incoming.pinY !== undefined
+                  ? clampPin(incoming.pinY, existingPin.y)
+                  : existingPin.y,
+              label: incoming.title?.trim() || existingPin.label,
+            },
+          ]
+        : n.pins;
+
       return {
         ...n,
         title: incoming.title?.trim() || n.title,
         body: incoming.body?.trim() || n.body,
         recommendation: incoming.recommendation?.trim() || n.recommendation,
+        pins: nextPins,
+      };
+    });
+
+    const nextHeroPins = existing.hero.pins.map((hp, idx) => {
+      const targetIdx = hp.noteIndex ?? idx;
+      const targetNote = nextNotes[targetIdx];
+      const targetPin = targetNote?.pins[0];
+      if (!targetPin) return hp;
+      return {
+        ...hp,
+        x: targetPin.x,
+        y: targetPin.y,
+        label: `Note ${targetIdx + 1} — ${targetNote.title}`,
       };
     });
 
@@ -72,6 +112,7 @@ export async function PATCH(
           body.reviewerNote !== undefined
             ? body.reviewerNote.trim() || undefined
             : existing.hero.reviewerNote,
+        pins: nextHeroPins,
       },
       review: {
         ...existing.review,
