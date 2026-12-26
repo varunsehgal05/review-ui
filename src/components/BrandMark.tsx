@@ -1,11 +1,18 @@
 import React from "react";
 
-export function BrandMark({ className = "" }: { className?: string }) {
+export function BrandMark({
+  className = "",
+  compact = false,
+}: {
+  className?: string;
+  compact?: boolean;
+}) {
+  const size = compact ? 32 : 40;
   return (
-    <span className={`inline-flex items-center gap-3 brand-link ${className}`}>
+    <span className={`inline-flex items-center gap-2.5 brand-link ${className}`}>
       <svg
-        width="40"
-        height="40"
+        width={size}
+        height={size}
         viewBox="0 0 40 40"
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
@@ -28,7 +35,9 @@ export function BrandMark({ className = "" }: { className?: string }) {
         <circle cx="31" cy="9" r="2.8" fill="#e36d43" />
       </svg>
       <span
-        className="text-[25px] font-semibold text-[#141b33] leading-none"
+        className={`${
+          compact ? "text-[21px]" : "text-[25px]"
+        } font-semibold text-[#141b33] leading-none`}
         style={{ letterSpacing: "-1.2px" }}
       >
         SiteScope

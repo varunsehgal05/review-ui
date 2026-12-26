@@ -9,6 +9,7 @@ import type {
   ReportData,
   ReportVisibility,
 } from "@/types/review";
+import { BrandMark } from "@/components/BrandMark";
 import { TopographicWaves } from "@/components/TopographicWaves";
 
 interface ReportViewProps {
@@ -218,11 +219,8 @@ export function ReportView({ report, userEmail, isOwner }: ReportViewProps) {
       <header className="no-print sticky top-0 z-40 h-[78px] bg-[#faf9f4]/95 backdrop-blur-xs border-b border-[#d4d8e4]">
         <div className="wrap-editorial h-full flex items-center justify-between gap-4">
           <div className="flex items-center gap-6 lg:gap-10 min-w-0">
-            <Link
-              href="/"
-              className="text-[22px] font-semibold tracking-[-1.1px] text-[#141b33] shrink-0"
-            >
-              SiteScope
+            <Link href="/" className="no-underline shrink-0">
+              <BrandMark compact />
             </Link>
 
             <nav
