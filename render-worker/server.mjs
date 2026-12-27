@@ -803,7 +803,7 @@ app.post("/audit", async (req, res) => {
 
     const desktopContext = await browser.newContext({
       viewport: { width: 1440, height: 900 },
-      reducedMotion: "reduce",
+      reducedMotion: "no-preference",
       acceptDownloads: true,
     });
 
@@ -966,9 +966,10 @@ app.post("/audit", async (req, res) => {
           const vw = window.innerWidth || 1440;
           const vh = window.innerHeight || 900;
           const bodyTxt = (document.body?.innerText || "").replace(/\s+/g, " ").trim();
+          const hasDock = document.querySelectorAll("[data-app-id], .dock-item, button[title='GitHub'], button[aria-label='GitHub']").length >= 3;
           const hasMainMount =
-            document.querySelectorAll("[data-app-id], .dock-item").length >= 3 ||
-            (document.querySelectorAll("h1, h2, main, nav a").length >= 2 && bodyTxt.length >= 90);
+            (hasDock && !document.querySelector(".desktop-in-rebuild, .splash-flex")) ||
+            (document.querySelectorAll("h1, h2, main, nav a").length >= 3 && bodyTxt.length >= 240);
           const overlays = Array.from(
             document.querySelectorAll(
               'div, section, aside, [role="progressbar"], [class*="load" i], [class*="boot" i], [class*="splash" i], [class*="preload" i], [id*="load" i], [id*="boot" i], [id*="splash" i]'
@@ -979,32 +980,36 @@ app.post("/audit", async (req, res) => {
               return false;
             }
             const r = el.getBoundingClientRect();
-            if (r.width < vw * 0.48 || r.height < vh * 0.42) return false;
+            if (r.width < vw * 0.55 || r.height < vh * 0.45) return false;
             const isOverlay = st.position === "fixed" || st.position === "absolute" || Number(st.zIndex || 0) >= 20;
             const clsId = `${el.id || ""} ${typeof el.className === "string" ? el.className : ""}`.toLowerCase();
+            const txt = (el.innerText || "").replace(/\s+/g, " ").trim();
             const looksLoader =
-              /\b(boot|load|loader|loading|preload|splash|curtain|intro-overlay)\b/i.test(clsId) ||
+              /\b(boot|load|loader|loading|preload|splash|curtain|intro-overlay|desktop-in-rebuild)\b/i.test(clsId) ||
+              /\b(initializing|booting|loading|press any key|click to skip)\b/i.test(txt) ||
               Boolean(el.querySelector('[role="progressbar"], [class*="spinner" i], [class*="progress" i]'));
-            return isOverlay && (looksLoader || (!hasMainMount && Number(st.zIndex || 0) >= 15));
+            return isOverlay && (looksLoader || (!hasMainMount && !hasDock));
           });
           const isTextLoading =
             !hasMainMount &&
-            /\b(loading|booting|initializing|starting os|preparing|please wait)\b|\b\d{1,3}%\b/i.test(bodyTxt) &&
-            bodyTxt.length < 340;
+            /\b(loading|booting|initializing|starting os|preparing|please wait|press any key|click to skip)\b|\b\d{1,3}%\b/i.test(bodyTxt) &&
+            bodyTxt.length < 480;
           const skipEl = Array.from(document.querySelectorAll("button, a")).find((el) => {
             const r = el.getBoundingClientRect();
             const t = (el.innerText || el.getAttribute("aria-label") || "").trim();
-            return r.width > 16 && r.height > 16 && /^(skip|skip intro|enter|continue|skip boot)$/i.test(t);
+            return r.width > 16 && r.height > 16 && /^(skip|skip intro|enter|continue|skip boot|skip to case studies)$/i.test(t);
           });
+          const hasClickSkipText = /\b(press any key|click to skip|click anywhere to skip)\b/i.test(bodyTxt);
           return {
             isLoading: overlays.length > 0 || isTextLoading,
             loadingText: (overlays[0]?.innerText || (isTextLoading ? bodyTxt : "")).replace(/\s+/g, " ").trim().slice(0, 140),
-            hasSkipButton: Boolean(skipEl),
-            skipText: skipEl ? (skipEl.innerText || "Skip").trim() : undefined,
+            hasSkipButton: Boolean(skipEl) || hasClickSkipText,
+            skipText: skipEl ? (skipEl.innerText || "Skip").trim() : hasClickSkipText ? "Click anywhere / key to skip" : undefined,
+            isClickAnywhereSkip: !skipEl && hasClickSkipText,
             hasMainMount,
           };
         })
-        .catch(() => ({ isLoading: false, loadingText: "", hasSkipButton: false, skipText: undefined, hasMainMount: true }));
+        .catch(() => ({ isLoading: false, loadingText: "", hasSkipButton: false, skipText: undefined, isClickAnywhereSkip: false, hasMainMount: true }));
 
     const firstLoadState = await readLoadingState();
     const detectedLoadingScreen = firstLoadState.isLoading;
@@ -1015,26 +1020,31 @@ app.post("/audit", async (req, res) => {
 
     if (detectedLoadingScreen) {
       images.desktoploading = images.desktop1;
-      for (let wp = 0; wp < 22; wp++) {
-        await page.waitForTimeout(400);
+      for (let wp = 0; wp < 16; wp++) {
+        await page.waitForTimeout(380);
         const curState = await readLoadingState();
         if (curState.hasSkipButton) {
           loadingHasSkip = true;
           loadingSkipLabel = loadingSkipLabel || curState.skipText;
         }
-        if (!curState.isLoading && (curState.hasMainMount || wp >= 4)) break;
-        if (curState.isLoading && wp >= 13 && curState.hasSkipButton) {
-          await page
-            .locator("button, a")
-            .filter({ hasText: /^(skip|skip intro|enter|continue|skip boot)$/i })
-            .first()
-            .click({ timeout: 1500 })
-            .catch(() => {});
+        if (!curState.isLoading && (curState.hasMainMount || wp >= 3)) break;
+        if (curState.isLoading && wp >= 8 && curState.hasSkipButton) {
+          if (curState.isClickAnywhereSkip) {
+            await page.mouse.click(700, 450).catch(() => {});
+          } else {
+            await page
+              .locator("button, a")
+              .filter({ hasText: /^(skip|skip intro|enter|continue|skip boot|skip to case studies)$/i })
+              .first()
+              .click({ timeout: 1200 })
+              .catch(() => {});
+          }
           await page.waitForTimeout(450);
           break;
         }
-        if (wp === 21 && curState.isLoading) {
+        if (wp === 15 && curState.isLoading) {
           stuckOnLoader = true;
+          await page.mouse.click(700, 450).catch(() => {});
         }
       }
       await page.waitForTimeout(450);
@@ -1265,12 +1275,14 @@ app.post("/audit", async (req, res) => {
     }
     images.desktopskip = await page.screenshot({ type: "jpeg", quality: 82 });
 
+    await page.emulateMedia({ reducedMotion: "reduce" }).catch(() => {});
     const prefersReducedMotionSafe = await page.evaluate(() => {
       const active = (document.getAnimations?.() ?? []).filter(
         (a) => a.playState === "running" && a.effect?.getComputedTiming?.()?.iterations === Infinity
       );
       return active.length <= 2;
     });
+    await page.emulateMedia({ reducedMotion: "no-preference" }).catch(() => {});
 
     await page.evaluate(() => window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.42, 1100), behavior: "instant" }));
     await page.waitForTimeout(450);
@@ -1478,19 +1490,19 @@ app.post("/audit", async (req, res) => {
     const externalQueue = allDiscovered.filter((i) => i.kind === "external").slice(0, isFullAtoZ ? 5 : 2);
     const utilityQueue = allDiscovered.filter((i) => i.isUtility && !i.isResume && !i.isPrimaryMode);
 
-    const maxItems = isFullAtoZ ? 24 : 10;
+    const maxItems = isFullAtoZ ? 22 : 10;
     const orderedQueue = [
       ...resumeControls.slice(0, 1),
-      ...dockAppsPrimary.slice(0, 7),
+      ...dockAppsPrimary.slice(0, 10),
       ...tabs.slice(0, 3),
-      ...functionalButtons.slice(0, 4),
+      ...functionalButtons.slice(0, 3),
       ...recruiterModes.slice(0, 1),
       ...externalQueue.slice(0, isFullAtoZ ? 5 : 2),
       ...dockAppsSecondary.slice(0, 2),
       ...otherApps.slice(0, 2),
       ...otherModes.slice(0, 1),
       ...tabs.slice(3),
-      ...functionalButtons.slice(4),
+      ...functionalButtons.slice(3),
       ...routeQueue,
     ].slice(0, maxItems);
 
@@ -1517,8 +1529,8 @@ app.post("/audit", async (req, res) => {
     let downloadedPdfText = "";
     let downloadedPdfUrl = "";
     let resumeModalText = "";
-    const aToZDeadline = Date.now() + (isFullAtoZ ? 46000 : 12000);
-    const maxAtoZScreenshots = isFullAtoZ ? 20 : 8;
+    const aToZDeadline = Date.now() + (isFullAtoZ ? 24000 : 10000);
+    const maxAtoZScreenshots = isFullAtoZ ? 18 : 8;
 
     const installExternalSpy = async () => {
       await page
@@ -1624,35 +1636,25 @@ app.post("/audit", async (req, res) => {
         continue;
       }
 
-      if (page.url() !== normalizedUrl) {
-        await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 9000 }).catch(() => {});
-        await page.waitForLoadState("networkidle", { timeout: 1500 }).catch(() => {});
-        await page.waitForTimeout(180);
+      const safeAttr = item.probeKey.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+      let loc = page.locator(`[data-ss-probe="${safeAttr}"]`).first();
+      if (page.url() !== normalizedUrl && (await loc.count().catch(() => 0)) === 0) {
+        await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 6500 }).catch(() => {});
+        await page.waitForTimeout(220);
         await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" })).catch(() => {});
-        for (let wp = 0; wp < 5; wp++) {
-          const ok = await page
-            .evaluate(() => {
-              const anim = Array.from(document.querySelectorAll('[data-app-id], .dock-item, .menu-recruiter-btn'));
-              return anim.length === 0 || anim.filter((el) => window.getComputedStyle(el).opacity !== "0").length >= Math.ceil(anim.length * 0.7);
-            })
-            .catch(() => true);
-          if (ok) break;
-          await page.waitForTimeout(400);
-        }
         await installExternalSpy();
         await discoverInteractiveControls();
+        loc = page.locator(`[data-ss-probe="${safeAttr}"]`).first();
       }
 
       const openModalClose = page
         .locator('[role="dialog"] button[aria-label*="close" i], [role="dialog"] button:has-text("Close"), [role="dialog"] button:has-text("×"), dialog[open] button:has-text("Close")')
         .first();
       if (await openModalClose.isVisible().catch(() => false)) {
-        await openModalClose.click({ timeout: 800 }).catch(() => {});
-        await page.waitForTimeout(150);
+        await openModalClose.click({ timeout: 600 }).catch(() => {});
+        await page.waitForTimeout(120);
       }
 
-      const safeAttr = item.probeKey.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-      const loc = page.locator(`[data-ss-probe="${safeAttr}"]`).first();
       const canSeeOrDock =
         item.isDockApp || item.isPrimaryMode || (await loc.isVisible().catch(() => false));
       if (!canSeeOrDock) continue;
@@ -2250,10 +2252,10 @@ app.post("/audit", async (req, res) => {
     // Phase C: Dedicated Projects & Inside-Project Deep Audit
     const auditedProjects = [];
     let insideScreensAudited = 0;
-    const projectAuditDeadline = Date.now() + (isFullAtoZ ? 22000 : 10000);
+    const projectAuditDeadline = Date.now() + (isFullAtoZ ? 15000 : 8000);
     try {
       if (page.url() !== normalizedUrl) {
-        await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 8000 }).catch(() => {});
+        await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 6500 }).catch(() => {});
         await page.waitForTimeout(250);
       }
       await installExternalSpy();
@@ -2269,17 +2271,17 @@ app.post("/audit", async (req, res) => {
               const r = el.getBoundingClientRect();
               if (r.width < 12 || r.height < 12) return false;
               const label = (el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || "").trim();
-              return /\b(projects?|featured works?|case stud(?:y|ies)|portfolio\s*&\s*projects|work)\b/i.test(label) && label.length <= 36;
+              return /\b(projects?|featured works?|case stud(?:y|ies)|portfolio\s*&\s*projects|work|view projects)\b/i.test(label) && label.length <= 36;
             });
             if (!hit) return null;
             hit.setAttribute("data-ss-proj-hub", "1");
-            return (hit.innerText || hit.getAttribute("aria-label") || "Projects").trim().slice(0, 40);
+            return (hit.innerText || hit.getAttribute("aria-label") || hit.getAttribute("title") || "Projects").trim().slice(0, 40);
           })
           .catch(() => null);
 
         if (projHubTrigger) {
           const hubLoc = page.locator('[data-ss-proj-hub="1"]').first();
-          await hubLoc.evaluate((el) => el.click()).catch(() => hubLoc.click({ force: true, timeout: 800 }).catch(() => {}));
+          await hubLoc.evaluate((el) => el.click()).catch(() => hubLoc.click({ force: true, timeout: 700 }).catch(() => {}));
           await page.waitForTimeout(280);
           return projHubTrigger;
         }
@@ -2296,7 +2298,7 @@ app.post("/audit", async (req, res) => {
             document;
           const els = Array.from(
             activeWin.querySelectorAll(
-              'button, a[href], [data-project], [data-case], [class*="folder" i], [class*="project" i], [role="button"]'
+              'button, a[href], [data-project], [data-case], [class*="folder" i], [class*="project" i], [role="button"], article'
             )
           );
           const picks = [];
@@ -2310,33 +2312,35 @@ app.post("/audit", async (req, res) => {
               .replace(/\s+/g, " ")
               .trim();
             const href = el.getAttribute("href") || "";
-            if (/^(close|×|x|minimize|maximize|skip|sign in|sign out|download|resume|résumé|github|linkedin|twitter|instagram|behance|dribbble)$/i.test(rawLbl)) {
+            if (/^(close|×|x|—|□|minimize|maximize|skip|sign in|sign out|download|resume|résumé|github|linkedin|twitter|instagram|behance|dribbble|all|active|production|research|complete)$/i.test(rawLbl)) {
               continue;
             }
             const card = el.closest('article, [class*="project" i], [class*="card" i], [class*="folder" i], li') || el;
             const cardHeading = (
-              card.querySelector("h2, h3, h4, strong, [class*='title' i]")?.innerText ||
+              card.querySelector("h2, h3, h4, strong, [class*='title' i], [class*='name' i]")?.innerText ||
+              rawLbl.split("\n")[0] ||
               rawLbl
             )
               .replace(/\s+/g, " ")
               .trim()
               .slice(0, 56);
             const looksProjectTrigger =
-              /\b(inspect|case stud|view project|open project|details|read more|folder|open\s*\d|live demo|demo|case\s*0?\d)\b/i.test(rawLbl) ||
+              /\b(inspect|case stud|view project|open project|details|read more|folder|open\s*\d|live demo|demo|case\s*0?\d|reposage|pushkaros)\b/i.test(rawLbl) ||
               el.hasAttribute("data-project") ||
               el.hasAttribute("data-case") ||
               /\/(?:project|projects|work|case|study)\b/i.test(href) ||
-              (el.closest('[class*="project" i], [class*="folder" i]') && rawLbl.length >= 3 && rawLbl.length <= 42);
+              ((el.tagName === "ARTICLE" || /project|folder|card/i.test(String(el.className || ""))) && cardHeading.length >= 3 && cardHeading.length <= 56 && st.cursor === "pointer");
             if (!looksProjectTrigger) continue;
-            const titleKey = `${cardHeading.toLowerCase()}::${href.slice(0, 48)}`;
-            if (!cardHeading || seenTitles.has(titleKey)) continue;
+            const cleanHead = /^(open|inspect|view|details)/i.test(cardHeading) ? `${rawLbl}` : cardHeading;
+            const titleKey = `${cleanHead.toLowerCase()}::${href.slice(0, 48)}`;
+            if (!cleanHead || seenTitles.has(titleKey)) continue;
             seenTitles.add(titleKey);
             const idx = picks.length;
             el.setAttribute("data-ss-proj", String(idx));
             picks.push({
               idx,
-              title: cardHeading,
-              triggerLabel: rawLbl.slice(0, 40) || cardHeading,
+              title: cleanHead,
+              triggerLabel: rawLbl.slice(0, 40) || cleanHead,
               href: href && href.startsWith("http") ? href : href && href.startsWith("/") ? `${baseOrigin}${href}` : "",
             });
             if (picks.length >= 5) break;
@@ -2402,7 +2406,7 @@ app.post("/audit", async (req, res) => {
                 .map((a) => ({ label: (a.innerText || a.getAttribute("aria-label") || "Link").trim().slice(0, 32), url: a.href }));
               return {
                 text: (scope?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 3500),
-                title: (scope?.querySelector("h1, h2, h3, .window-title")?.innerText || "").trim(),
+                title: (scope?.querySelector("h1, h2, h3, [class*='case-title' i], [class*='project-title' i]")?.innerText || "").trim(),
                 url: window.location.href,
                 imgCount: (scope || document).querySelectorAll("img, svg, canvas").length,
                 extLinks: links,
@@ -2536,7 +2540,13 @@ app.post("/audit", async (req, res) => {
           howToImprove.push("Pin prominent 'Live Demo ↗' and 'Source / Case Study ↗' buttons inside the project header.");
         }
 
-        const cleanTitle = (projSnap.title && projSnap.title.length >= 3 && projSnap.title.length <= 54 ? projSnap.title : proj.title) || `Project #${projIdx + 1}`;
+        const cleanTitle =
+          (projSnap.title &&
+          projSnap.title.length >= 3 &&
+          projSnap.title.length <= 54 &&
+          !/varunos|portfolio & projects|c:\\projects/i.test(projSnap.title)
+            ? projSnap.title
+            : proj.title) || `Project #${projIdx + 1}`;
         auditedProjects.push({
           title: cleanTitle,
           sourceContext: sourceHubLabel,
