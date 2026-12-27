@@ -1189,7 +1189,7 @@ export function ReportView({
           aria-label="Report sections mobile"
           className="lg:hidden border-t border-[#e5e8f1] bg-[#faf9f4] px-4 py-2 flex items-center gap-1.5 overflow-x-auto whitespace-nowrap scrollbar-none"
         >
-          {SECTIONS.map((sec) => {
+          {navSections.map((sec) => {
             const isActive = activeSection === sec.id;
             return (
               <a
