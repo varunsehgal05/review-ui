@@ -956,7 +956,7 @@ app.post("/audit", async (req, res) => {
       iframeBlockReason = `CSP frame-ancestors ${faMatch[1].trim().slice(0, 60)}`;
     }
     await page.waitForTimeout(350);
-    images.desktop1 = await page.screenshot({ type: "jpeg", quality: 80 });
+    images.desktop1 = await captureViewportJpeg(76);
     const earlyTextLength = await page.evaluate(() => (document.body?.innerText || "").trim().length).catch(() => 0);
 
     // Phase A: Detect Loading / Boot / Preloader curtain & wait cleanly for Main Site mount
@@ -1055,11 +1055,13 @@ app.post("/audit", async (req, res) => {
       : Math.min(400, Math.max(120, Date.now() - startTime));
 
     await page.waitForTimeout(detectedLoadingScreen ? 150 : 600);
-    images.desktop3 = await page.screenshot({ type: "jpeg", quality: 80 });
+    images.desktop3 = await captureViewportJpeg(78);
     await page.waitForLoadState("networkidle", { timeout: 2200 }).catch(() => {});
     const loadTimeMs = Date.now() - startTime;
-    images.desktop10 = await page.screenshot({ type: "jpeg", quality: 84 });
-    images.desktopfull = await page.screenshot({ type: "jpeg", quality: 70, fullPage: true }).catch(() => images.desktop10);
+    images.desktop10 = await captureViewportJpeg(82);
+    images.desktopfull = await page
+      .screenshot({ type: "jpeg", quality: 70, fullPage: true, animations: "disabled", timeout: 4500 })
+      .catch(() => images.desktop10);
 
     const loadingScreenReview = (() => {
       if (!detectedLoadingScreen) {
@@ -1273,7 +1275,7 @@ app.post("/audit", async (req, res) => {
       await skipBtn.click({ timeout: 2000 }).catch(() => {});
       await page.waitForTimeout(450);
     }
-    images.desktopskip = await page.screenshot({ type: "jpeg", quality: 82 });
+    images.desktopskip = await captureViewportJpeg(78);
 
     await page.emulateMedia({ reducedMotion: "reduce" }).catch(() => {});
     const prefersReducedMotionSafe = await page.evaluate(() => {
@@ -1286,7 +1288,7 @@ app.post("/audit", async (req, res) => {
 
     await page.evaluate(() => window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.42, 1100), behavior: "instant" }));
     await page.waitForTimeout(450);
-    images.desktop20 = await page.screenshot({ type: "jpeg", quality: 82 });
+    images.desktop20 = await captureViewportJpeg(78);
 
     await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
     await page.waitForTimeout(250);
@@ -1776,17 +1778,7 @@ app.post("/audit", async (req, res) => {
 
       if (popupPage || detectedExternalUrl) {
         const extTargetUrl = detectedExternalUrl || popupPage?.url() || "";
-        let extShotKey;
         if (popupPage) {
-          await popupPage.waitForLoadState("domcontentloaded", { timeout: 2200 }).catch(() => {});
-          if (aToZScreenshotIdx < maxAtoZScreenshots && extTargetUrl) {
-            try {
-              const extShot = await popupPage.screenshot({ type: "jpeg", quality: 45, timeout: 1500 });
-              const key = `atoz_${aToZScreenshotIdx++}`;
-              images[key] = extShot;
-              extShotKey = key;
-            } catch {}
-          }
           await popupPage.close().catch(() => {});
         }
         let okExt = true;
@@ -1798,7 +1790,7 @@ app.post("/audit", async (req, res) => {
           try {
             const extRes = await fetch(extTargetUrl, {
               method: "HEAD",
-              signal: AbortSignal.timeout(2500),
+              signal: AbortSignal.timeout(1800),
               redirect: "follow",
               headers: { "User-Agent": "Mozilla/5.0 (compatible; SiteScopeChecker/1.0)" },
             });
@@ -1818,7 +1810,6 @@ app.post("/audit", async (req, res) => {
           urlAfter: extTargetUrl || undefined,
           responsive: okExt,
           latencyMs,
-          imageKey: extShotKey,
           missingA11yLabel: item.missingA11yLabel,
         });
         continue;
@@ -2210,8 +2201,8 @@ app.post("/audit", async (req, res) => {
     if (!capturedProjectShot) images.desktopproject = images.desktop20;
     if (!capturedDeepShot) {
       await page.evaluate(() => window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.68, 1450), behavior: "instant" }));
-      await page.waitForTimeout(400);
-      images.desktop30 = await page.screenshot({ type: "jpeg", quality: 82 });
+      await page.waitForTimeout(350);
+      images.desktop30 = await captureViewportJpeg(78);
       images.desktopcase = images.desktop30;
       await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
     }
@@ -2890,7 +2881,7 @@ app.post("/audit", async (req, res) => {
     await page.goto("about:blank").catch(() => {});
     await desktopContext.close();
 
-    const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
     if (desktopCookiesAfterLogin.length > 0) {
       await mobileContext.addCookies(desktopCookiesAfterLogin).catch(() => {});
     }
@@ -2939,7 +2930,7 @@ app.post("/audit", async (req, res) => {
       const fcp = performance.getEntriesByType("paint").find((p) => p.name === "first-contentful-paint");
       return (window.__ssMobileLcp > 0 ? window.__ssMobileLcp : Math.round(fcp?.startTime || 0)) || fb;
     }, mobileElapsedMs).catch(() => mobileElapsedMs);
-    images.mobile3 = await mobilePage.screenshot({ type: "jpeg", quality: 78 });
+    images.mobile3 = await mobilePage.screenshot({ type: "jpeg", quality: 78, animations: "disabled", timeout: 3500 }).catch(() => images.desktop10);
 
     const mobileMetrics = await mobilePage.evaluate(() => {
       const horizontalOverflow = document.documentElement.scrollWidth > window.innerWidth + 4;
@@ -2960,10 +2951,10 @@ app.post("/audit", async (req, res) => {
 
     await mobilePage.evaluate(() => window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.35, 700), behavior: "instant" }));
     await mobilePage.waitForTimeout(180);
-    images.mobilefolders = await mobilePage.screenshot({ type: "jpeg", quality: 72 });
+    images.mobilefolders = await mobilePage.screenshot({ type: "jpeg", quality: 72, animations: "disabled", timeout: 3500 }).catch(() => images.mobile3);
     await mobilePage.evaluate(() => window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.7, 1400), behavior: "instant" }));
     await mobilePage.waitForTimeout(180);
-    images.mobilecase = await mobilePage.screenshot({ type: "jpeg", quality: 72 });
+    images.mobilecase = await mobilePage.screenshot({ type: "jpeg", quality: 72, animations: "disabled", timeout: 3500 }).catch(() => images.mobile3);
 
     let axeMobileViolations = 0;
     const mobileAxeSummary = [];

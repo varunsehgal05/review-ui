@@ -1242,7 +1242,7 @@ export async function runPlaywrightAudit(
 
     // Capture 1s frame & early text hydration check
     await page.waitForTimeout(350);
-    images.desktop1 = await page.screenshot({ type: "jpeg", quality: 80 });
+    images.desktop1 = await captureViewportJpeg(76);
     const earlyTextLength = await page
       .evaluate(() => (document.body?.innerText || "").trim().length)
       .catch(() => 0);
@@ -1366,12 +1366,12 @@ export async function runPlaywrightAudit(
 
     // Capture 3s frame
     await page.waitForTimeout(detectedLoadingScreen ? 150 : 600);
-    images.desktop3 = await page.screenshot({ type: "jpeg", quality: 80 });
+    images.desktop3 = await captureViewportJpeg(78);
 
     // Wait for network idle / fonts for settled main hero (10s slot)
     await page.waitForLoadState("networkidle", { timeout: 2200 }).catch(() => {});
     const loadTimeMs = Date.now() - startTime;
-    images.desktop10 = await page.screenshot({ type: "jpeg", quality: 84 });
+    images.desktop10 = await captureViewportJpeg(82);
     await onPreview?.(images.desktop10);
 
     const loadingScreenReview: LoadingScreenReview = (() => {
@@ -1579,7 +1579,7 @@ export async function runPlaywrightAudit(
 
     // Capture full-page vertical screenshot (scroll-stitched)
     images.desktopfull = await page
-      .screenshot({ type: "jpeg", quality: 72, fullPage: true })
+      .screenshot({ type: "jpeg", quality: 72, fullPage: true, animations: "disabled", timeout: 4500 })
       .catch(() => images.desktop10);
 
     const renderedExtract = await extractFromPage(page);
@@ -1598,7 +1598,7 @@ export async function runPlaywrightAudit(
       await skipButton.click({ timeout: 2000 }).catch(() => {});
       await page.waitForTimeout(500);
     }
-    images.desktopskip = await page.screenshot({ type: "jpeg", quality: 82 });
+    images.desktopskip = await captureViewportJpeg(78);
 
     // Check animations / reduced motion
     await page.emulateMedia({ reducedMotion: "reduce" }).catch(() => {});
@@ -1617,8 +1617,8 @@ export async function runPlaywrightAudit(
     await page.evaluate(() => {
       window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.42, 1100), behavior: "instant" });
     });
-    await page.waitForTimeout(500);
-    images.desktop20 = await page.screenshot({ type: "jpeg", quality: 82 });
+    await page.waitForTimeout(450);
+    images.desktop20 = await captureViewportJpeg(78);
 
     // Scroll back up and run keyboard Tab probe + interactive click
     await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
@@ -2197,17 +2197,7 @@ export async function runPlaywrightAudit(
 
       if (popupPage || detectedExternalUrl) {
         const extTargetUrl = detectedExternalUrl || popupPage?.url() || "";
-        let extShotKey: string | undefined;
         if (popupPage) {
-          await popupPage.waitForLoadState("domcontentloaded", { timeout: 2200 }).catch(() => {});
-          if (aToZScreenshotIdx < maxAtoZScreenshots && extTargetUrl) {
-            try {
-              const extShot = await popupPage.screenshot({ type: "jpeg", quality: 45, timeout: 1500 });
-              const key = `atoz_${aToZScreenshotIdx++}`;
-              images[key] = extShot;
-              extShotKey = key;
-            } catch {}
-          }
           await popupPage.close().catch(() => {});
         }
         let okExt = true;
@@ -2219,7 +2209,7 @@ export async function runPlaywrightAudit(
           try {
             const extRes = await fetch(extTargetUrl, {
               method: "HEAD",
-              signal: AbortSignal.timeout(2500),
+              signal: AbortSignal.timeout(1800),
               redirect: "follow",
               headers: { "User-Agent": "Mozilla/5.0 (compatible; SiteScopeChecker/1.0)" },
             });
@@ -2239,7 +2229,6 @@ export async function runPlaywrightAudit(
           urlAfter: extTargetUrl || undefined,
           responsive: okExt,
           latencyMs,
-          imageKey: extShotKey,
           missingA11yLabel: item.missingA11yLabel,
         });
         continue;
@@ -2647,8 +2636,8 @@ export async function runPlaywrightAudit(
           behavior: "instant",
         });
       });
-      await page.waitForTimeout(400);
-      images.desktop30 = await page.screenshot({ type: "jpeg", quality: 82 });
+      await page.waitForTimeout(350);
+      images.desktop30 = await captureViewportJpeg(78);
       images.desktopcase = images.desktop30;
       await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
     }
@@ -3571,7 +3560,9 @@ export async function runPlaywrightAudit(
         return (w.__ssMobileLcp && w.__ssMobileLcp > 0 ? w.__ssMobileLcp : Math.round(fcp?.startTime || 0)) || fallbackMs;
       }, mobileElapsedMs)
       .catch(() => mobileElapsedMs);
-    images.mobile3 = await mobilePage.screenshot({ type: "jpeg", quality: 82 });
+    images.mobile3 = await mobilePage
+      .screenshot({ type: "jpeg", quality: 78, animations: "disabled", timeout: 3500 })
+      .catch(() => images.desktop10);
 
     const mobileAudit = await mobilePage.evaluate(() => {
       const horizontalOverflow =
@@ -3611,14 +3602,18 @@ export async function runPlaywrightAudit(
     await mobilePage.evaluate(() => {
       window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.35, 700), behavior: "instant" });
     });
-    await mobilePage.waitForTimeout(450);
-    images.mobilefolders = await mobilePage.screenshot({ type: "jpeg", quality: 82 });
+    await mobilePage.waitForTimeout(220);
+    images.mobilefolders = await mobilePage
+      .screenshot({ type: "jpeg", quality: 74, animations: "disabled", timeout: 3500 })
+      .catch(() => images.mobile3);
 
     await mobilePage.evaluate(() => {
       window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.7, 1400), behavior: "instant" });
     });
-    await mobilePage.waitForTimeout(450);
-    images.mobilecase = await mobilePage.screenshot({ type: "jpeg", quality: 82 });
+    await mobilePage.waitForTimeout(220);
+    images.mobilecase = await mobilePage
+      .screenshot({ type: "jpeg", quality: 74, animations: "disabled", timeout: 3500 })
+      .catch(() => images.mobile3);
 
     let axeMobileViolations = 0;
     const mobileAxeSummary: AxeViolationSummary[] = [];
