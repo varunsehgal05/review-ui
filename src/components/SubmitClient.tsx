@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { signIn, signOut } from "next-auth/react";
+import { Ban } from "lucide-react";
 import { BrandMark } from "@/components/BrandMark";
 import { ButtonSpinner } from "@/components/Spinner";
 import {
@@ -1322,9 +1323,17 @@ export function SubmitClient({
                         ? "FOLLOW-UP RE-REVIEW"
                         : "NEW SITE AUDIT"}
                     </span>
-                    <span className="font-mono-meta text-[12px] text-[#4a5572]">
-                      Signed in as {userEmail}
-                    </span>
+                    <div className="flex items-center gap-2.5">
+                      {(submitting || Boolean(activeJob)) && (
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-[#e6beb7] bg-[#fce8e6] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#963c29]">
+                          <Ban className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Inputs locked</span>
+                        </span>
+                      )}
+                      <span className="font-mono-meta text-[12px] text-[#4a5572]">
+                        Signed in as {userEmail}
+                      </span>
+                    </div>
                   </div>
 
                   {formError && (
@@ -1344,6 +1353,16 @@ export function SubmitClient({
                       {monitorNotice}
                     </div>
                   )}
+
+                  <fieldset
+                    disabled={submitting || Boolean(activeJob)}
+                    aria-busy={submitting || Boolean(activeJob)}
+                    className={
+                      submitting || Boolean(activeJob)
+                        ? "space-y-6 opacity-75 audit-form-locked transition-opacity"
+                        : "space-y-6"
+                    }
+                  >
 
                   <div className="space-y-2">
                     <label
@@ -1669,10 +1688,13 @@ export function SubmitClient({
                     <button
                       type="submit"
                       disabled={submitting || Boolean(activeJob)}
-                      className="btn-interactive inline-flex items-center gap-2 rounded-full bg-[#141b33] px-7 py-3.5 text-[15px] font-medium text-[#faf9f4] hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-75"
+                      className="btn-interactive inline-flex items-center gap-2 rounded-full bg-[#141b33] px-7 py-3.5 text-[15px] font-medium text-[#faf9f4] hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-80 disabled:cursor-not-allowed"
                     >
                       {(submitting || activeJob) && (
-                        <ButtonSpinner className="w-4 h-4 text-[#f5d565]" />
+                        <>
+                          <ButtonSpinner className="w-4 h-4 text-[#f5d565]" />
+                          <Ban className="w-3.5 h-3.5 text-[#e36d43]" aria-hidden="true" />
+                        </>
                       )}
                       <span>
                         {submitting || activeJob
@@ -1686,6 +1708,7 @@ export function SubmitClient({
                       )}
                     </button>
                   </div>
+                  </fieldset>
                 </form>
               </div>
             </div>
