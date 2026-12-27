@@ -1506,10 +1506,10 @@ export async function runPlaywrightAudit(
             const displayLabel = label || href.slice(0, 40) || `Icon control #${rawItems.length + 1}`;
 
             if (
-              /^(skip|skip intro|accept cookies|close|close window|minimize|maximize|dismiss|×|✕|–|—)$/i.test(displayLabel) ||
+              /^(skip|skip intro|accept cookies|close|close window|minimize|maximize|dismiss|trash|×|✕|–|—)$/i.test(displayLabel) ||
               /^skip to\b/i.test(displayLabel) ||
               /\b(sign out|log out|logout|delete account|unsubscribe)\b/i.test(displayLabel) ||
-              /\b(currently installing|coming soon|under development|installing…)\b/i.test(`${displayLabel} ${ariaOrTitle}`) ||
+              /\b(currently installing|coming soon|under development|installing)\b|installing…/i.test(`${displayLabel} ${ariaOrTitle}`) ||
               /^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+\d{1,2}\s+\d/i.test(displayLabel)
             ) {
               continue;
@@ -1599,7 +1599,9 @@ export async function runPlaywrightAudit(
       (i) => i.kind === "app" && !i.isDockApp && !i.isResume && !i.isPrimaryMode && !i.isUtility
     );
     const tabs = allDiscovered.filter((i) => i.kind === "tab" && !i.isResume && !i.isPrimaryMode && !i.isUtility);
-    const primaryModes = allDiscovered.filter((i) => i.isPrimaryMode && !i.isResume);
+    const primaryModes = allDiscovered
+      .filter((i) => i.isPrimaryMode && !i.isResume)
+      .sort((a, b) => (/recruiter/i.test(a.label) ? 0 : 1) - (/recruiter/i.test(b.label) ? 0 : 1));
     const functionalButtons = allDiscovered.filter(
       (i) => i.kind === "button" && !i.isResume && !i.isPrimaryMode && !i.isUtility
     );
@@ -1607,13 +1609,13 @@ export async function runPlaywrightAudit(
     const externalQueue = allDiscovered.filter((i) => i.kind === "external").slice(0, isFullAtoZ ? 5 : 2);
     const utilityQueue = allDiscovered.filter((i) => i.isUtility && !i.isResume && !i.isPrimaryMode);
 
-    const maxItems = isFullAtoZ ? 30 : 11;
+    const maxItems = isFullAtoZ ? 28 : 11;
     const orderedQueue: typeof allDiscovered = [
       ...resumeControls.slice(0, 1),
       ...dockApps,
-      ...otherApps,
       ...tabs,
       ...primaryModes,
+      ...otherApps,
       ...functionalButtons,
       ...routeQueue,
       ...externalQueue,
@@ -1628,13 +1630,19 @@ export async function runPlaywrightAudit(
         .filter((s) => s.length >= 6)
     );
     const baselineHeadingSet = new Set(renderedSignals.headings);
+    const baselineActiveWinTitle = await page
+      .evaluate(() => {
+        const w = document.querySelector(".app-window.active");
+        return (w?.querySelector(".window-title, header, h1, h2, h3")?.textContent || "").replace(/\s+/g, " ").trim();
+      })
+      .catch(() => "");
     const aggregatedTexts: string[] = [renderedSignals.textSample.slice(0, 900)];
     const seenNewChunks = new Set<string>();
     const aggregatedHeadings = new Set<string>(renderedSignals.headings);
     const aggregatedLinks: Array<{ href: string; text: string }> = [];
     let discoveredResumeUrl = "";
     let resumeModalText = "";
-    const aToZDeadline = Date.now() + (isFullAtoZ ? 58000 : 14000);
+    const aToZDeadline = Date.now() + (isFullAtoZ ? 72000 : 16000);
     const maxAtoZScreenshots = isFullAtoZ ? 24 : 6;
     let aToZScreenshotIdx = 0;
     let lastScreenshotSig = "";
@@ -1646,7 +1654,7 @@ export async function runPlaywrightAudit(
     const recordAtoZScreenshot = async (sig: string): Promise<string | undefined> => {
       if (aToZScreenshotIdx >= maxAtoZScreenshots || sig === lastScreenshotSig) return undefined;
       try {
-        const shotBuf = await page.screenshot({ type: "jpeg", quality: 55 });
+        const shotBuf = await page.screenshot({ type: "jpeg", quality: 52 });
         const key = `atoz_${aToZScreenshotIdx++}`;
         images[key] = shotBuf;
         lastScreenshotSig = sig;
@@ -1748,20 +1756,22 @@ export async function runPlaywrightAudit(
             .filter(Boolean)
             .slice(0, 6)
             .join("|");
-          const activeEl = document.querySelector(
-            '.app-window.active, [role="dialog"], dialog[open], [aria-modal="true"]'
-          ) as HTMLElement | null;
-          const activeTitle =
-            activeEl?.querySelector(".window-title, header, h1, h2, h3")?.textContent?.trim() || "";
-          const dialogs = Array.from(
-            document.querySelectorAll(
-              '[role="dialog"], dialog[open], [aria-modal="true"], [data-window], .app-window'
-            )
+          const openDialogs = Array.from(
+            document.querySelectorAll('[role="dialog"], dialog[open], [aria-modal="true"]')
           ).filter((d) => {
             const rect = d.getBoundingClientRect();
             const st = window.getComputedStyle(d);
             return rect.width > 0 && rect.height > 0 && st.display !== "none" && st.visibility !== "hidden";
-          }).length;
+          });
+          const activeEl =
+            (document.querySelector(".app-window.active") as HTMLElement | null) ||
+            (openDialogs[openDialogs.length - 1] as HTMLElement | undefined) ||
+            null;
+          const activeTitle =
+            (activeEl?.querySelector(".window-title, .titlebar, header, h1, h2, h3")?.textContent || "")
+              .replace(/\s+/g, " ")
+              .trim();
+          const activeWins = document.querySelectorAll(".app-window").length;
           const closeBtns = Array.from(
             document.querySelectorAll('button[title*="close" i], button[aria-label*="close" i]')
           ).filter((b) => b.getBoundingClientRect().width > 0).length;
@@ -1771,7 +1781,7 @@ export async function runPlaywrightAudit(
             sig: `${txt.slice(0, 180)}::${txt.slice(-180)}`,
             heads,
             activeTitle,
-            dialogs,
+            dialogs: openDialogs.length + activeWins,
             closeBtns,
           };
         })
@@ -1779,38 +1789,44 @@ export async function runPlaywrightAudit(
       if (!beforeSnap) continue;
 
       const beforeErrCount = consoleErrors.length + failedRequests.length;
-      const beforeAriaSelected = await loc.getAttribute("aria-selected", { timeout: 180 }).catch(() => null);
-      const beforeAriaExpanded = await loc.getAttribute("aria-expanded", { timeout: 180 }).catch(() => null);
-      const popupPromise = desktopContext.waitForEvent("page", { timeout: 350 }).catch(() => null);
+      const beforeAriaSelected = await loc.getAttribute("aria-selected", { timeout: 120 }).catch(() => null);
+      const beforeAriaExpanded = await loc.getAttribute("aria-expanded", { timeout: 120 }).catch(() => null);
+      const popupPromise = desktopContext.waitForEvent("page", { timeout: 450 }).catch(() => null);
 
       const clickT0 = Date.now();
       let clickErr = "";
-      try {
-        await loc.click({ timeout: 1400 });
-      } catch {
+      if (item.kind === "route") {
         try {
-          await loc.click({ timeout: 1000, force: true });
-        } catch (err2) {
+          await loc.click({ timeout: 1000 });
+        } catch {
+          try {
+            await loc.click({ timeout: 600, force: true });
+          } catch (err2) {
+            clickErr = err2 instanceof Error ? err2.message.slice(0, 80) : "click intercepted";
+          }
+        }
+      } else {
+        try {
+          await loc.click({ force: true, timeout: 450 });
+        } catch {
           try {
             await loc.evaluate((el) => (el as HTMLElement).click());
           } catch (err3) {
-            clickErr =
-              err3 instanceof Error
-                ? err3.message.slice(0, 80)
-                : err2 instanceof Error
-                  ? err2.message.slice(0, 80)
-                  : "click intercepted";
+            clickErr = err3 instanceof Error ? err3.message.slice(0, 80) : "click intercepted";
           }
         }
       }
 
-      await page.waitForTimeout(item.isPrimaryMode ? 550 : 320);
+      await page.waitForTimeout(item.isPrimaryMode ? 550 : 280);
       if (page.url() !== beforeSnap.url) {
         await page.waitForLoadState("networkidle", { timeout: 5500 }).catch(() => {});
-        await page.waitForTimeout(850);
+        await page.waitForTimeout(750);
       }
       const latencyMs = Math.max(15, Date.now() - clickT0);
-      const popupPage = await popupPromise;
+      const popupPage = await Promise.race([
+        popupPromise,
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 50)),
+      ]);
 
       if (popupPage) {
         const popUrl = popupPage.url();
@@ -1841,21 +1857,23 @@ export async function runPlaywrightAudit(
             href: a.getAttribute("href") || "",
             text: ((a as HTMLElement).innerText || "").replace(/\s+/g, " ").trim(),
           }));
-          const activeEl = document.querySelector(
-            '.app-window.active, [role="dialog"], dialog[open], [aria-modal="true"]'
-          ) as HTMLElement | null;
-          const activeTitle =
-            activeEl?.querySelector(".window-title, .titlebar, header, h1, h2, h3")?.textContent?.trim() || "";
-          const activeWinText = (activeEl?.textContent || "").replace(/\s+/g, " ").trim();
-          const dialogs = Array.from(
-            document.querySelectorAll(
-              '[role="dialog"], dialog[open], [aria-modal="true"], [data-window], .app-window'
-            )
+          const openDialogs = Array.from(
+            document.querySelectorAll('[role="dialog"], dialog[open], [aria-modal="true"]')
           ).filter((d) => {
             const rect = d.getBoundingClientRect();
             const st = window.getComputedStyle(d);
             return rect.width > 0 && rect.height > 0 && st.display !== "none" && st.visibility !== "hidden";
-          }).length;
+          });
+          const activeEl =
+            (document.querySelector(".app-window.active") as HTMLElement | null) ||
+            (openDialogs[openDialogs.length - 1] as HTMLElement | undefined) ||
+            null;
+          const activeTitle =
+            (activeEl?.querySelector(".window-title, .titlebar, header, h1, h2, h3")?.textContent || "")
+              .replace(/\s+/g, " ")
+              .trim();
+          const activeWinText = (activeEl?.textContent || "").replace(/\s+/g, " ").trim();
+          const activeWins = document.querySelectorAll(".app-window").length;
           const closeBtns = Array.from(
             document.querySelectorAll('button[title*="close" i], button[aria-label*="close" i]')
           ).filter((b) => b.getBoundingClientRect().width > 0).length;
@@ -1869,7 +1887,7 @@ export async function runPlaywrightAudit(
             txtSample: txt.slice(0, 3200),
             activeTitle: activeTitle.slice(0, 70),
             activeWinText: activeWinText.slice(0, 2400),
-            dialogs,
+            dialogs: openDialogs.length + activeWins,
             closeBtns,
           };
         })
@@ -1906,14 +1924,17 @@ export async function runPlaywrightAudit(
 
         const modalResumeProbe = await page
           .evaluate(() => {
-            const modalEls = Array.from(
-              document.querySelectorAll('.app-window.active, [role="dialog"], dialog[open], [aria-modal="true"], [data-window]')
-            ).filter((d) => {
-              const rect = d.getBoundingClientRect();
-              const st = window.getComputedStyle(d);
-              return rect.width > 0 && rect.height > 0 && st.display !== "none" && st.visibility !== "hidden";
-            });
-            const modalText = modalEls.map((m) => (m as HTMLElement).textContent || (m as HTMLElement).innerText || "").join(" ").replace(/\s+/g, " ").trim();
+            const activeWin = document.querySelector(".app-window.active") as HTMLElement | null;
+            const modalEls = activeWin
+              ? [activeWin]
+              : (Array.from(
+                  document.querySelectorAll('[role="dialog"], dialog[open], [aria-modal="true"]')
+                ).filter((d) => {
+                  const rect = d.getBoundingClientRect();
+                  const st = window.getComputedStyle(d);
+                  return rect.width > 0 && rect.height > 0 && st.display !== "none" && st.visibility !== "hidden";
+                }) as HTMLElement[]);
+            const modalText = modalEls.map((m) => m.textContent || m.innerText || "").join(" ").replace(/\s+/g, " ").trim();
             const pdfEl = Array.from(document.querySelectorAll("iframe[src], embed[src], object[data], a[href]"))
               .find((el) => {
                 const u = el.getAttribute("href") || el.getAttribute("src") || el.getAttribute("data") || "";
@@ -2132,19 +2153,26 @@ export async function runPlaywrightAudit(
           (Boolean(afterSnap.activeTitle) && afterSnap.activeTitle !== beforeSnap.activeTitle))
       ) {
         await page
-          .evaluate(() => {
-            const activeClose = document.querySelector(
-              '.app-window.active button[aria-label*="close" i], .app-window.active button[title*="close" i], [role="dialog"] button[aria-label*="close" i], dialog[open] button[aria-label*="close" i]'
-            );
-            if (activeClose instanceof HTMLElement) {
-              activeClose.click();
+          .evaluate((baseTitle) => {
+            const activeWin = document.querySelector(".app-window.active") as HTMLElement | null;
+            const activeWinTitle =
+              (activeWin?.querySelector(".window-title, .titlebar, header")?.textContent || "").replace(/\s+/g, " ").trim();
+            if (activeWin && (!baseTitle || activeWinTitle !== baseTitle)) {
+              const closeBtn = activeWin.querySelector(
+                'button[aria-label*="close" i], button[title*="close" i]'
+              );
+              if (closeBtn instanceof HTMLElement) closeBtn.click();
             }
-          })
+            const dlgClose = document.querySelector(
+              '[role="dialog"] button[aria-label*="close" i], dialog[open] button[aria-label*="close" i]'
+            );
+            if (dlgClose instanceof HTMLElement) dlgClose.click();
+          }, baselineActiveWinTitle)
           .catch(() => {});
-        await page.waitForTimeout(140);
+        await page.waitForTimeout(120);
         if (afterSnap.dialogs > beforeSnap.dialogs && escapeClosedModal === null) {
           await page.keyboard.press("Escape").catch(() => {});
-          await page.waitForTimeout(120);
+          await page.waitForTimeout(100);
           const stillOpen = await page
             .locator('[role="dialog"], dialog[open], [aria-modal="true"]')
             .first()
@@ -2152,6 +2180,10 @@ export async function runPlaywrightAudit(
             .catch(() => false);
           escapeClosedModal = !stillOpen;
         }
+      } else if (responsive && item.isPrimaryMode && afterSnap?.url === beforeSnap.url) {
+        // Exit screensaver / Lo-Fi overlay if triggered in-page so later controls remain unblocked
+        await page.keyboard.press("Escape").catch(() => {});
+        await page.waitForTimeout(100);
       }
     }
 
@@ -2206,7 +2238,7 @@ export async function runPlaywrightAudit(
       avgLatencyMs,
       missingA11yLabelsCount: aToZItems.filter((i) => i.missingA11yLabel).length,
       nestedSubScreensTested,
-      discoveredAppTextSample: mergedInteractiveText.slice(0, 600),
+      discoveredAppTextSample: mergedInteractiveText.slice(0, 1800),
       items: aToZItems,
     };
 

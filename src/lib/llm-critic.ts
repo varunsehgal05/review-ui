@@ -561,17 +561,31 @@ function buildHeuristicCritique(
       pinLabel: "Raw HTML & OG preview completeness",
     },
     {
-      title: "Performance, stability & link health",
-      body: `Measured TTFB ${webVitals.ttfbMs}ms, FCP ${webVitals.fcpMs}ms, LCP ${webVitals.lcpMs}ms, and CLS ${webVitals.cls}. Sampled ${linkHealth.totalChecked} links across ${artifacts.journeyPages.length} inspected view(s) (${linkHealth.brokenLinks.length} broken).`,
+      title: "Apps, buttons, alternate modes & performance",
+      body: `Measured TTFB ${webVitals.ttfbMs}ms, FCP ${webVitals.fcpMs}ms, LCP ${webVitals.lcpMs}ms, and CLS ${webVitals.cls} across ${artifacts.journeyPages.length} inspected view(s) (${linkHealth.brokenLinks.length} broken link(s)).${
+        aToZ && aToZ.testedCount > 0
+          ? ` A–Z Explorer tested ${aToZ.testedCount} controls (${aToZ.appsTested} apps, ${aToZ.tabsTested} tabs, ${aToZ.buttonsTested} buttons): ${aToZ.workingCount} worked cleanly${
+              aToZ.items.some((i) => i.urlAfter)
+                ? `, including alternate/route view(s) (${aToZ.items
+                    .filter((i) => i.urlAfter)
+                    .map((i) => i.label)
+                    .slice(0, 3)
+                    .join(", ")})`
+                : ""
+            }${aToZ.noOpCount > 0 ? `; ${aToZ.noOpCount} no-op control(s)` : ""}.`
+          : ""
+      }`,
       recommendation:
         linkHealth.brokenLinks.length > 0
           ? `Repair broken URL ${linkHealth.brokenLinks[0].url} (HTTP ${linkHealth.brokenLinks[0].status}) and preload the hero LCP element.`
-          : webVitals.lcpMs > 2500
-            ? "Optimize hero assets and fonts to bring LCP under 2,500ms."
-            : "Maintain sub-2.5s LCP and monitor weekly to catch accessibility or layout regressions.",
+          : aToZ && aToZ.noOpCount > 0
+            ? `Wire active feedback/transitions for the ${aToZ.noOpCount} unresponsive control(s) and add missing aria-labels where flagged (${aToZ.missingA11yLabelsCount ?? 0}).`
+            : webVitals.lcpMs > 2500
+              ? "Optimize hero assets and fonts to bring LCP under 2,500ms while preserving fast interaction response across apps and alternate modes."
+              : "All inspected apps, tabs, buttons, and alternate views responded cleanly—maintain sub-2.5s LCP with automated monitors.",
       pinX: 64,
       pinY: 44,
-      pinLabel: "Web Vitals & link health",
+      pinLabel: "App coverage, Web Vitals & links",
     },
   ];
 
@@ -660,7 +674,7 @@ Measured telemetry (CITE REAL NUMBERS, TEXT & SELECTORS):
 - Web Vitals: TTFB=${artifacts.webVitals.ttfbMs}ms, FCP=${artifacts.webVitals.fcpMs}ms, LCP=${artifacts.webVitals.lcpMs}ms, CLS=${artifacts.webVitals.cls}
 - Arrival hydration delta: 1s early text=${artifacts.earlyTextLength} chars -> settled=${artifacts.renderedSignals.textLength} chars
 - Typography & Desktop UX: H1="${artifacts.renderedSignals.h1}" (${artifacts.uxSignals.h1FontSizePx}px), Body=${artifacts.uxSignals.bodyFontSizePx}px (Ratio ${artifacts.uxSignals.h1BodyRatio}x), Visual Largest Heading="${artifacts.uxSignals.visualHeadingText || artifacts.renderedSignals.h1}" (${artifacts.uxSignals.visualHeadingPx || artifacts.uxSignals.h1FontSizePx}px, Ratio ${artifacts.uxSignals.visualHeadingRatio || artifacts.uxSignals.h1BodyRatio}x), Has Existing Subtitle=${Boolean(artifacts.uxSignals.hasHeroSubtitle)} (${JSON.stringify(artifacts.uxSignals.heroSubtitleSample || "")}), above-fold CTAs=${artifacts.uxSignals.aboveFoldCtaCount} (${JSON.stringify(artifacts.uxSignals.aboveFoldCtaLabels)})
-- Interactive A-to-Z App/Tab/Button Crawl: ${artifacts.aToZAudit ? `mode=${artifacts.aToZAudit.mode}, discovered=${artifacts.aToZAudit.discoveredCount}, tested=${artifacts.aToZAudit.testedCount} (apps=${artifacts.aToZAudit.appsTested}, tabs=${artifacts.aToZAudit.tabsTested}, buttons=${artifacts.aToZAudit.buttonsTested}, routes=${artifacts.aToZAudit.routesTested}), working=${artifacts.aToZAudit.workingCount}, noOp=${artifacts.aToZAudit.noOpCount}, errors=${artifacts.aToZAudit.errorCount}, controls=${JSON.stringify(artifacts.aToZAudit.items.slice(0, 26).map((i) => ({ kind: i.kind, label: i.label, outcome: i.outcome, detail: i.detail.slice(0, 75), ...(i.urlAfter ? { urlAfter: i.urlAfter } : {}) })))}, extractedAppAndModeText=${JSON.stringify((artifacts.aToZAudit.discoveredAppTextSample || "").slice(0, 1400))}` : "not run"}
+- Interactive A-to-Z App/Tab/Button Crawl: ${artifacts.aToZAudit ? `mode=${artifacts.aToZAudit.mode}, discovered=${artifacts.aToZAudit.discoveredCount}, tested=${artifacts.aToZAudit.testedCount} (apps=${artifacts.aToZAudit.appsTested}, tabs=${artifacts.aToZAudit.tabsTested}, buttons=${artifacts.aToZAudit.buttonsTested}, routes=${artifacts.aToZAudit.routesTested}), working=${artifacts.aToZAudit.workingCount}, noOp=${artifacts.aToZAudit.noOpCount}, errors=${artifacts.aToZAudit.errorCount}, controls=${JSON.stringify(artifacts.aToZAudit.items.slice(0, 26).map((i) => ({ kind: i.kind, label: i.label, outcome: i.outcome, detail: i.detail.slice(0, 75), ...(i.urlAfter ? { urlAfter: i.urlAfter } : {}) })))}, extractedAppAndModeText=${JSON.stringify((artifacts.aToZAudit.discoveredAppTextSample || "").slice(0, 1800))}` : "not run"}
 - Extracted Résumé / CV & Skills text (${artifacts.resumeArtifacts?.source ?? "portfolio_fallback"}): ${(artifacts.resumeArtifacts?.text || artifacts.interactiveSignals.textSample).slice(0, 1800)}
 - Mobile (390x844) UX: overflow=${artifacts.horizontalOverflowMobile}, smallTapTargets(<44px)=${artifacts.mobileMetrics.smallTapTargetCount}/${artifacts.mobileMetrics.totalTapTargets}, smallText(<13px)=${artifacts.mobileMetrics.smallTextNodes}
 - Grounded DOM bounding-box coordinates (% x/y on Desktop 1440x900): ${JSON.stringify(artifacts.elementBoxes)}
