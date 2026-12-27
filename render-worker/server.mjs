@@ -857,7 +857,7 @@ app.post("/audit", async (req, res) => {
         try {
           const { data } = await Promise.race([
             desktopCdp.send("Page.captureScreenshot", { format: "jpeg", quality }),
-            new Promise((_, rej) => setTimeout(() => rej(new Error("cdp_timeout")), 2200)),
+            new Promise((_, rej) => setTimeout(() => rej(new Error("cdp_timeout")), 4800)),
           ]);
           if (data) return Buffer.from(data, "base64");
         } catch {}
@@ -1312,18 +1312,16 @@ app.post("/audit", async (req, res) => {
     const maxItems = isFullAtoZ ? 18 : 8;
     const orderedQueue = [
       ...resumeControls.slice(0, 1),
-      ...dockAppsPrimary,
+      ...dockAppsPrimary.slice(0, 6),
       ...tabs.slice(0, 3),
-      ...functionalButtons.slice(0, 4),
-      ...dockAppsSecondary,
-      ...otherApps,
-      ...recruiterModes,
-      ...otherModes,
+      ...functionalButtons.slice(0, 3),
+      ...recruiterModes.slice(0, 1),
+      ...dockAppsSecondary.slice(0, 2),
+      ...otherApps.slice(0, 2),
+      ...otherModes.slice(0, 1),
       ...tabs.slice(3),
-      ...functionalButtons.slice(4),
+      ...functionalButtons.slice(3),
       ...routeQueue,
-      ...externalQueue,
-      ...utilityQueue,
     ].slice(0, maxItems);
 
     const aToZItems = [];
@@ -1349,8 +1347,15 @@ app.post("/audit", async (req, res) => {
     let downloadedPdfText = "";
     let downloadedPdfUrl = "";
     let resumeModalText = "";
-    const aToZDeadline = Date.now() + (isFullAtoZ ? 32000 : 10000);
-    const maxAtoZScreenshots = isFullAtoZ ? 15 : 6;
+    const aToZDeadline = Date.now() + (isFullAtoZ ? 46000 : 12000);
+    const maxAtoZScreenshots = isFullAtoZ ? 16 : 6;
+
+    // Disable slow CSS animations ONLY during the interactive A-Z click sweep (LCP/CLS/motion already measured)
+    await page
+      .addStyleTag({
+        content: "*, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }",
+      })
+      .catch(() => {});
     let aToZScreenshotIdx = 0;
     let lastScreenshotSig = "";
     const seenWindowSigs = new Set();
@@ -1794,10 +1799,10 @@ app.post("/audit", async (req, res) => {
         }
 
         if (responsive && !capturedProjectShot && (item.kind === "app" || item.kind === "tab")) {
-          images.desktopproject = itemImageKey ? images[itemImageKey] : await captureViewportJpeg(78).catch(() => images.desktop20);
+          images.desktopproject = itemImageKey ? images[itemImageKey] : images.desktop20;
           capturedProjectShot = true;
         } else if (responsive && capturedProjectShot && !capturedDeepShot && aToZItems.length >= 2) {
-          images.desktop30 = itemImageKey ? images[itemImageKey] : await captureViewportJpeg(76).catch(() => images.desktopproject);
+          images.desktop30 = itemImageKey ? images[itemImageKey] : images.desktopproject;
           images.desktopcase = images.desktop30;
           capturedDeepShot = true;
         }

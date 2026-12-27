@@ -1068,7 +1068,7 @@ export async function runPlaywrightAudit(
             desktopCdp.send("Page.captureScreenshot", { format: "jpeg", quality }) as Promise<{
               data?: string;
             }>,
-            new Promise<never>((_, rej) => setTimeout(() => rej(new Error("cdp_timeout")), 2200)),
+            new Promise<never>((_, rej) => setTimeout(() => rej(new Error("cdp_timeout")), 4800)),
           ]);
           if (data) return Buffer.from(data, "base64");
         } catch {
@@ -1639,21 +1639,19 @@ export async function runPlaywrightAudit(
     const externalQueue = allDiscovered.filter((i) => i.kind === "external").slice(0, isFullAtoZ ? 5 : 2);
     const utilityQueue = allDiscovered.filter((i) => i.isUtility && !i.isResume && !i.isPrimaryMode);
 
-    const maxItems = isFullAtoZ ? 24 : 10;
+    const maxItems = isFullAtoZ ? 18 : 8;
     const orderedQueue: typeof allDiscovered = [
       ...resumeControls.slice(0, 1),
-      ...dockAppsPrimary,
-      ...tabs.slice(0, 4),
-      ...functionalButtons.slice(0, 5),
-      ...dockAppsSecondary,
-      ...otherApps,
-      ...recruiterModes,
-      ...otherModes,
-      ...tabs.slice(4),
-      ...functionalButtons.slice(5),
+      ...dockAppsPrimary.slice(0, 6),
+      ...tabs.slice(0, 3),
+      ...functionalButtons.slice(0, 3),
+      ...recruiterModes.slice(0, 1),
+      ...dockAppsSecondary.slice(0, 2),
+      ...otherApps.slice(0, 2),
+      ...otherModes.slice(0, 1),
+      ...tabs.slice(3),
+      ...functionalButtons.slice(3),
       ...routeQueue,
-      ...externalQueue,
-      ...utilityQueue,
     ].slice(0, maxItems);
 
     const aToZItems: AtoZElementCheck[] = [];
@@ -1679,8 +1677,14 @@ export async function runPlaywrightAudit(
     let downloadedPdfText = "";
     let downloadedPdfUrl = "";
     let resumeModalText = "";
-    const aToZDeadline = Date.now() + (isFullAtoZ ? 36000 : 11000);
-    const maxAtoZScreenshots = isFullAtoZ ? 20 : 6;
+    const aToZDeadline = Date.now() + (isFullAtoZ ? 46000 : 12000);
+    const maxAtoZScreenshots = isFullAtoZ ? 16 : 6;
+
+    await page
+      .addStyleTag({
+        content: "*, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }",
+      })
+      .catch(() => {});
     let aToZScreenshotIdx = 0;
     let lastScreenshotSig = "";
     const seenWindowSigs = new Set<string>();
@@ -2141,10 +2145,10 @@ export async function runPlaywrightAudit(
         }
 
         if (responsive && !capturedProjectShot && (item.kind === "app" || item.kind === "tab")) {
-          images.desktopproject = itemImageKey ? images[itemImageKey] : await captureViewportJpeg(78).catch(() => images.desktop20);
+          images.desktopproject = itemImageKey ? images[itemImageKey] : images.desktop20;
           capturedProjectShot = true;
         } else if (responsive && capturedProjectShot && !capturedDeepShot && aToZItems.length >= 2) {
-          images.desktop30 = itemImageKey ? images[itemImageKey] : await captureViewportJpeg(76).catch(() => images.desktopproject);
+          images.desktop30 = itemImageKey ? images[itemImageKey] : images.desktopproject;
           images.desktopcase = images.desktop30;
           capturedDeepShot = true;
         }
