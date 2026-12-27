@@ -826,11 +826,9 @@ export function ReportView({
 
       <main>
         {/* 0. HERO / OVERVIEW */}
-        <section
-          id="overview"
-          className="wrap-editorial py-12 lg:py-16 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-start"
-        >
-          <div className="lg:col-span-5 space-y-6">
+        <section id="overview" className="wrap-editorial py-10 sm:py-12 lg:py-14 space-y-10">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
+            <div className="lg:col-span-5 space-y-5">
             <div className="inline-flex items-center gap-2.5 font-eyebrow text-[#394982]">
               <span
                 className="inline-block w-[8px] h-[8px] rounded-full bg-[#e36d43]"
@@ -993,47 +991,7 @@ export function ReportView({
               </blockquote>
             )}
 
-            <div className="pt-2 space-y-2">
-              <div className="font-eyebrow text-[#394982]">
-                Human vs AI at a glance
-              </div>
-              <div className="border border-[#d4d8e4] rounded-[10px] overflow-x-auto text-[12px] sm:text-[13px]">
-                <table className="w-full min-w-[420px] border-collapse">
-                  <thead>
-                    <tr className="border-b border-[#d4d8e4] text-left font-mono-meta text-[11px] uppercase tracking-wider text-[#394982]">
-                      <th className="py-2.5 px-3 font-medium">Focus</th>
-                      <th className="py-2.5 px-3 font-medium">
-                        <a href="#review" className="hover:underline">
-                          Human ↗
-                        </a>
-                      </th>
-                      <th className="py-2.5 px-3 font-medium bg-[#eef1f8]">
-                        <a href="#agents" className="hover:underline">
-                          AI reader ↗
-                        </a>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#d4d8e4]">
-                    {report.hero.glance.map((row) => (
-                      <tr key={row.focus} className="align-top">
-                        <td className="py-2.5 px-3 font-medium text-[#141b33] sm:whitespace-nowrap">
-                          {row.focus}
-                        </td>
-                        <td className="py-2.5 px-3 text-[#4a5572]">
-                          {row.human}
-                        </td>
-                        <td className="py-2.5 px-3 text-[#141b33] bg-[#eef1f8]">
-                          {row.ai}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <div className="no-print flex flex-wrap items-center gap-4 pt-2">
+            <div className="no-print flex flex-wrap items-center gap-3 pt-1">
               <a
                 href="#arrival"
                 className="inline-flex items-center gap-2 rounded-full bg-[#141b33] text-[#faf9f4] px-6 py-3 text-[14px] font-medium hover:bg-[#1f2a4d] transition-colors"
@@ -1067,7 +1025,7 @@ export function ReportView({
 
           <div className="lg:col-span-7 space-y-3">
             <div
-              className="relative rounded-[16px] p-6 sm:p-10 overflow-hidden border border-[#cbd0de]"
+              className="relative rounded-[16px] p-5 sm:p-8 overflow-hidden border border-[#cbd0de]"
               style={{
                 background:
                   "linear-gradient(145deg, #eef1f8, #d8e0f0 65%, #b8c4e0)",
@@ -1115,6 +1073,46 @@ export function ReportView({
                   Explore annotations ↗
                 </a>
               </div>
+            </div>
+          </div>
+        </div>
+
+          {/* Full-width balanced summary table — eliminates blank column whitespace */}
+          <div className="space-y-2.5 pt-2 border-t border-[#e5e8f1]">
+            <div className="font-eyebrow text-[#394982]">
+              Human vs AI at a glance
+            </div>
+            <div className="border border-[#d4d8e4] rounded-[12px] overflow-x-auto bg-[#fffefa] text-[13px] sm:text-[14px]">
+              <table className="w-full min-w-[540px] border-collapse">
+                <thead>
+                  <tr className="border-b border-[#d4d8e4] text-left font-mono-meta text-[11px] uppercase tracking-wider text-[#394982]">
+                    <th className="py-3 px-4 font-medium w-[190px]">Focus</th>
+                    <th className="py-3 px-4 font-medium">
+                      <a href="#review" className="hover:underline">
+                        Human lens ↗
+                      </a>
+                    </th>
+                    <th className="py-3 px-4 font-medium bg-[#eef1f8]">
+                      <a href="#agents" className="hover:underline">
+                        AI reader lens ↗
+                      </a>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#d4d8e4]">
+                  {report.hero.glance.map((row) => (
+                    <tr key={row.focus} className="align-top">
+                      <td className="py-3 px-4 font-medium text-[#141b33] sm:whitespace-nowrap">
+                        {row.focus}
+                      </td>
+                      <td className="py-3 px-4 text-[#4a5572]">{row.human}</td>
+                      <td className="py-3 px-4 text-[#141b33] bg-[#eef1f8]">
+                        {row.ai}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </div>
         </section>

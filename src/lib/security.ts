@@ -379,7 +379,7 @@ export async function verifyLiveWebsiteReachable(rawUrl: string): Promise<{
       { method: "HEAD", headers: reqHeaders },
       { timeoutMs: 4500, maxRedirects: 3 }
     );
-    if (res.status === 405 || res.status === 501) {
+    if (res.status === 405 || res.status === 501 || res.status === 404 || res.status === 403) {
       ({ response: res, finalUrl } = await safeServerFetch(
         normalizedUrl,
         { method: "GET", headers: reqHeaders },

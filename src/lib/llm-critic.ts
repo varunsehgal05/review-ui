@@ -375,13 +375,21 @@ function buildHeuristicCritique(
     ? `Reviewed for "${focusQuestion}". ${artifacts.siteTitle} reached LCP in ${webVitals.lcpMs}ms, surfaced ${uxSignals.aboveFoldCtaCount} above-the-fold actions${ctaPreview ? ` ("${ctaPreview}")` : ""}, and exposed ${renderedScore}/9 core signals (${rawScore}/9 in raw HTML).`
     : `${artifacts.siteTitle} (${targetRole || category}) reached LCP in ${webVitals.lcpMs}ms (CLS ${webVitals.cls}), scored ${renderedScore}/9 for AI readability, and logged ${axeDesktopViolations} desktop / ${axeMobileViolations} mobile axe-core findings.`;
 
+  const clipWords = (raw: string, maxLen: number): string => {
+    const clean = (raw || "").replace(/\s+/g, " ").trim();
+    if (clean.length <= maxLen) return clean;
+    const sliced = clean.slice(0, maxLen);
+    const lastSpace = sliced.lastIndexOf(" ");
+    return `${(lastSpace > 12 ? sliced.slice(0, lastSpace) : sliced).replace(/[.,;:!?-]+$/, "")}…`;
+  };
+
   const glance = [
     {
       focus: "First visit",
       human: h1IsSmallCardTag
-        ? `Display headline ("${visualText.slice(0, 42)}") leads at ${visualPx}px (${visualRatio}× body) with ${webVitals.lcpMs}ms LCP; <h1> tag sits on "${renderedSignals.h1.slice(0, 24)}" (${uxSignals.h1FontSizePx}px).`
+        ? `Display headline ("${clipWords(visualText, 44)}") leads at ${visualPx}px (${visualRatio}× body) with ${webVitals.lcpMs}ms LCP; semantic <h1> sits on "${clipWords(renderedSignals.h1, 24)}" (${uxSignals.h1FontSizePx}px).`
         : visualRatio >= 1.5 && visualText
-          ? `Display heading ("${visualText.slice(0, 42)}") leads at ${visualPx}px (${visualRatio}× body) with ${webVitals.lcpMs}ms LCP.`
+          ? `Display heading ("${clipWords(visualText, 44)}") leads at ${visualPx}px (${visualRatio}× body) with ${webVitals.lcpMs}ms LCP.`
           : `Weak heading scale (${visualRatio || 1}× body) slows immediate visual orientation on arrival.`,
       ai:
         rawScore <= 3
@@ -565,15 +573,17 @@ function buildHeuristicCritique(
       title: "Apps, buttons, alternate modes & performance",
       body: `Measured TTFB ${webVitals.ttfbMs}ms, FCP ${webVitals.fcpMs}ms, LCP ${webVitals.lcpMs}ms, and CLS ${webVitals.cls} across ${artifacts.journeyPages.length} inspected view(s) (${linkHealth.brokenLinks.length} broken link(s)).${
         aToZ && aToZ.testedCount > 0
-          ? ` A–Z Explorer tested ${aToZ.testedCount} controls (${aToZ.appsTested} apps, ${aToZ.tabsTested} tabs, ${aToZ.buttonsTested} buttons): ${aToZ.workingCount} worked cleanly${
-              aToZ.items.some((i) => i.urlAfter)
-                ? `, including alternate/route view(s) (${aToZ.items
-                    .filter((i) => i.urlAfter)
-                    .map((i) => i.label)
-                    .slice(0, 3)
-                    .join(", ")})`
-                : ""
-            }${aToZ.noOpCount > 0 ? `; ${aToZ.noOpCount} no-op control(s)` : ""}.`
+          ? (() => {
+              const verifiedNames = aToZ.items
+                .filter((i) => i.responsive)
+                .map((i) => i.label)
+                .slice(0, 8);
+              const routeNames = aToZ.items
+                .filter((i) => i.urlAfter)
+                .map((i) => i.label)
+                .slice(0, 3);
+              return ` A–Z Explorer tested ${aToZ.testedCount} controls (${aToZ.appsTested} apps, ${aToZ.tabsTested} tabs, ${aToZ.buttonsTested} buttons): ${aToZ.workingCount} worked cleanly${verifiedNames.length ? ` [${verifiedNames.join(", ")}]` : ""}${routeNames.length ? `, including alternate/route view(s) (${routeNames.join(", ")})` : ""}${aToZ.noOpCount > 0 ? `; ${aToZ.noOpCount} no-op control(s)` : ""}.`;
+            })()
           : ""
       }`,
       recommendation:
@@ -938,6 +948,23 @@ export async function generateReportFromAudit(params: {
         : "FIG. 03 / Deeper section";
     const sanitizedRewrite = sanitizeRewritePair(n.rewriteBefore, n.rewriteAfter);
 
+    const roleOrder: Array<"h1" | "cta" | "nav" | "featured"> = ["h1", "cta", "nav", "featured", "cta"];
+    const preferredBox =
+      artifacts.elementBoxes.find((b) => b.role === roleOrder[idx]) ??
+      artifacts.elementBoxes[idx % Math.max(1, artifacts.elementBoxes.length)];
+
+    let pinX = clampPct(n.pinX, preferredBox?.xPct ?? 35 + idx * 10);
+    let pinY = clampPct(n.pinY, preferredBox?.yPct ?? 30 + idx * 8);
+    if (artifacts.elementBoxes.length > 0 && preferredBox) {
+      const nearAny = artifacts.elementBoxes.some(
+        (b) => Math.hypot(b.xPct - pinX, b.yPct - pinY) <= 14
+      );
+      if (!nearAny) {
+        pinX = preferredBox.xPct;
+        pinY = preferredBox.yPct;
+      }
+    }
+
     return {
       index: String(idx + 1).padStart(2, "0"),
       title: n.title,
@@ -951,14 +978,15 @@ export async function generateReportFromAudit(params: {
       pins: [
         {
           number: idx + 1,
-          x: clampPct(n.pinX, 35 + idx * 10),
-          y: clampPct(n.pinY, 30 + idx * 8),
+          x: pinX,
+          y: pinY,
           label: n.pinLabel || n.title,
         },
       ],
     };
   });
 
+  const usedPinCoords: Array<{ x: number; y: number }> = [];
   const heroPins: PinPoint[] = [0, 1, 2].map((idx) => {
     const rawPin = critique.heroPins?.[idx];
     const targetIdx =
@@ -966,10 +994,35 @@ export async function generateReportFromAudit(params: {
         ? Math.min(notes.length - 1, Math.max(0, rawPin.noteIndex))
         : idx;
     const targetNote = notes[targetIdx];
+    const roleOrder: Array<"h1" | "cta" | "nav"> = ["h1", "cta", "nav"];
+    const fallbackBox =
+      artifacts.elementBoxes.find((b) => b.role === roleOrder[idx]) ??
+      artifacts.elementBoxes[idx % Math.max(1, artifacts.elementBoxes.length)];
+
+    let px = clampPct(rawPin?.x, targetNote?.pins[0]?.x ?? fallbackBox?.xPct ?? 35 + idx * 15);
+    let py = clampPct(rawPin?.y, targetNote?.pins[0]?.y ?? fallbackBox?.yPct ?? 35 + idx * 10);
+
+    // Snap off-target hero pins onto a real measured UI element so pins never float over blank wallpaper
+    if (artifacts.elementBoxes.length > 0 && fallbackBox) {
+      const nearReal = artifacts.elementBoxes.some(
+        (b) => Math.hypot(b.xPct - px, b.yPct - py) <= 13
+      );
+      if (!nearReal) {
+        px = fallbackBox.xPct;
+        py = fallbackBox.yPct;
+      }
+    }
+
+    if (usedPinCoords.some((u) => Math.hypot(u.x - px, u.y - py) < 8) && fallbackBox) {
+      px = fallbackBox.xPct;
+      py = fallbackBox.yPct;
+    }
+    usedPinCoords.push({ x: px, y: py });
+
     return {
       number: idx + 1,
-      x: clampPct(rawPin?.x, targetNote?.pins[0]?.x ?? 35 + idx * 15),
-      y: clampPct(rawPin?.y, targetNote?.pins[0]?.y ?? 35 + idx * 10),
+      x: px,
+      y: py,
       label: `Note ${targetIdx + 1} — ${targetNote?.title || "Finding"}`,
       noteIndex: targetIdx,
     };

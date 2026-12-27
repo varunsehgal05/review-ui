@@ -847,6 +847,19 @@ app.post("/audit", async (req, res) => {
       : [];
 
     const page = await desktopContext.newPage();
+    const desktopCdp = await desktopContext.newCDPSession(page).catch(() => null);
+    const captureViewportJpeg = async (quality = 55) => {
+      if (desktopCdp) {
+        try {
+          const { data } = await Promise.race([
+            desktopCdp.send("Page.captureScreenshot", { format: "jpeg", quality }),
+            new Promise((_, rej) => setTimeout(() => rej(new Error("cdp_timeout")), 2200)),
+          ]);
+          if (data) return Buffer.from(data, "base64");
+        } catch {}
+      }
+      return page.screenshot({ type: "jpeg", quality, animations: "disabled", timeout: 3000 });
+    };
     if (
       Object.keys(transferredLocalStorage).length > 0 ||
       Object.keys(transferredSessionStorage).length > 0
@@ -1120,23 +1133,30 @@ app.post("/audit", async (req, res) => {
     await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
     await page.waitForTimeout(250);
 
-    for (let waitPass = 0; waitPass < 7; waitPass++) {
+    for (let waitPass = 0; waitPass < 14; waitPass++) {
       const settled = await page
         .evaluate(() => {
           const animated = Array.from(
             document.querySelectorAll('[data-app-id], .dock-item, .menu-recruiter-btn')
           );
-          if (animated.length === 0) return true;
+          const allControls = Array.from(
+            document.querySelectorAll('a[href], button, [role="tab"], [role="button"], [data-app-id], .dock-item')
+          ).filter((el) => {
+            const st = window.getComputedStyle(el);
+            const r = el.getBoundingClientRect();
+            return st.display !== "none" && st.visibility !== "hidden" && st.opacity !== "0" && r.width > 8 && r.height > 8;
+          });
+          if (animated.length === 0) return allControls.length >= 4;
           const ready = animated.filter((el) => {
             const st = window.getComputedStyle(el);
             const r = el.getBoundingClientRect();
             return st.opacity !== "0" && r.bottom > 0;
           }).length;
-          return ready >= Math.max(3, Math.ceil(animated.length * 0.75));
+          return ready >= Math.max(5, Math.ceil(animated.length * 0.85)) && allControls.length >= 8;
         })
         .catch(() => true);
       if (settled) break;
-      await page.waitForTimeout(500);
+      await page.waitForTimeout(350);
     }
 
     const discoverInteractiveControls = async () => {
@@ -1285,18 +1305,18 @@ app.post("/audit", async (req, res) => {
     const externalQueue = allDiscovered.filter((i) => i.kind === "external").slice(0, isFullAtoZ ? 5 : 2);
     const utilityQueue = allDiscovered.filter((i) => i.isUtility && !i.isResume && !i.isPrimaryMode);
 
-    const maxItems = isFullAtoZ ? 18 : 8;
+    const maxItems = isFullAtoZ ? 24 : 10;
     const orderedQueue = [
       ...resumeControls.slice(0, 1),
       ...dockAppsPrimary,
-      ...tabs.slice(0, 3),
-      ...recruiterModes,
-      ...functionalButtons.slice(0, 4),
+      ...tabs.slice(0, 4),
+      ...functionalButtons.slice(0, 5),
       ...dockAppsSecondary,
-      ...otherModes,
       ...otherApps,
-      ...tabs.slice(3),
-      ...functionalButtons.slice(4),
+      ...recruiterModes,
+      ...otherModes,
+      ...tabs.slice(4),
+      ...functionalButtons.slice(5),
       ...routeQueue,
       ...externalQueue,
       ...utilityQueue,
@@ -1325,8 +1345,8 @@ app.post("/audit", async (req, res) => {
     let downloadedPdfText = "";
     let downloadedPdfUrl = "";
     let resumeModalText = "";
-    const aToZDeadline = Date.now() + (isFullAtoZ ? 24000 : 8500);
-    const maxAtoZScreenshots = isFullAtoZ ? 16 : 5;
+    const aToZDeadline = Date.now() + (isFullAtoZ ? 36000 : 11000);
+    const maxAtoZScreenshots = isFullAtoZ ? 20 : 6;
     let aToZScreenshotIdx = 0;
     let lastScreenshotSig = "";
     const seenWindowSigs = new Set();
@@ -1337,12 +1357,7 @@ app.post("/audit", async (req, res) => {
     const recordAtoZScreenshot = async (sig) => {
       if (aToZScreenshotIdx >= maxAtoZScreenshots || sig === lastScreenshotSig) return undefined;
       try {
-        const shotBuf = await page.screenshot({
-          type: "jpeg",
-          quality: 46,
-          animations: "disabled",
-          timeout: 4500,
-        });
+        const shotBuf = await captureViewportJpeg(48);
         const key = `atoz_${aToZScreenshotIdx++}`;
         images[key] = shotBuf;
         lastScreenshotSig = sig;
@@ -1775,10 +1790,10 @@ app.post("/audit", async (req, res) => {
         }
 
         if (responsive && !capturedProjectShot && (item.kind === "app" || item.kind === "tab")) {
-          images.desktopproject = itemImageKey ? images[itemImageKey] : await page.screenshot({ type: "jpeg", quality: 84 }).catch(() => images.desktop20);
+          images.desktopproject = itemImageKey ? images[itemImageKey] : await captureViewportJpeg(78).catch(() => images.desktop20);
           capturedProjectShot = true;
         } else if (responsive && capturedProjectShot && !capturedDeepShot && aToZItems.length >= 2) {
-          images.desktop30 = itemImageKey ? images[itemImageKey] : await page.screenshot({ type: "jpeg", quality: 82 }).catch(() => images.desktopproject);
+          images.desktop30 = itemImageKey ? images[itemImageKey] : await captureViewportJpeg(76).catch(() => images.desktopproject);
           images.desktopcase = images.desktop30;
           capturedDeepShot = true;
         }
@@ -2062,6 +2077,8 @@ app.post("/audit", async (req, res) => {
       const vh = window.innerHeight || 900;
       const boxFor = (el, role, label) => {
         if (!el) return null;
+        const st = window.getComputedStyle(el);
+        if (st.display === "none" || st.visibility === "hidden" || st.opacity === "0") return null;
         const r = el.getBoundingClientRect();
         if (r.width < 10 || r.height < 10 || r.bottom < 0 || r.top > vh) return null;
         return {
@@ -2071,11 +2088,20 @@ app.post("/audit", async (req, res) => {
           yPct: Math.max(6, Math.min(94, Math.round(((r.top + r.height / 2) / vh) * 100))),
         };
       };
+      const visualHeadingEl =
+        Array.from(document.querySelectorAll('h1, h2, h3, [role="heading"]')).find((el) => {
+          const r = el.getBoundingClientRect();
+          const txt = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+          return r.width > 40 && r.height > 14 && r.top > 20 && r.top < vh - 40 && txt.length >= 12;
+        }) || h1El;
+      const navTargetEl =
+        document.querySelector('[role="tablist"] button, [role="tablist"] a, aside button, aside a, .dock-item, header nav a, header nav button, nav a, nav button') ||
+        document.querySelector("header a, header button");
       const elementBoxes = [
-        boxFor(h1El, "h1", (h1El?.innerText || h1El?.textContent || "").replace(/\s+/g, " ").trim() || "Primary heading"),
-        boxFor(document.querySelector("header nav, nav"), "nav", "Top navigation"),
-        boxFor(interactiveEls.find((el) => { const r = el.getBoundingClientRect(); return r.width > 40 && r.height > 24 && r.top > 100 && r.top < 820; }) || null, "cta", aboveFoldCtaLabels[0] || "Primary CTA"),
-        boxFor(document.querySelector("main article, main section:nth-of-type(2), .card") || document.querySelector("main"), "featured", "Featured region"),
+        boxFor(visualHeadingEl, "h1", (visualHeadingEl?.innerText || visualHeadingEl?.textContent || "").replace(/\s+/g, " ").trim() || "Primary heading"),
+        boxFor(interactiveEls.find((el) => { const r = el.getBoundingClientRect(); return r.width > 40 && r.height > 20 && r.top > 80 && r.top < vh - 40; }) || null, "cta", aboveFoldCtaLabels[0] || "Primary CTA"),
+        boxFor(navTargetEl, "nav", (navTargetEl?.innerText || navTargetEl?.getAttribute?.("aria-label") || "Navigation / Dock").replace(/\s+/g, " ").trim()),
+        boxFor(document.querySelector("main article, main section:nth-of-type(2), .card, [data-card]") || document.querySelector(".app-window.active, main"), "featured", "Featured region"),
       ].filter(Boolean);
 
       return {
@@ -2136,7 +2162,7 @@ app.post("/audit", async (req, res) => {
               signal: AbortSignal.timeout(3500),
               redirect: "follow",
             });
-            if (lr.status === 405 || lr.status === 403) {
+            if (lr.status === 405 || lr.status === 403 || lr.status === 404 || lr.status === 501) {
               lr = await fetch(linkUrl, {
                 method: "GET",
                 headers: reqHeaders,
