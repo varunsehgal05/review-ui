@@ -32,6 +32,19 @@ const ANTI_BOT_SOCIAL_HOSTS = [
   "openai.com",
 ];
 
+function buildButtonSuggestedFix(params) {
+  const { label, selector = "button", outcome, hitboxPx, hoverFeedback, focusVisible, missingA11yLabel } = params;
+  const snippets = [];
+  if (outcome === "no_op") snippets.push(`/* Wire click handler or real route on "${label}" */\n${selector} { cursor: pointer; }`);
+  if (hitboxPx && (hitboxPx.width < 44 || hitboxPx.height < 44)) {
+    snippets.push(`/* Expand touch hitbox from ${hitboxPx.width}x${hitboxPx.height}px to >= 44x44px */\n${selector} { min-width: 44px; min-height: 44px; }`);
+  }
+  if (hoverFeedback === false) snippets.push(`/* Add hover feedback */\n${selector}:hover { transform: translateY(-1px); opacity: 0.92; transition: all 150ms ease; }`);
+  if (focusVisible === false) snippets.push(`/* Add keyboard focus ring */\n${selector}:focus-visible { outline: 2px solid #394982; outline-offset: 2px; }`);
+  if (missingA11yLabel) snippets.push(`<button aria-label="${label || "Action button"}">...</button>`);
+  return snippets.length > 0 ? snippets.join("\n\n") : undefined;
+}
+
 function isBrokenExternalResponse(linkUrl, status, cfMitigated) {
   if (status < 400) return false;
   if (status === 999 || status === 429) return false;
@@ -1527,7 +1540,30 @@ app.post("/audit", async (req, res) => {
             const isResume = /\b(résumé|resume|\bcv\b)\b/i.test(`${displayLabel} ${ariaOrTitle} ${href}`);
             const stableKey = `${kind}:${displayLabel.toLowerCase().replace(/[^a-z0-9:/._-]+/g, "_").slice(0, 40)}:${href.replace(/[^a-z0-9:/._-]+/g, "_").slice(0, 40)}`;
             el.setAttribute("data-ss-probe", stableKey);
-            rawItems.push({ probeKey: stableKey, label: displayLabel, kind, href, missingA11yLabel, isPrimaryMode, isUtility, isDockApp, isResume });
+            const vw = Math.max(320, window.innerWidth || 1440);
+            const vh = Math.max(400, window.innerHeight || 900);
+            const clampPct = (n) => Math.max(0, Math.min(100, Math.round(n * 10) / 10));
+            const boundsPct = {
+              x: clampPct((r.left / vw) * 100),
+              y: clampPct((Math.max(0, r.top) / vh) * 100),
+              width: clampPct((r.width / vw) * 100),
+              height: clampPct((r.height / vh) * 100),
+            };
+            const hitboxPx = { width: Math.round(r.width), height: Math.round(r.height) };
+            const appAttr = el.getAttribute("data-app-id") || el.getAttribute("data-app");
+            const ariaSel = el.getAttribute("aria-label");
+            const clsSel = String(el.className || "").trim().split(/\s+/).filter(Boolean).slice(0, 2).join(".");
+            const tag = el.tagName.toLowerCase();
+            const selector = el.id
+              ? `${tag}#${el.id.slice(0, 32)}`
+              : appAttr
+                ? `${tag}[data-app-id="${appAttr.slice(0, 28)}"]`
+                : ariaSel
+                  ? `${tag}[aria-label="${ariaSel.slice(0, 28)}"]`
+                  : clsSel
+                    ? `${tag}.${clsSel.slice(0, 38)}`
+                    : tag;
+            rawItems.push({ probeKey: stableKey, label: displayLabel, kind, href, missingA11yLabel, isPrimaryMode, isUtility, isDockApp, isResume, boundsPct, hitboxPx, selector });
           }
           return rawItems;
         }, parsed.origin)
@@ -1559,7 +1595,7 @@ app.post("/audit", async (req, res) => {
     const externalQueue = allDiscovered.filter((i) => i.kind === "external").slice(0, isFullAtoZ ? 5 : 2);
     const utilityQueue = allDiscovered.filter((i) => i.isUtility && !i.isResume && !i.isPrimaryMode);
 
-    const maxItems = isFullAtoZ ? 24 : 10;
+    const maxItems = isFullAtoZ ? 30 : 12;
     const orderedQueue = [
       ...resumeControls.slice(0, 1),
       ...dockAppsPrimary.slice(0, 14),
@@ -1689,6 +1725,10 @@ app.post("/audit", async (req, res) => {
             responsive: okExt,
             latencyMs: Date.now() - t0,
             missingA11yLabel: item.missingA11yLabel,
+            boundsPct: item.boundsPct,
+            hitboxPx: item.hitboxPx,
+            selector: item.selector,
+            suggestedFix: buildButtonSuggestedFix({ label: item.label, selector: item.selector, outcome: okExt ? "external_tab" : "error", hitboxPx: item.hitboxPx, missingA11yLabel: item.missingA11yLabel }),
           });
         } catch {
           aToZItems.push({
@@ -1700,6 +1740,9 @@ app.post("/audit", async (req, res) => {
             responsive: true,
             latencyMs: Date.now() - t0,
             missingA11yLabel: item.missingA11yLabel,
+            boundsPct: item.boundsPct,
+            hitboxPx: item.hitboxPx,
+            selector: item.selector,
           });
         }
         continue;
@@ -1791,6 +1834,43 @@ app.post("/audit", async (req, res) => {
         )
         .catch(() => "");
       const popupPromise = desktopContext.waitForEvent("page", { timeout: 280 }).catch(() => null);
+
+      let hoverFeedback = false;
+      let focusVisible = false;
+      try {
+        const preStyle = await loc
+          .evaluate((el) => {
+            const s = window.getComputedStyle(el);
+            return { cursor: s.cursor, bg: s.backgroundColor, color: s.color, transform: s.transform, shadow: s.boxShadow, border: s.borderColor, opacity: s.opacity };
+          }, undefined, { timeout: 220 })
+          .catch(() => null);
+        if (preStyle) {
+          await loc.hover({ timeout: 200, force: true }).catch(() => {});
+          const postHover = await loc
+            .evaluate((el) => {
+              const s = window.getComputedStyle(el);
+              return { cursor: s.cursor, bg: s.backgroundColor, color: s.color, transform: s.transform, shadow: s.boxShadow, border: s.borderColor, opacity: s.opacity };
+            }, undefined, { timeout: 200 })
+            .catch(() => null);
+          if (postHover) {
+            hoverFeedback =
+              postHover.cursor === "pointer" ||
+              postHover.bg !== preStyle.bg ||
+              postHover.color !== preStyle.color ||
+              postHover.transform !== preStyle.transform ||
+              postHover.shadow !== preStyle.shadow ||
+              postHover.border !== preStyle.border ||
+              postHover.opacity !== preStyle.opacity;
+          }
+          focusVisible = await loc
+            .evaluate((el, baseShadow) => {
+              el.focus({ preventScroll: true });
+              const fs = window.getComputedStyle(el);
+              return (fs.outlineStyle !== "none" && parseFloat(fs.outlineWidth || "0") >= 1) || fs.boxShadow !== baseShadow;
+            }, preStyle.shadow, { timeout: 200 })
+            .catch(() => false);
+        }
+      } catch {}
 
       const clickT0 = Date.now();
       let clickErr = "";
@@ -2164,7 +2244,14 @@ app.post("/audit", async (req, res) => {
         textDelta,
         newHeading: newHeading?.slice(0, 64),
         imageKey: itemImageKey,
+        beforeImageKey: itemImageKey ? "desktop10" : undefined,
         missingA11yLabel: item.missingA11yLabel,
+        boundsPct: item.boundsPct,
+        hitboxPx: item.hitboxPx,
+        hoverFeedback,
+        focusVisible,
+        selector: item.selector,
+        suggestedFix: buildButtonSuggestedFix({ label: item.label, selector: item.selector, outcome, hitboxPx: item.hitboxPx, hoverFeedback, focusVisible, missingA11yLabel: item.missingA11yLabel }),
       });
 
       const hasPendingPrimaryApps = orderedQueue
@@ -2323,6 +2410,105 @@ app.post("/audit", async (req, res) => {
     const avgLatencyMs =
       latencyVals.length > 0 ? Math.round(latencyVals.reduce((s, n) => s + n, 0) / latencyVals.length) : 0;
 
+    const formChecks = await page
+      .evaluate(() =>
+        Array.from(document.querySelectorAll("form")).slice(0, 3).map((form, idx) => {
+          const inputs = Array.from(form.querySelectorAll("input:not([type='hidden']):not([type='submit']), textarea, select"));
+          const labeledCount = inputs.filter((inp) => {
+            const id = inp.id;
+            return (id && Boolean(form.querySelector(`label[for="${CSS.escape(id)}"]`))) || Boolean(inp.closest("label")) || Boolean(inp.getAttribute("aria-label") || inp.getAttribute("placeholder"));
+          }).length;
+          const hasRequired = inputs.some((i) => i.hasAttribute("required"));
+          const validIfEmpty = typeof form.checkValidity === "function" ? form.checkValidity() : true;
+          const submitBtn = form.querySelector("button[type='submit'], input[type='submit'], button");
+          const label = (submitBtn?.innerText || form.getAttribute("aria-label") || `Form #${idx + 1}`).replace(/\s+/g, " ").trim().slice(0, 38);
+          const hasLabels = inputs.length === 0 || labeledCount >= inputs.length;
+          const emptySubmitHandled = hasRequired ? !validIfEmpty : Boolean(submitBtn);
+          return {
+            label,
+            fieldCount: inputs.length,
+            hasLabels,
+            emptySubmitHandled,
+            validationMessage: !hasLabels
+              ? "Some form fields are missing explicit labels."
+              : !emptySubmitHandled
+                ? "Add `required` attributes or inline validation feedback."
+                : "All form controls have labels and empty-submit guards.",
+            verdict: !hasLabels || !emptySubmitHandled ? "needs_work" : "good",
+          };
+        })
+      )
+      .catch(() => []);
+
+    const currentBrokenAnchors = await page
+      .evaluate(() => {
+        let broken = 0;
+        for (const a of document.querySelectorAll('a[href^="#"]')) {
+          const h = a.getAttribute("href") || "";
+          if (h.length <= 1) continue;
+          const id = h.slice(1);
+          if (!document.getElementById(id) && !document.querySelector(`[name="${CSS.escape(id)}"]`)) broken++;
+        }
+        return broken;
+      })
+      .catch(() => 0);
+
+    const subPagesAudited = [
+      {
+        url: normalizedUrl,
+        path: parsed.pathname || "/",
+        status: 200,
+        title: renderedSignals.title.slice(0, 60) || host,
+        h1: renderedSignals.h1.slice(0, 60) || "None",
+        buttonsCount: allDiscovered.length,
+        brokenAnchors: currentBrokenAnchors,
+        emptyStateIssue: currentBrokenAnchors > 0 ? `${currentBrokenAnchors} in-page #anchor link(s) point to missing section IDs.` : undefined,
+      },
+    ];
+    await Promise.all(
+      routeQueue
+        .map((r) => {
+          try {
+            return new URL(r.href, normalizedUrl).toString();
+          } catch {
+            return "";
+          }
+        })
+        .filter((u) => u && u !== normalizedUrl)
+        .slice(0, 4)
+        .map(async (subUrl) => {
+          try {
+            const uObj = new URL(subUrl);
+            const r = await fetch(subUrl, { signal: AbortSignal.timeout(2500), headers: { "User-Agent": "SiteScopeSubPageAudit/1.0" } });
+            const html = r.ok ? await r.text() : "";
+            const titleM = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]?.trim() || "";
+            const h1M = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1]?.replace(/<[^>]+>/g, "").trim() || "";
+            subPagesAudited.push({
+              url: subUrl,
+              path: uObj.pathname || "/",
+              status: r.status,
+              title: titleM.slice(0, 60) || uObj.pathname,
+              h1: h1M.slice(0, 60) || (r.ok ? "SPA / Dynamic H1" : "Error"),
+              buttonsCount: (html.match(/<(?:button|a\s[^>]*href)/gi) || []).length,
+              brokenAnchors: 0,
+              emptyStateIssue: !r.ok ? `Returned HTTP ${r.status}` : undefined,
+            });
+          } catch {}
+        })
+    );
+
+    const noOpLen = aToZItems.filter((i) => i.outcome === "no_op" || i.outcome === "error").length;
+    const trail = ["1. Hero arrival"];
+    const firstOpened = aToZItems.find((i) => i.responsive && (i.kind === "app" || i.kind === "tab"));
+    if (firstOpened) trail.push(`2. Opened "${firstOpened.label}"`);
+    if (discoveredResumeUrl || candidatePdfUrls.size > 0 || renderedSignals.hasPricingOrAction) {
+      trail.push(category === "portfolio" ? `${trail.length + 1}. Found Résumé / Work proof` : `${trail.length + 1}. Found Primary CTA / Pricing`);
+    }
+    if (renderedSignals.contactHref || /contact|mailto:/i.test(mergedInteractiveText)) {
+      trail.push(`${trail.length + 1}. Reached Contact / Action`);
+    }
+    const funnelVerdict = noOpLen === 0 && trail.length >= 3 ? "smooth" : noOpLen <= 2 && trail.length >= 2 ? "moderate_friction" : "high_friction";
+
     const aToZAudit = {
       mode: isFullAtoZ ? "full_atoz" : "standard",
       discoveredCount: allDiscovered.length,
@@ -2338,7 +2524,25 @@ app.post("/audit", async (req, res) => {
       avgLatencyMs,
       missingA11yLabelsCount: aToZItems.filter((i) => i.missingA11yLabel).length,
       nestedSubScreensTested,
+      allButtonsInventoryCount: allDiscovered.length,
+      smallTouchTargetsCount: aToZItems.filter((i) => i.hitboxPx && (i.hitboxPx.width < 44 || i.hitboxPx.height < 44)).length,
+      missingHoverFeedbackCount: aToZItems.filter((i) => i.hoverFeedback === false).length,
+      missingFocusRingCount: aToZItems.filter((i) => i.focusVisible === false).length,
       discoveredAppTextSample: mergedInteractiveText.slice(0, 1800),
+      formChecks,
+      subPagesAudited,
+      funnelAudit: {
+        goal: category === "portfolio" ? "Hero -> Work / Project -> Résumé -> Contact" : "Hero -> Value / Demo -> Pricing -> CTA",
+        stepsCount: trail.length,
+        deadEnds: noOpLen,
+        maxClicksToGoal: trail.length >= 3 ? Math.min(4, trail.length) : 5,
+        verdict: funnelVerdict,
+        trail,
+        summary:
+          funnelVerdict === "smooth"
+            ? `Smooth ${trail.length}-step journey (${subPagesAudited.length} sub-routes verified, ${noOpLen} dead ends).`
+            : `Visitors hit ${noOpLen} dead-end or unresponsive button(s) across the user funnel.`,
+      },
       items: aToZItems,
     };
 
@@ -3200,8 +3404,57 @@ app.post("/audit", async (req, res) => {
         const r = el.getBoundingClientRect();
         return r.width > 0 && r.height > 0 && (el.innerText || "").trim().length >= 4 && parseFloat(window.getComputedStyle(el).fontSize || "16") < 13;
       }).length;
-      return { horizontalOverflow, smallTapTargetCount, totalTapTargets: visibleTaps.length, smallTextNodes };
+
+      const vw = Math.max(320, window.innerWidth || 390);
+      const vh = Math.max(400, window.innerHeight || 844);
+      const clamp = (n) => Math.max(5, Math.min(95, Math.round(n)));
+      const mobilePins = [];
+      const h1 = document.querySelector("h1, h2");
+      if (h1) {
+        const hr = h1.getBoundingClientRect();
+        if (hr.width > 0 && hr.top < vh) {
+          mobilePins.push({
+            number: mobilePins.length + 1,
+            x: clamp(((hr.left + hr.width / 2) / vw) * 100),
+            y: clamp(((Math.max(12, hr.top) + Math.min(hr.height, 80) / 2) / vh) * 100),
+            label: "Mobile headline framing",
+            issue: hr.right > vw + 2 ? "Headline clips past 390px mobile width." : `Mobile headline renders cleanly (${Math.round(parseFloat(window.getComputedStyle(h1).fontSize || "24"))}px).`,
+            fix: hr.right > vw + 2 ? "Clamp font size (`clamp(1.6rem, 6vw, 3rem)`) and add `break-words`." : "Keep mobile headline concise (<= 2 lines).",
+            selector: h1.tagName.toLowerCase(),
+            severity: hr.right > vw + 2 ? "bad" : "ok",
+          });
+        }
+      }
+      for (const el of visibleTaps.filter((t) => { const r = t.getBoundingClientRect(); return r.top < vh && (r.width < 44 || r.height < 44); }).slice(0, 3)) {
+        const r = el.getBoundingClientRect();
+        const lbl = (el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || "Tap control").trim().slice(0, 26);
+        mobilePins.push({
+          number: mobilePins.length + 1,
+          x: clamp(((r.left + r.width / 2) / vw) * 100),
+          y: clamp(((r.top + r.height / 2) / vh) * 100),
+          label: `Small tap: ${lbl}`,
+          issue: `Touch box is ${Math.round(r.width)}x${Math.round(r.height)}px (< 44x44px target).`,
+          fix: "Add min-h-[44px] min-w-[44px] padding.",
+          selector: el.tagName.toLowerCase(),
+          severity: "warn",
+        });
+      }
+      if (horizontalOverflow) {
+        mobilePins.push({
+          number: mobilePins.length + 1,
+          x: 88,
+          y: 52,
+          label: "Mobile horizontal overflow",
+          issue: `Content extends ${Math.round(document.documentElement.scrollWidth - vw)}px wider than 390px viewport.`,
+          fix: "Add max-w-full overflow-x-clip and min-w-0.",
+          selector: "body",
+          severity: "bad",
+        });
+      }
+      return { horizontalOverflow, smallTapTargetCount, totalTapTargets: visibleTaps.length, smallTextNodes, mobilePins };
     });
+
+    aToZAudit.mobilePins = mobileMetrics.mobilePins;
 
     await mobilePage.evaluate(() => window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.35, 700), behavior: "instant" }));
     await mobilePage.waitForTimeout(180);

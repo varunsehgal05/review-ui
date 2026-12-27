@@ -18,6 +18,11 @@ import type {
 } from "@/types/review";
 import { evaluateAtsAgainstJobDescription } from "@/lib/ats-scoring";
 import { checkSafeText } from "@/lib/moderation";
+import {
+  classifyPinCategory,
+  extractFixChecklistItems,
+  type PinCategory,
+} from "@/lib/point-to-point";
 import { BrandMark } from "@/components/BrandMark";
 import { AnimationSuggestionsSection } from "@/components/AnimationSuggestionsSection";
 import { InfoHintButton } from "@/components/InfoHintButton";
@@ -462,9 +467,12 @@ export function ReportView({
     return () => window.removeEventListener("keydown", onKey);
   }, [lightboxItem]);
   const [activeNoteIndex, setActiveNoteIndex] = useState<number>(0);
-  const [stageMode, setStageMode] = useState<"screenshot" | "full" | "live">(
+  const [stageMode, setStageMode] = useState<"screenshot" | "mobile" | "full" | "live">(
     "screenshot"
   );
+  const [pinCategory, setPinCategory] = useState<PinCategory>("all");
+  const [expandedFixIdx, setExpandedFixIdx] = useState<number | null>(null);
+  const [fixSimulatorChecked, setFixSimulatorChecked] = useState<Record<string, boolean>>({});
   const [showPins, setShowPins] = useState<boolean>(true);
   const [embedStatus, setEmbedStatus] = useState<{
     checked: boolean;
@@ -2041,7 +2049,7 @@ export function ReportView({
                 {report.review.notesHeading}
               </h3>
 
-              <div className="no-print inline-flex flex-wrap items-center rounded-full border border-[#cbd0de] bg-[#fffefa] p-1 text-[13px]">
+              <div className="no-print inline-flex flex-wrap items-center rounded-full border border-[#cbd0de] bg-[#fffefa] p-1 text-[13px] gap-0.5">
                 <button
                   type="button"
                   onClick={() => setStageMode("screenshot")}
@@ -2051,7 +2059,18 @@ export function ReportView({
                       : "text-[#4a5572] hover:text-[#141b33]"
                   }`}
                 >
-                  Annotated screenshot
+                  Desktop pins
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStageMode("mobile")}
+                  className={`rounded-full px-3.5 py-1 font-medium transition-colors cursor-pointer ${
+                    stageMode === "mobile"
+                      ? "bg-[#141b33] text-[#f5d565]"
+                      : "text-[#4a5572] hover:text-[#141b33]"
+                  }`}
+                >
+                  Mobile pins ({aToZAudit?.mobilePins?.length ?? 0})
                 </button>
                 <button
                   type="button"
@@ -2078,8 +2097,36 @@ export function ReportView({
               </div>
             </div>
 
+            {stageMode === "screenshot" && (
+              <div className="no-print flex flex-wrap items-center gap-1.5 text-[11px] font-mono-meta">
+                <span className="text-[#4a5572] mr-1">PIN FILTER:</span>
+                {(
+                  [
+                    { key: "all", label: "All pins" },
+                    { key: "buttons", label: "Buttons & CTAs" },
+                    { key: "layout", label: "Layout" },
+                    { key: "accessibility", label: "Accessibility" },
+                    { key: "performance", label: "Performance" },
+                  ] as const
+                ).map((pf) => (
+                  <button
+                    key={pf.key}
+                    type="button"
+                    onClick={() => setPinCategory(pf.key)}
+                    className={`rounded-full border px-2.5 py-0.5 cursor-pointer transition-colors ${
+                      pinCategory === pf.key
+                        ? "bg-[#141b33] text-[#f5d565] border-[#141b33]"
+                        : "bg-[#fffefa] text-[#4a5572] border-[#cbd0de] hover:bg-[#eef1f8]"
+                    }`}
+                  >
+                    {pf.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
-              <div className="lg:col-span-7 space-y-3">
+              <div className="lg:col-span-7 min-w-0 space-y-3">
                 {stageMode === "screenshot" ? (
                   <>
                     <div className="relative rounded-[14px] border border-[#cbd0de] bg-[#fffefa] overflow-hidden shadow-sm">
@@ -2089,14 +2136,23 @@ export function ReportView({
                         className="w-full h-auto block object-cover"
                       />
 
-                      {showPins && activeNote.pins.map((pin) => (
-                        <AnnotatedPinMarker
-                          key={pin.number}
-                          pin={pin}
-                          variant="note"
-                          relatedNote={activeNote}
-                        />
-                      ))}
+                      {showPins &&
+                        activeNote.pins
+                          .filter(
+                            (pin) =>
+                              pinCategory === "all" ||
+                              classifyPinCategory(
+                                `${pin.label} ${activeNote.title} ${activeNote.recommendation}`
+                              ) === pinCategory
+                          )
+                          .map((pin) => (
+                            <AnnotatedPinMarker
+                              key={pin.number}
+                              pin={pin}
+                              variant="note"
+                              relatedNote={activeNote}
+                            />
+                          ))}
                     </div>
 
                     <div className="flex items-center justify-between gap-3 font-mono-meta text-[12px] text-[#4a5572]">
@@ -2119,6 +2175,88 @@ export function ReportView({
                       </div>
                     </div>
                   </>
+                ) : stageMode === "mobile" ? (
+                  <div className="space-y-4">
+                    <div className="relative max-w-[360px] mx-auto rounded-[20px] border-2 border-[#141b33] bg-[#fffefa] overflow-hidden shadow-md">
+                      <img
+                        src={
+                          report.arrival.devices.mobile.steps[0]?.image ||
+                          report.hero.heroImage
+                        }
+                        alt={`Mobile 390px view of ${report.siteTitle} with pins`}
+                        className="w-full h-auto block"
+                      />
+                      {showPins &&
+                        (aToZAudit?.mobilePins || []).map((mp) => (
+                          <div
+                            key={mp.number}
+                            style={{ left: `${mp.x}%`, top: `${mp.y}%` }}
+                            className="no-print group/mpin absolute -translate-x-1/2 -translate-y-1/2 z-20 hover:z-40"
+                          >
+                            <button
+                              type="button"
+                              aria-label={`Mobile Pin ${mp.number}: ${mp.label}`}
+                              className={`w-7 h-7 rounded-full font-mono-meta text-[11px] font-bold flex items-center justify-center shadow-md cursor-pointer ring-2 ring-white ${
+                                mp.severity === "bad"
+                                  ? "bg-[#963c29] text-white"
+                                  : mp.severity === "warn"
+                                    ? "bg-[#f5d565] text-[#141b33]"
+                                    : "bg-[#245c4b] text-white"
+                              }`}
+                            >
+                              {mp.number}
+                            </button>
+                            <div
+                              role="tooltip"
+                              className="pointer-events-none opacity-0 group-hover/mpin:opacity-100 group-focus-within/mpin:opacity-100 transition-opacity absolute left-1/2 -translate-x-1/2 bottom-full mb-2 w-56 rounded-[10px] border border-[#3a4773] bg-[#141b33] text-[#faf9f4] p-2.5 shadow-xl text-left text-[11px] z-50"
+                            >
+                              <div className="font-mono-meta text-[10px] uppercase text-[#f5d565] font-semibold">
+                                Mobile Pin #{mp.number} · {mp.label}
+                              </div>
+                              <p className="mt-1 text-[#dce3f5]">{mp.issue}</p>
+                              <p className="mt-1 text-[#a7dfc9] font-mono-meta text-[10px]">
+                                Fix: {mp.fix}
+                              </p>
+                            </div>
+                          </div>
+                        ))}
+                    </div>
+                    {(aToZAudit?.mobilePins || []).length > 0 ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[12px]">
+                        {(aToZAudit?.mobilePins || []).map((mp) => (
+                          <div
+                            key={mp.number}
+                            className="rounded-[10px] border border-[#cbd0de] bg-[#fffefa] p-3 space-y-1"
+                          >
+                            <div className="flex items-center justify-between gap-2 font-mono-meta text-[10px]">
+                              <span className="font-semibold text-[#141b33]">
+                                Pin #{mp.number} · {mp.label}
+                              </span>
+                              <span
+                                className={`rounded-full px-2 py-0.5 uppercase ${
+                                  mp.severity === "bad"
+                                    ? "bg-[#fce8e6] text-[#963c29]"
+                                    : mp.severity === "warn"
+                                      ? "bg-[#fef4d6] text-[#8a5612]"
+                                      : "bg-[#eef7f3] text-[#245c4b]"
+                                }`}
+                              >
+                                {mp.severity === "ok" ? "OK" : mp.severity}
+                              </span>
+                            </div>
+                            <p className="text-[#4a5572]">{mp.issue}</p>
+                            <p className="font-mono-meta text-[10px] text-[#394982]">
+                              Fix: {mp.fix}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-center font-mono-meta text-[11px] text-[#4a5572]">
+                        Run a Full A–Z audit to capture element-level Mobile Pins on 390px screens.
+                      </p>
+                    )}
+                  </div>
                 ) : stageMode === "full" ? (
                   <div className="space-y-2">
                     <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] overflow-y-auto max-h-[560px] shadow-sm">
@@ -3267,8 +3405,8 @@ export function ReportView({
                       value: String(aToZAudit.nestedSubScreensTested ?? 0),
                     },
                     {
-                      label: "Dead / missing a11y",
-                      value: `${aToZAudit.noOpCount + aToZAudit.errorCount} · ${aToZAudit.missingA11yLabelsCount ?? 0}`,
+                      label: "Small <44px / dead",
+                      value: `${aToZAudit.smallTouchTargetsCount ?? 0} · ${aToZAudit.noOpCount + aToZAudit.errorCount}`,
                     },
                   ].map((stat) => (
                     <div
@@ -3320,9 +3458,116 @@ export function ReportView({
                   </div>
                   <div className="font-mono-meta text-[12px] text-[#245c4b]">
                     {aToZAudit.workingCount} responsive · {aToZAudit.noOpCount} no-op ·{" "}
+                    {aToZAudit.missingHoverFeedbackCount ?? 0} no-hover ·{" "}
                     {aToZAudit.errorCount} error(s)
                   </div>
                 </div>
+
+                {/* Point-to-Point Conversion Funnel, Forms & Sub-Page Sweep */}
+                {(aToZAudit.funnelAudit ||
+                  (aToZAudit.formChecks && aToZAudit.formChecks.length > 0) ||
+                  (aToZAudit.subPagesAudited && aToZAudit.subPagesAudited.length > 0)) && (
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 text-[12px]">
+                    {aToZAudit.funnelAudit && (
+                      <div className="rounded-[12px] border border-[#cbd0de] bg-[#fffefa] p-4 space-y-2">
+                        <div className="flex items-center justify-between gap-2 font-mono-meta text-[10px] uppercase text-[#394982]">
+                          <span>User Conversion Funnel</span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 ${
+                              aToZAudit.funnelAudit.verdict === "smooth"
+                                ? "bg-[#e3f2ec] text-[#245c4b]"
+                                : "bg-[#fef4d6] text-[#8a5612]"
+                            }`}
+                          >
+                            {aToZAudit.funnelAudit.maxClicksToGoal} clicks
+                          </span>
+                        </div>
+                        <p className="font-medium text-[#141b33]">
+                          {aToZAudit.funnelAudit.goal}
+                        </p>
+                        <div className="flex flex-wrap gap-1">
+                          {aToZAudit.funnelAudit.trail.map((step, sIdx) => (
+                            <span
+                              key={sIdx}
+                              className="rounded bg-[#eef1f8] px-2 py-0.5 font-mono-meta text-[10px] text-[#141b33]"
+                            >
+                              {step}
+                            </span>
+                          ))}
+                        </div>
+                        <p className="text-[#4a5572]">{aToZAudit.funnelAudit.summary}</p>
+                      </div>
+                    )}
+
+                    {aToZAudit.formChecks && aToZAudit.formChecks.length > 0 && (
+                      <div className="rounded-[12px] border border-[#cbd0de] bg-[#fffefa] p-4 space-y-2">
+                        <div className="font-mono-meta text-[10px] uppercase text-[#394982]">
+                          Forms &amp; Inputs Stress Test ({aToZAudit.formChecks.length})
+                        </div>
+                        <div className="space-y-1.5">
+                          {aToZAudit.formChecks.map((fc, fIdx) => (
+                            <div
+                              key={fIdx}
+                              className="rounded-[8px] border border-[#e5e8f1] bg-[#faf9f4] px-2.5 py-2 flex items-start justify-between gap-2"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-medium text-[#141b33] truncate">
+                                  {fc.label} ({fc.fieldCount} fields)
+                                </div>
+                                <div className="text-[11px] text-[#4a5572]">
+                                  {fc.validationMessage}
+                                </div>
+                              </div>
+                              <span
+                                className={`shrink-0 rounded-full px-2 py-0.5 font-mono-meta text-[9px] uppercase ${
+                                  fc.verdict === "good"
+                                    ? "bg-[#e3f2ec] text-[#245c4b]"
+                                    : "bg-[#fef4d6] text-[#8a5612]"
+                                }`}
+                              >
+                                {fc.verdict === "good" ? "PASS" : "FIX"}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {aToZAudit.subPagesAudited && aToZAudit.subPagesAudited.length > 0 && (
+                      <div className="rounded-[12px] border border-[#cbd0de] bg-[#fffefa] p-4 space-y-2">
+                        <div className="font-mono-meta text-[10px] uppercase text-[#394982]">
+                          Sub-Pages &amp; #Anchor Sweep ({aToZAudit.subPagesAudited.length})
+                        </div>
+                        <div className="space-y-1.5">
+                          {aToZAudit.subPagesAudited.slice(0, 4).map((sp, spIdx) => (
+                            <div
+                              key={spIdx}
+                              className="rounded-[8px] border border-[#e5e8f1] bg-[#faf9f4] px-2.5 py-1.5 flex items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-mono-meta text-[11px] text-[#141b33] truncate">
+                                  {sp.path}
+                                </div>
+                                <div className="text-[11px] text-[#4a5572] truncate">
+                                  {sp.emptyStateIssue || `${sp.buttonsCount} controls · H1: ${sp.h1}`}
+                                </div>
+                              </div>
+                              <span
+                                className={`shrink-0 rounded-full px-2 py-0.5 font-mono-meta text-[9px] ${
+                                  sp.status >= 200 && sp.status < 400 && sp.brokenAnchors === 0
+                                    ? "bg-[#e3f2ec] text-[#245c4b]"
+                                    : "bg-[#fce8e6] text-[#963c29]"
+                                }`}
+                              >
+                                {sp.status || "ERR"}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                   {aToZAudit.items
@@ -3374,8 +3619,24 @@ export function ReportView({
                                 decoding="async"
                                 className="w-full h-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.03]"
                               />
+                              {item.boundsPct && item.boundsPct.width > 0 && item.boundsPct.height > 0 && (
+                                <span
+                                  aria-hidden="true"
+                                  style={{
+                                    left: `${Math.max(1, Math.min(92, item.boundsPct.x))}%`,
+                                    top: `${Math.max(1, Math.min(90, item.boundsPct.y))}%`,
+                                    width: `${Math.max(5, Math.min(35, item.boundsPct.width))}%`,
+                                    height: `${Math.max(6, Math.min(28, item.boundsPct.height))}%`,
+                                  }}
+                                  className="pointer-events-none absolute border-2 border-[#e36d43] bg-[#f5d565]/20 rounded shadow-sm"
+                                >
+                                  <span className="absolute -top-2.5 -left-2 w-4 h-4 rounded-full bg-[#141b33] text-[#f5d565] font-mono-meta text-[9px] flex items-center justify-center">
+                                    {idx + 1}
+                                  </span>
+                                </span>
+                              )}
                               <span className="absolute bottom-2 right-2 rounded-full bg-[#141b33]/85 text-[#f5d565] px-2.5 py-0.5 font-mono-meta text-[10px]">
-                                Expand ⤢
+                                Before / After ⤢
                               </span>
                             </button>
                           ) : (
@@ -3420,6 +3681,39 @@ export function ReportView({
                                   {item.latencyMs}ms
                                 </span>
                               )}
+                              {item.hitboxPx && (
+                                <span
+                                  className={`rounded border px-1.5 py-0.5 ${
+                                    item.hitboxPx.width < 44 || item.hitboxPx.height < 44
+                                      ? "bg-[#fef4d6] border-[#f0d890] text-[#8a5612]"
+                                      : "bg-[#eef7f3] border-[#b9decb] text-[#245c4b]"
+                                  }`}
+                                >
+                                  {item.hitboxPx.width}×{item.hitboxPx.height}px
+                                </span>
+                              )}
+                              {typeof item.hoverFeedback === "boolean" && (
+                                <span
+                                  className={`rounded px-1.5 py-0.5 ${
+                                    item.hoverFeedback
+                                      ? "bg-[#eef7f3] text-[#245c4b]"
+                                      : "bg-[#fce8e6] text-[#963c29]"
+                                  }`}
+                                >
+                                  {item.hoverFeedback ? "Hover ✓" : "No hover"}
+                                </span>
+                              )}
+                              {typeof item.focusVisible === "boolean" && (
+                                <span
+                                  className={`rounded px-1.5 py-0.5 ${
+                                    item.focusVisible
+                                      ? "bg-[#eef7f3] text-[#245c4b]"
+                                      : "bg-[#fef4d6] text-[#8a5612]"
+                                  }`}
+                                >
+                                  {item.focusVisible ? "Focus ✓" : "No ring"}
+                                </span>
+                              )}
                               {typeof item.textDelta === "number" && item.textDelta > 0 && (
                                 <span className="rounded bg-[#eef7f3] text-[#245c4b] px-1.5 py-0.5">
                                   +{item.textDelta} chars
@@ -3429,6 +3723,17 @@ export function ReportView({
                                 <span className="rounded bg-[#fef4d6] text-[#8a5612] border border-[#f0d890] px-1.5 py-0.5">
                                   Missing aria-label
                                 </span>
+                              )}
+                              {item.suggestedFix && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedFixIdx((cur) => (cur === idx ? null : idx))
+                                  }
+                                  className="rounded bg-[#e8ecf5] text-[#394982] px-1.5 py-0.5 hover:bg-[#dce3f2] cursor-pointer"
+                                >
+                                  {expandedFixIdx === idx ? "Hide CSS fix" : "CSS fix"}
+                                </button>
                               )}
                               {item.urlAfter && (
                                 <a
@@ -3441,13 +3746,23 @@ export function ReportView({
                                 </a>
                               )}
                             </div>
+                            {expandedFixIdx === idx && item.suggestedFix && (
+                              <div className="mt-2 rounded-[8px] border border-[#cbd0de] bg-[#141b33] text-[#faf9f4] p-2.5 text-[10px] font-mono-meta space-y-1">
+                                {item.selector && (
+                                  <div className="text-[#f5d565]">Selector: {item.selector}</div>
+                                )}
+                                <pre className="whitespace-pre-wrap break-all text-[#dce3f5]">
+                                  {item.suggestedFix}
+                                </pre>
+                              </div>
+                            )}
                           </div>
                         </div>
                       );
                     })}
                 </div>
 
-                {/* Lightbox Modal for Enlarged A–Z Capture */}
+                {/* Lightbox Modal for Enlarged Before / After & Pin Target Capture */}
                 {lightboxItem && lightboxItem.image && (
                   <div
                     role="dialog"
@@ -3468,10 +3783,10 @@ export function ReportView({
                           <h3 className="font-editorial text-[20px] text-[#141b33] truncate">
                             {lightboxItem.label}
                           </h3>
-                          {lightboxItem.newHeading && (
-                            <span className="font-mono-meta text-[11px] text-[#4a5572] truncate">
-                              · {lightboxItem.newHeading}
-                            </span>
+                          {lightboxItem.selector && (
+                            <code className="font-mono-meta text-[11px] bg-[#eef1f8] px-2 py-0.5 rounded text-[#394982]">
+                              {lightboxItem.selector}
+                            </code>
                           )}
                         </div>
                         <button
@@ -3482,13 +3797,57 @@ export function ReportView({
                           Close ✕
                         </button>
                       </div>
-                      <div className="bg-[#eef1f8] max-h-[75vh] overflow-auto p-3 flex justify-center">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={lightboxItem.image}
-                          alt={`Full screenshot of ${lightboxItem.label}`}
-                          className="max-w-full h-auto rounded-[8px] border border-[#cbd0de]"
-                        />
+                      <div className="bg-[#eef1f8] max-h-[75vh] overflow-auto p-3 sm:p-4 space-y-3">
+                        <div
+                          className={`grid gap-3 ${
+                            lightboxItem.beforeImage ? "grid-cols-1 md:grid-cols-2" : "grid-cols-1"
+                          }`}
+                        >
+                          {lightboxItem.beforeImage && (
+                            <div className="space-y-1.5">
+                              <div className="font-mono-meta text-[10px] uppercase text-[#394982]">
+                                1. Before Click (Target Highlighted)
+                              </div>
+                              <div className="relative rounded-[8px] overflow-hidden border border-[#cbd0de] bg-white">
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  src={lightboxItem.beforeImage}
+                                  alt={`Before clicking ${lightboxItem.label}`}
+                                  className="w-full h-auto block"
+                                />
+                                {lightboxItem.boundsPct && (
+                                  <span
+                                    aria-hidden="true"
+                                    style={{
+                                      left: `${Math.max(1, Math.min(92, lightboxItem.boundsPct.x))}%`,
+                                      top: `${Math.max(1, Math.min(90, lightboxItem.boundsPct.y))}%`,
+                                      width: `${Math.max(5, Math.min(35, lightboxItem.boundsPct.width))}%`,
+                                      height: `${Math.max(6, Math.min(28, lightboxItem.boundsPct.height))}%`,
+                                    }}
+                                    className="pointer-events-none absolute border-2 border-[#e36d43] bg-[#f5d565]/30 rounded shadow-md"
+                                  />
+                                )}
+                              </div>
+                            </div>
+                          )}
+                          <div className="space-y-1.5">
+                            <div className="font-mono-meta text-[10px] uppercase text-[#245c4b]">
+                              {lightboxItem.beforeImage ? "2. After Click Result" : "Captured Result"}
+                            </div>
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={lightboxItem.image}
+                              alt={`Full screenshot of ${lightboxItem.label}`}
+                              className="w-full h-auto rounded-[8px] border border-[#cbd0de]"
+                            />
+                          </div>
+                        </div>
+                        {lightboxItem.suggestedFix && (
+                          <div className="rounded-[10px] bg-[#141b33] text-[#faf9f4] p-3 font-mono-meta text-[11px] space-y-1">
+                            <div className="text-[#f5d565]">Point-to-Point Fix for {lightboxItem.label}:</div>
+                            <pre className="whitespace-pre-wrap text-[#dce3f5]">{lightboxItem.suggestedFix}</pre>
+                          </div>
+                        )}
                       </div>
                       <div className="px-5 py-3 text-[13px] text-[#4a5572] flex flex-wrap items-center justify-between gap-2 bg-[#faf9f4] border-t border-[#e5e8f1]">
                         <span>{lightboxItem.detail}</span>
@@ -4284,6 +4643,79 @@ export function ReportView({
               Clear progress
             </button>
           </div>
+
+          {(() => {
+            const simItems = extractFixChecklistItems(report);
+            if (simItems.length === 0) return null;
+            const gainedPts = simItems.reduce(
+              (acc, item) => acc + (fixSimulatorChecked[item.id] ? item.estimatedPointGain : 0),
+              0
+            );
+            const totalPossiblePts = simItems.reduce((acc, item) => acc + item.estimatedPointGain, 0);
+            return (
+              <div className="rounded-[16px] border border-[#cbd0de] bg-[#fffefa] p-5 sm:p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="font-eyebrow text-[#394982]">
+                      POINT-TO-POINT FIX SCORE GAIN SIMULATOR
+                    </div>
+                    <h3 className="font-editorial text-[24px] text-[#141b33]">
+                      Tick fixes below to estimate your score &amp; leaderboard lift
+                    </h3>
+                  </div>
+                  <div className="rounded-full bg-[#141b33] text-[#f5d565] px-4 py-2 font-mono-meta text-[13px] font-semibold">
+                    Simulated lift: +{gainedPts} / +{totalPossiblePts} pts
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  {simItems.map((si) => {
+                    const checked = Boolean(fixSimulatorChecked[si.id]);
+                    return (
+                      <label
+                        key={si.id}
+                        className={`rounded-[10px] border px-3.5 py-2.5 flex items-start justify-between gap-3 cursor-pointer transition-colors ${
+                          checked
+                            ? "border-[#b9decb] bg-[#eef7f3]/70"
+                            : "border-[#dce1ee] bg-[#faf9f4] hover:bg-[#eef1f8]"
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setFixSimulatorChecked((prev) => ({
+                                ...prev,
+                                [si.id]: !prev[si.id],
+                              }))
+                            }
+                            className="mt-1 w-4 h-4 accent-[#245c4b] cursor-pointer shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <div
+                              className={`text-[13px] font-medium ${
+                                checked ? "line-through text-[#4a5572]" : "text-[#141b33]"
+                              }`}
+                            >
+                              {si.label}
+                            </div>
+                            {si.selectorOrTarget && (
+                              <div className="font-mono-meta text-[10px] text-[#6d7894] truncate">
+                                Target: {si.selectorOrTarget}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        <span className="rounded-full bg-[#e8ecf5] text-[#394982] px-2 py-0.5 font-mono-meta text-[10px] shrink-0">
+                          +{si.estimatedPointGain} pts
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
 
           <div className="rounded-[10px] bg-[#e8ecf5] border-l-[3px] border-[#394982] p-6 flex flex-wrap items-center justify-between gap-4">
             <div className="space-y-1 max-w-[680px]">

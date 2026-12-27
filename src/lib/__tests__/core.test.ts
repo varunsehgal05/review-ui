@@ -28,6 +28,11 @@ import {
   normalizeResumeUrl,
 } from "@/lib/resume-analyzer";
 import { explainAuditFailure } from "@/lib/error-explainer";
+import {
+  buildButtonSuggestedFix,
+  buildFunnelAuditSummary,
+  classifyPinCategory,
+} from "@/lib/point-to-point";
 import { checkSafeFilename, checkSafeText } from "@/lib/moderation";
 import {
   computeLeaderboardPoints,
@@ -729,5 +734,53 @@ describe("Plain-English audit failure explainer", () => {
 
     const cfErr = explainAuditFailure("HTTP 403 Cloudflare protection", "https://example.com");
     expect(cfErr.headline).toContain("bot protection");
+  });
+});
+
+describe("Point-to-point button, pin & funnel helpers", () => {
+  it("generates concrete CSS/ARIA fixes, categorizes pins, and builds funnel paths cleanly", () => {
+    expect(classifyPinCategory("Small tap target hover contrast axe")).toBe("accessibility");
+    expect(classifyPinCategory("Primary CTA button click hitbox")).toBe("buttons");
+    expect(classifyPinCategory("Slow 4.2s LCP and raw HTML score")).toBe("performance");
+
+    const fix = buildButtonSuggestedFix({
+      label: "GitHub",
+      selector: "button.gh-btn",
+      outcome: "no_op",
+      hitboxPx: { width: 32, height: 28 },
+      hoverFeedback: false,
+      focusVisible: false,
+      missingA11yLabel: true,
+    });
+    expect(fix).toContain("min-width: 44px");
+    expect(fix).toContain("button.gh-btn:hover");
+    expect(fix).toContain(":focus-visible");
+    expect(fix).toContain('aria-label="GitHub"');
+
+    const funnel = buildFunnelAuditSummary({
+      category: "portfolio",
+      items: [
+        {
+          label: "Projects",
+          kind: "app",
+          outcome: "opened_view",
+          detail: "Opened Projects",
+          responsive: true,
+        },
+        {
+          label: "Broken Icon",
+          kind: "button",
+          outcome: "no_op",
+          detail: "Dead",
+          responsive: false,
+        },
+      ],
+      subPagesCount: 3,
+      hasResumeOrCta: true,
+      hasContactOrEmail: true,
+    });
+    expect(funnel.deadEnds).toBe(1);
+    expect(funnel.verdict).toBe("moderate_friction");
+    expect(funnel.trail.length).toBeGreaterThanOrEqual(3);
   });
 });

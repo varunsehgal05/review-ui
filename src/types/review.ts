@@ -165,6 +165,54 @@ export interface UxQualitySignals {
   hasViewportMeta: boolean;
 }
 
+export interface ElementBoundsPct {
+  x: number; // 0..100 left %
+  y: number; // 0..100 top %
+  width: number; // 0..100 width %
+  height: number; // 0..100 height %
+}
+
+export interface FormAuditCheck {
+  label: string;
+  fieldCount: number;
+  hasLabels: boolean;
+  emptySubmitHandled: boolean;
+  validationMessage?: string;
+  verdict: "good" | "needs_work" | "broken";
+}
+
+export interface SubPageAuditItem {
+  url: string;
+  path: string;
+  status: number;
+  title: string;
+  h1: string;
+  buttonsCount: number;
+  brokenAnchors: number;
+  emptyStateIssue?: string;
+}
+
+export interface FunnelPathAudit {
+  goal: string;
+  stepsCount: number;
+  deadEnds: number;
+  maxClicksToGoal: number;
+  verdict: "smooth" | "moderate_friction" | "high_friction";
+  trail: string[];
+  summary: string;
+}
+
+export interface MobilePinPoint {
+  number: number;
+  x: number; // 0..100
+  y: number; // 0..100
+  label: string;
+  issue: string;
+  fix: string;
+  selector?: string;
+  severity: "ok" | "warn" | "bad";
+}
+
 export interface AtoZElementCheck {
   label: string;
   kind: "app" | "tab" | "button" | "route" | "external";
@@ -177,8 +225,16 @@ export interface AtoZElementCheck {
   newHeading?: string;
   image?: string;
   imageKey?: string;
+  beforeImage?: string;
+  beforeImageKey?: string;
   missingA11yLabel?: boolean;
   parentApp?: string;
+  boundsPct?: ElementBoundsPct;
+  hitboxPx?: { width: number; height: number };
+  hoverFeedback?: boolean;
+  focusVisible?: boolean;
+  selector?: string;
+  suggestedFix?: string;
 }
 
 export interface AtoZAuditSummary {
@@ -196,7 +252,15 @@ export interface AtoZAuditSummary {
   avgLatencyMs?: number;
   missingA11yLabelsCount?: number;
   nestedSubScreensTested?: number;
+  allButtonsInventoryCount?: number;
+  smallTouchTargetsCount?: number;
+  missingHoverFeedbackCount?: number;
+  missingFocusRingCount?: number;
   discoveredAppTextSample?: string;
+  formChecks?: FormAuditCheck[];
+  subPagesAudited?: SubPageAuditItem[];
+  funnelAudit?: FunnelPathAudit;
+  mobilePins?: MobilePinPoint[];
   items: AtoZElementCheck[];
 }
 
