@@ -1358,13 +1358,13 @@ export async function runPlaywrightAudit(
             const txt = ((el as HTMLElement).innerText || "").replace(/\s+/g, " ").trim();
             const looksLoader =
               /\b(boot|load|loader|loading|preload|splash|curtain|intro-overlay|desktop-in-rebuild)\b/i.test(clsId) ||
-              /\b(initializing|booting|loading|press any key|click to skip)\b/i.test(txt) ||
+              /\b(initializing|booting|loading|assembling|workspace frame|rebuilding|press any key|click to skip)\b/i.test(txt) ||
               Boolean(el.querySelector('[role="progressbar"], [class*="spinner" i], [class*="progress" i]'));
             return isOverlay && (looksLoader || (!hasMainMount && !hasDock));
           });
           const isTextLoading =
             !hasMainMount &&
-            /\b(loading|booting|initializing|starting os|preparing|please wait|press any key|click to skip)\b|\b\d{1,3}%\b/i.test(
+            /\b(loading|booting|initializing|assembling|workspace frame|starting os|preparing|please wait|press any key|click to skip)\b|\b\d{1,3}%\b/i.test(
               bodyTxt
             ) &&
             bodyTxt.length < 480;
@@ -1911,7 +1911,14 @@ export async function runPlaywrightAudit(
               kind = "tab";
             }
 
-            const isDockApp = Boolean(isDockOrMenu || inDock);
+            const isPrimaryMode = /\b(recruiter brief|simple mode|classic view|lo-fi|switch perspective|recruiter)\b/i.test(
+              `${displayLabel} ${ariaOrTitle}`
+            );
+            const isDockApp = Boolean(
+              (isDockOrMenu || inDock) &&
+                !el.classList.contains("menu-recruiter-btn") &&
+                !isPrimaryMode
+            );
             const dedupeKey = `${kind}:${displayLabel.toLowerCase()}:${href.slice(0, 60)}`;
             const existingIdx = seenKeys.get(dedupeKey);
             if (existingIdx !== undefined) {
@@ -1924,10 +1931,6 @@ export async function runPlaywrightAudit(
               continue;
             }
             seenKeys.set(dedupeKey, rawItems.length);
-
-            const isPrimaryMode = /\b(recruiter brief|simple mode|classic view|lo-fi|switch perspective|recruiter)\b/i.test(
-              `${displayLabel} ${ariaOrTitle}`
-            );
             const isUtility = /\b(12h|24h|sound|volume|wi-fi|wifi|battery|95%|100%|spotlight|screensaver|replay|rebuild|previous history|next history|icons grid|columns list)\b/i.test(
               `${displayLabel} ${ariaOrTitle}`
             );
@@ -2012,10 +2015,10 @@ export async function runPlaywrightAudit(
     const resumeControls = allDiscovered.filter((i) => i.isResume && i.kind !== "external");
     const secondaryDockRe = /show\s*apps|buy\s*me\s*a\s*coffee|coffee/i;
     const dockAppsPrimary = allDiscovered.filter(
-      (i) => i.isDockApp && !i.isResume && !i.isUtility && !secondaryDockRe.test(i.label)
+      (i) => i.isDockApp && !i.isResume && !i.isPrimaryMode && !i.isUtility && !secondaryDockRe.test(i.label)
     );
     const dockAppsSecondary = allDiscovered.filter(
-      (i) => i.isDockApp && !i.isResume && !i.isUtility && secondaryDockRe.test(i.label)
+      (i) => i.isDockApp && !i.isResume && !i.isPrimaryMode && !i.isUtility && secondaryDockRe.test(i.label)
     );
     const otherApps = allDiscovered.filter(
       (i) => i.kind === "app" && !i.isDockApp && !i.isResume && !i.isPrimaryMode && !i.isUtility
@@ -2044,17 +2047,17 @@ export async function runPlaywrightAudit(
 
     const maxItems = isFullAtoZ ? 34 : 12;
     const orderedQueue: typeof allDiscovered = [
-      ...resumeControls.slice(0, 1),
       ...dockAppsPrimary.slice(0, 16),
+      ...resumeControls.slice(0, 1),
       ...otherApps.slice(0, 5),
-      ...recruiterModes.slice(0, 2),
       ...tabs.slice(0, 6),
       ...functionalButtons.slice(0, 6),
-      ...otherModes.slice(0, 2),
       ...dockAppsSecondary.slice(0, 4),
-      ...externalQueue.slice(0, isFullAtoZ ? 5 : 2),
       ...tabs.slice(6),
       ...functionalButtons.slice(6),
+      ...recruiterModes.slice(0, 2),
+      ...otherModes.slice(0, 2),
+      ...externalQueue.slice(0, isFullAtoZ ? 5 : 2),
       ...routeQueue,
     ].slice(0, maxItems);
 
@@ -2211,14 +2214,15 @@ export async function runPlaywrightAudit(
       if ((await loc.count().catch(() => 0)) === 0) {
         if (page.url() !== normalizedUrl) {
           await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 6500 }).catch(() => {});
-          for (let wp = 0; wp < 7; wp++) {
-            await page.waitForTimeout(320);
+          for (let wp = 0; wp < 12; wp++) {
+            await page.waitForTimeout(340);
             const cur = await readLoadingState();
             if (!cur.isLoading && cur.hasMainMount) break;
             if (cur.isLoading && cur.isClickAnywhereSkip) {
               await page.mouse.click(700, 450).catch(() => {});
             }
           }
+          await page.waitForTimeout(300);
         }
         await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" })).catch(() => {});
         await installExternalSpy();

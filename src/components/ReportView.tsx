@@ -3663,8 +3663,7 @@ export function ReportView({
                                 className="w-full h-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.03]"
                               />
                               {item.boundsPct &&
-                                item.outcome !== "opened_view" &&
-                                item.outcome !== "navigated" &&
+                                (item.outcome === "no_op" || item.outcome === "error") &&
                                 item.boundsPct.width > 0 &&
                                 item.boundsPct.height > 0 &&
                                 item.boundsPct.y >= 0 &&
