@@ -14,6 +14,8 @@ import {
   verifyImageMagicBytes,
   verifySameOrigin,
 } from "@/lib/security";
+import { moderateUploadedImage } from "@/lib/image-moderation";
+import { checkSafeFields } from "@/lib/moderation";
 import {
   generateId,
   getRedisClient,
@@ -89,7 +91,7 @@ export async function POST(request: Request) {
     let rawEmail = "";
     let rawPageUrl = "";
     let rawReportSlug = "";
-    let uploadedImage: { buffer: Buffer; mimeType: string } | null = null;
+    let uploadedImage: { buffer: Buffer; mimeType: string; fileName: string } | null = null;
 
     if (contentType.includes("multipart/form-data")) {
       const fd = await request.formData();
@@ -127,6 +129,7 @@ export async function POST(request: Request) {
         uploadedImage = {
           buffer: buf,
           mimeType: mime === "image/jpg" ? "image/jpeg" : mime,
+          fileName: file.name || "feedback.png",
         };
       }
     } else {
@@ -157,6 +160,26 @@ export async function POST(request: Request) {
         { error: "Please write between 4 and 2000 characters of feedback." },
         { status: 400 }
       );
+    }
+    const textSafety = checkSafeFields([
+      { label: "feedback message", value: message },
+      { label: "name", value: rawName },
+    ]);
+    if (!textSafety.safe) {
+      return NextResponse.json({ error: textSafety.reason }, { status: 400 });
+    }
+    if (uploadedImage) {
+      const imgSafety = await moderateUploadedImage({
+        buffer: uploadedImage.buffer,
+        mimeType: uploadedImage.mimeType,
+        fileName: uploadedImage.fileName,
+      });
+      if (!imgSafety.safe) {
+        return NextResponse.json(
+          { error: imgSafety.reason || "Attached image failed 18+ safety checks." },
+          { status: 400 }
+        );
+      }
     }
 
     const parsedRating = Number(rawRating ?? 5);

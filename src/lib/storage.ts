@@ -9,7 +9,10 @@ import { getMongoDb } from "@/lib/mongo";
 import type {
   ApiKeyRecord,
   FeedbackStatus,
+  LeaderboardDomain,
+  LeaderboardEntry,
   NoteComment,
+  PublicUserProfile,
   ReportData,
   ReportVisibility,
   ReviewRequestRecord,
@@ -29,6 +32,9 @@ const COMMENTS_DIR = path.join(DATA_ROOT, "comments");
 const MONITORS_DIR = path.join(DATA_ROOT, "monitors");
 const API_KEYS_DIR = path.join(DATA_ROOT, "api-keys");
 const FEEDBACK_DIR = path.join(DATA_ROOT, "feedback");
+const PROFILES_DIR = path.join(DATA_ROOT, "profiles");
+const LEADERBOARD_DIR = path.join(DATA_ROOT, "leaderboard");
+const FOLLOWS_FILE = path.join(DATA_ROOT, "follows.json");
 
 let schemaReadyPromise: Promise<void> | null = null;
 
@@ -137,6 +143,41 @@ async function ensureSchema() {
       await sql`
         CREATE INDEX IF NOT EXISTS idx_sitescope_feedback_created
         ON sitescope_feedback (created_at DESC)
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS sitescope_profiles (
+          email TEXT PRIMARY KEY,
+          handle TEXT NOT NULL UNIQUE,
+          data JSONB NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS sitescope_leaderboard (
+          id TEXT PRIMARY KEY,
+          report_slug TEXT NOT NULL UNIQUE,
+          owner_email TEXT NOT NULL,
+          domain TEXT NOT NULL,
+          points INTEGER NOT NULL DEFAULT 0,
+          published_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          data JSONB NOT NULL
+        )
+      `;
+      await sql`
+        CREATE INDEX IF NOT EXISTS idx_sitescope_leaderboard_domain_points
+        ON sitescope_leaderboard (domain, points DESC)
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS sitescope_follows (
+          follower_email TEXT NOT NULL,
+          target_email TEXT NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          PRIMARY KEY (follower_email, target_email)
+        )
+      `;
+      await sql`
+        CREATE INDEX IF NOT EXISTS idx_sitescope_follows_target
+        ON sitescope_follows (target_email)
       `;
     })().catch((err) => {
       schemaReadyPromise = null;
@@ -1320,12 +1361,14 @@ export async function deleteReportBySlug(slug: string): Promise<void> {
   const mongo = await getMongoDb();
   if (mongo) {
     await mongo.collection("sitescope_comments").deleteMany({ reportSlug: safeSlug });
+    await mongo.collection("sitescope_leaderboard").deleteMany({ reportSlug: safeSlug });
     await mongo.collection("sitescope_reports").deleteOne({ slug: safeSlug });
   }
 
   const sql = await ensureSchema();
   if (sql) {
     await sql`DELETE FROM sitescope_comments WHERE report_slug = ${safeSlug}`;
+    await sql`DELETE FROM sitescope_leaderboard WHERE report_slug = ${safeSlug}`;
     await sql`DELETE FROM sitescope_reports WHERE slug = ${safeSlug}`;
   }
 
@@ -2182,4 +2225,676 @@ export async function deleteFeedbackById(id: string): Promise<void> {
   }
   await fs.unlink(path.join(FEEDBACK_DIR, `${safeId}.json`)).catch(() => {});
   await fs.unlink(path.join(IMAGES_DIR, "feedback", `${safeId}.jpg`)).catch(() => {});
+}
+
+/* ---------------- Public User Profiles ---------------- */
+
+export function sanitizeHandle(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^@+/, "")
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 32);
+}
+
+function buildDefaultHandle(name: string, email: string): string {
+  const base = sanitizeHandle(name || email.split("@")[0] || "creator");
+  const emailHash = crypto
+    .createHash("sha256")
+    .update(email.trim().toLowerCase())
+    .digest("hex")
+    .slice(0, 4);
+  return base ? `${base}-${emailHash}` : `user-${emailHash}`;
+}
+
+async function listAllStoredProfiles(limit = 500): Promise<PublicUserProfile[]> {
+  const mongo = await getMongoDb();
+  const mongoItems = mongo
+    ? await mongo
+        .collection<PublicUserProfile>("sitescope_profiles")
+        .find({}, { projection: { _id: 0 } })
+        .limit(limit)
+        .toArray()
+    : null;
+
+  const sql = await ensureSchema();
+  const pgItems: PublicUserProfile[] = sql
+    ? (
+        (await sql`
+          SELECT data FROM sitescope_profiles
+          ORDER BY updated_at DESC
+          LIMIT ${limit}
+        `) as Array<{ data: PublicUserProfile }>
+      ).map((r) => r.data)
+    : [];
+
+  if (mongoItems) {
+    const map = new Map<string, PublicUserProfile>();
+    for (const p of [...mongoItems, ...pgItems]) {
+      if (p?.email && !map.has(p.email.toLowerCase())) {
+        map.set(p.email.toLowerCase(), p);
+      }
+    }
+    return Array.from(map.values());
+  }
+  if (sql) return pgItems;
+
+  try {
+    await ensureDir(PROFILES_DIR);
+    const entries = await fs.readdir(PROFILES_DIR);
+    const out: PublicUserProfile[] = [];
+    for (const entry of entries.slice(0, limit)) {
+      if (!entry.endsWith(".json")) continue;
+      try {
+        const raw = await fs.readFile(path.join(PROFILES_DIR, entry), "utf-8");
+        out.push(JSON.parse(raw) as PublicUserProfile);
+      } catch {
+        // ignore
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export async function getRawProfileByEmail(
+  email: string
+): Promise<PublicUserProfile | null> {
+  const norm = email.trim().toLowerCase();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const doc = await mongo
+      .collection<PublicUserProfile>("sitescope_profiles")
+      .findOne({ email: norm }, { projection: { _id: 0 } });
+    if (doc) return doc;
+  }
+  const sql = await ensureSchema();
+  if (sql) {
+    const rows = (await sql`
+      SELECT data FROM sitescope_profiles WHERE email = ${norm} LIMIT 1
+    `) as Array<{ data: PublicUserProfile }>;
+    if (rows[0]?.data) return rows[0].data;
+  }
+  try {
+    const raw = await fs.readFile(
+      path.join(PROFILES_DIR, `${sanitizeEmailKey(norm)}.json`),
+      "utf-8"
+    );
+    return JSON.parse(raw) as PublicUserProfile;
+  } catch {
+    return null;
+  }
+}
+
+export async function getRawProfileByHandle(
+  handle: string
+): Promise<PublicUserProfile | null> {
+  const normHandle = sanitizeHandle(handle);
+  if (!normHandle) return null;
+
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const doc = await mongo
+      .collection<PublicUserProfile>("sitescope_profiles")
+      .findOne({ handle: normHandle }, { projection: { _id: 0 } });
+    if (doc) return doc;
+  }
+  const sql = await ensureSchema();
+  if (sql) {
+    const rows = (await sql`
+      SELECT data FROM sitescope_profiles WHERE handle = ${normHandle} LIMIT 1
+    `) as Array<{ data: PublicUserProfile }>;
+    if (rows[0]?.data) return rows[0].data;
+  }
+  const localProfiles = await listAllStoredProfiles(500);
+  const matched = localProfiles.find((p) => p.handle === normHandle);
+  if (matched) return matched;
+
+  // Resolve legacy user accounts cleanly when profile wasn't explicitly saved yet
+  const users = await listAllUsers(300);
+  for (const u of users) {
+    const fallback = buildDefaultHandle(u.name, u.email);
+    const shortSlug = sanitizeHandle(u.name);
+    if (fallback === normHandle || (shortSlug && shortSlug === normHandle)) {
+      return ensureUserProfile(u.email, u.name);
+    }
+  }
+  return null;
+}
+
+export async function saveRawProfile(profile: PublicUserProfile): Promise<void> {
+  const normEmail = profile.email.trim().toLowerCase();
+  const normHandle = sanitizeHandle(profile.handle) || buildDefaultHandle(profile.name, normEmail);
+  const clean: PublicUserProfile = {
+    ...profile,
+    email: normEmail,
+    handle: normHandle,
+  };
+
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo
+      .collection("sitescope_profiles")
+      .updateOne({ email: normEmail }, { $set: clean }, { upsert: true });
+  }
+  const sql = await ensureSchema();
+  if (sql) {
+    await sql`
+      INSERT INTO sitescope_profiles (email, handle, data, updated_at)
+      VALUES (${normEmail}, ${normHandle}, ${JSON.stringify(clean)}::jsonb, NOW())
+      ON CONFLICT (email) DO UPDATE SET
+        handle = EXCLUDED.handle,
+        data = EXCLUDED.data,
+        updated_at = NOW()
+    `;
+    return;
+  }
+  if (mongo) return;
+  await ensureDir(PROFILES_DIR);
+  await fs.writeFile(
+    path.join(PROFILES_DIR, `${sanitizeEmailKey(normEmail)}.json`),
+    JSON.stringify(clean, null, 2),
+    "utf-8"
+  );
+}
+
+export async function ensureUserProfile(
+  email: string,
+  fallbackName?: string
+): Promise<PublicUserProfile> {
+  const norm = email.trim().toLowerCase();
+  const existing = await getRawProfileByEmail(norm);
+  if (existing) return existing;
+
+  const userRecord = await getUserByEmail(norm);
+  const displayName =
+    userRecord?.name || fallbackName?.trim() || norm.split("@")[0] || "Creator";
+  const baseSlug = sanitizeHandle(displayName) || "creator";
+  let candidateHandle = baseSlug;
+  const taken = await getRawProfileByHandle(candidateHandle);
+  if (taken && taken.email !== norm) {
+    candidateHandle = buildDefaultHandle(displayName, norm);
+  }
+
+  const profile: PublicUserProfile = {
+    email: norm,
+    handle: candidateHandle,
+    name: displayName,
+    domain: "ui-ux",
+    headline: "",
+    bio: "",
+    skills: [],
+    followersCount: 0,
+    followingCount: 0,
+    totalPoints: 0,
+    bestPoints: 0,
+    leaderboardEntriesCount: 0,
+    reviewsCount: 0,
+    joinedAt: userRecord?.createdAt || new Date().toISOString(),
+  };
+  await saveRawProfile(profile);
+  return profile;
+}
+
+export async function updateUserProfile(
+  email: string,
+  patch: {
+    name?: string;
+    handle?: string;
+    avatarUrl?: string;
+    domain?: LeaderboardDomain;
+    headline?: string;
+    bio?: string;
+    linkedinUrl?: string;
+    githubUrl?: string;
+    websiteUrl?: string;
+    skills?: string[];
+    lastLeaderboardPostAt?: string;
+  }
+): Promise<PublicUserProfile> {
+  const current = await ensureUserProfile(email, patch.name);
+  let nextHandle = current.handle;
+  if (patch.handle !== undefined) {
+    const candidate = sanitizeHandle(patch.handle);
+    if (candidate.length < 3) {
+      throw new Error("Profile handle must be at least 3 characters (letters, numbers, hyphens).");
+    }
+    const taken = await getRawProfileByHandle(candidate);
+    if (taken && taken.email.toLowerCase() !== current.email.toLowerCase()) {
+      throw new Error(`The handle "@${candidate}" is already claimed by another user.`);
+    }
+    nextHandle = candidate;
+  }
+
+  const updated: PublicUserProfile = {
+    ...current,
+    name: patch.name !== undefined ? patch.name.trim().slice(0, 80) || current.name : current.name,
+    handle: nextHandle,
+    avatarUrl: patch.avatarUrl !== undefined ? patch.avatarUrl : current.avatarUrl,
+    domain: patch.domain ?? current.domain,
+    headline: patch.headline !== undefined ? patch.headline.trim().slice(0, 140) : current.headline,
+    bio: patch.bio !== undefined ? patch.bio.trim().slice(0, 600) : current.bio,
+    linkedinUrl: patch.linkedinUrl !== undefined ? patch.linkedinUrl.trim() || undefined : current.linkedinUrl,
+    githubUrl: patch.githubUrl !== undefined ? patch.githubUrl.trim() || undefined : current.githubUrl,
+    websiteUrl: patch.websiteUrl !== undefined ? patch.websiteUrl.trim() || undefined : current.websiteUrl,
+    skills: patch.skills !== undefined ? patch.skills.slice(0, 16) : current.skills,
+    lastLeaderboardPostAt: patch.lastLeaderboardPostAt ?? current.lastLeaderboardPostAt,
+  };
+
+  await saveRawProfile(updated);
+
+  // Sync display info across user's published leaderboard cards
+  const entries = await listLeaderboardEntries(200);
+  const owned = entries.filter((e) => e.ownerEmail.toLowerCase() === updated.email.toLowerCase());
+  for (const e of owned) {
+    await saveLeaderboardEntry({
+      ...e,
+      ownerHandle: updated.handle,
+      ownerName: updated.name,
+      ownerAvatarUrl: updated.avatarUrl,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  return enrichUserProfileStats(updated);
+}
+
+export async function saveAvatarImage(
+  handleOrId: string,
+  buffer: Buffer,
+  contentType = "image/jpeg"
+): Promise<string> {
+  const safeId = sanitizeId(handleOrId) || generateId(4);
+  const ext = contentType.includes("png")
+    ? "png"
+    : contentType.includes("webp")
+      ? "webp"
+      : contentType.includes("gif")
+        ? "gif"
+        : "jpg";
+
+  if (hasBlobToken) {
+    const blob = await put(`sitescope/avatars/${safeId}-${Date.now()}.${ext}`, buffer, {
+      access: "public",
+      contentType,
+      addRandomSuffix: false,
+    });
+    return blob.url;
+  }
+
+  if (process.env.VERCEL) {
+    return `data:${contentType};base64,${buffer.toString("base64")}`;
+  }
+
+  const dir = path.join(IMAGES_DIR, "avatars");
+  await ensureDir(dir);
+  const key = `${safeId}_${Date.now()}`;
+  await fs.writeFile(path.join(dir, `${key}.jpg`), buffer);
+  return `/api/images/avatars/${key}`;
+}
+
+/* ---------------- Follow / Following Graph ---------------- */
+
+interface FollowEdge {
+  followerEmail: string;
+  targetEmail: string;
+  createdAt: string;
+}
+
+async function readLocalFollows(): Promise<FollowEdge[]> {
+  try {
+    const raw = await fs.readFile(FOLLOWS_FILE, "utf-8");
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? (arr as FollowEdge[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function writeLocalFollows(edges: FollowEdge[]): Promise<void> {
+  await ensureDir(DATA_ROOT);
+  await fs.writeFile(FOLLOWS_FILE, JSON.stringify(edges, null, 2), "utf-8");
+}
+
+export async function listFollowEdges(): Promise<FollowEdge[]> {
+  const mongo = await getMongoDb();
+  const mongoEdges = mongo
+    ? await mongo
+        .collection<FollowEdge>("sitescope_follows")
+        .find({}, { projection: { _id: 0 } })
+        .limit(2000)
+        .toArray()
+    : null;
+
+  const sql = await ensureSchema();
+  const pgEdges: FollowEdge[] = sql
+    ? (
+        (await sql`
+          SELECT follower_email, target_email, created_at
+          FROM sitescope_follows
+          ORDER BY created_at DESC
+          LIMIT 2000
+        `) as Array<{ follower_email: string; target_email: string; created_at: string }>
+      ).map((r) => ({
+        followerEmail: r.follower_email,
+        targetEmail: r.target_email,
+        createdAt: String(r.created_at),
+      }))
+    : [];
+
+  if (mongoEdges) {
+    const map = new Map<string, FollowEdge>();
+    for (const e of [...mongoEdges, ...pgEdges]) {
+      const k = `${e.followerEmail.toLowerCase()}->${e.targetEmail.toLowerCase()}`;
+      if (!map.has(k)) map.set(k, e);
+    }
+    return Array.from(map.values());
+  }
+  if (sql) return pgEdges;
+  return readLocalFollows();
+}
+
+export async function getFollowState(
+  viewerEmail: string | null,
+  targetEmail: string
+): Promise<{
+  followersCount: number;
+  followingCount: number;
+  isFollowing: boolean;
+}> {
+  const target = targetEmail.trim().toLowerCase();
+  const viewer = viewerEmail ? viewerEmail.trim().toLowerCase() : null;
+  const edges = await listFollowEdges();
+  const followersCount = edges.filter((e) => e.targetEmail.toLowerCase() === target).length;
+  const followingCount = edges.filter((e) => e.followerEmail.toLowerCase() === target).length;
+  const isFollowing = Boolean(
+    viewer &&
+      edges.some(
+        (e) =>
+          e.followerEmail.toLowerCase() === viewer &&
+          e.targetEmail.toLowerCase() === target
+      )
+  );
+  return { followersCount, followingCount, isFollowing };
+}
+
+export async function toggleFollowUser(
+  followerEmail: string,
+  targetEmail: string
+): Promise<{ following: boolean; followersCount: number }> {
+  const follower = followerEmail.trim().toLowerCase();
+  const target = targetEmail.trim().toLowerCase();
+  if (follower === target) {
+    throw new Error("You cannot follow your own account.");
+  }
+
+  const state = await getFollowState(follower, target);
+  const mongo = await getMongoDb();
+  const sql = await ensureSchema();
+
+  if (state.isFollowing) {
+    if (mongo) {
+      await mongo
+        .collection("sitescope_follows")
+        .deleteOne({ followerEmail: follower, targetEmail: target });
+    }
+    if (sql) {
+      await sql`
+        DELETE FROM sitescope_follows
+        WHERE follower_email = ${follower} AND target_email = ${target}
+      `;
+    } else if (!mongo) {
+      const edges = await readLocalFollows();
+      await writeLocalFollows(
+        edges.filter(
+          (e) =>
+            !(
+              e.followerEmail.toLowerCase() === follower &&
+              e.targetEmail.toLowerCase() === target
+            )
+        )
+      );
+    }
+    const next = await getFollowState(follower, target);
+    return { following: false, followersCount: next.followersCount };
+  }
+
+  const now = new Date().toISOString();
+  if (mongo) {
+    await mongo.collection("sitescope_follows").updateOne(
+      { followerEmail: follower, targetEmail: target },
+      { $setOnInsert: { followerEmail: follower, targetEmail: target, createdAt: now } },
+      { upsert: true }
+    );
+  }
+  if (sql) {
+    await sql`
+      INSERT INTO sitescope_follows (follower_email, target_email, created_at)
+      VALUES (${follower}, ${target}, ${now}::timestamptz)
+      ON CONFLICT (follower_email, target_email) DO NOTHING
+    `;
+  } else if (!mongo) {
+    const edges = await readLocalFollows();
+    edges.push({ followerEmail: follower, targetEmail: target, createdAt: now });
+    await writeLocalFollows(edges);
+  }
+
+  const next = await getFollowState(follower, target);
+  return { following: true, followersCount: next.followersCount };
+}
+
+export async function listFollowersAndFollowingProfiles(targetEmail: string): Promise<{
+  followers: PublicUserProfile[];
+  following: PublicUserProfile[];
+}> {
+  const target = targetEmail.trim().toLowerCase();
+  const edges = await listFollowEdges();
+  const followerEmails = edges
+    .filter((e) => e.targetEmail.toLowerCase() === target)
+    .map((e) => e.followerEmail.toLowerCase());
+  const followingEmails = edges
+    .filter((e) => e.followerEmail.toLowerCase() === target)
+    .map((e) => e.targetEmail.toLowerCase());
+
+  const [followers, following] = await Promise.all([
+    Promise.all(followerEmails.map((em) => ensureUserProfile(em))),
+    Promise.all(followingEmails.map((em) => ensureUserProfile(em))),
+  ]);
+  return { followers, following };
+}
+
+export async function enrichUserProfileStats(
+  base: PublicUserProfile
+): Promise<PublicUserProfile> {
+  const email = base.email.toLowerCase();
+  const [followState, entries, userReports] = await Promise.all([
+    getFollowState(null, email),
+    listLeaderboardEntries(200),
+    listReportsByEmail(email),
+  ]);
+  const ownedEntries = entries.filter((e) => e.ownerEmail.toLowerCase() === email);
+  const totalPoints = ownedEntries.reduce((s, e) => s + e.points, 0);
+  const bestPoints = ownedEntries.reduce((m, e) => Math.max(m, e.points), 0);
+
+  return {
+    ...base,
+    followersCount: followState.followersCount,
+    followingCount: followState.followingCount,
+    totalPoints,
+    bestPoints,
+    leaderboardEntriesCount: ownedEntries.length,
+    reviewsCount: userReports.filter((r) => !r.isPublicSample).length,
+  };
+}
+
+/* ---------------- Domain Leaderboard & Weekly Quota ---------------- */
+
+export async function saveLeaderboardEntry(entry: LeaderboardEntry): Promise<void> {
+  const safeId = sanitizeId(entry.id);
+  const safeSlug = sanitizeId(entry.reportSlug);
+  const normalized: LeaderboardEntry = {
+    ...entry,
+    id: safeId,
+    reportSlug: safeSlug,
+    ownerEmail: entry.ownerEmail.trim().toLowerCase(),
+  };
+
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo
+      .collection("sitescope_leaderboard")
+      .updateOne(
+        { reportSlug: safeSlug },
+        { $set: normalized },
+        { upsert: true }
+      );
+  }
+
+  const sql = await ensureSchema();
+  if (sql) {
+    await sql`
+      INSERT INTO sitescope_leaderboard (id, report_slug, owner_email, domain, points, published_at, data)
+      VALUES (${safeId}, ${safeSlug}, ${normalized.ownerEmail}, ${normalized.domain}, ${normalized.points}, ${normalized.publishedAt}::timestamptz, ${JSON.stringify(normalized)}::jsonb)
+      ON CONFLICT (report_slug) DO UPDATE SET
+        domain = EXCLUDED.domain,
+        points = EXCLUDED.points,
+        data = EXCLUDED.data
+    `;
+    return;
+  }
+
+  if (mongo) return;
+
+  await ensureDir(LEADERBOARD_DIR);
+  await fs.writeFile(
+    path.join(LEADERBOARD_DIR, `${safeSlug}.json`),
+    JSON.stringify(normalized, null, 2),
+    "utf-8"
+  );
+}
+
+export async function getLeaderboardEntryBySlug(
+  reportSlug: string
+): Promise<LeaderboardEntry | null> {
+  const safeSlug = sanitizeId(reportSlug);
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const doc = await mongo
+      .collection<LeaderboardEntry>("sitescope_leaderboard")
+      .findOne({ reportSlug: safeSlug }, { projection: { _id: 0 } });
+    if (doc) return doc;
+  }
+  const sql = await ensureSchema();
+  if (sql) {
+    const rows = (await sql`
+      SELECT data FROM sitescope_leaderboard WHERE report_slug = ${safeSlug} LIMIT 1
+    `) as Array<{ data: LeaderboardEntry }>;
+    if (rows[0]?.data) return rows[0].data;
+  }
+  try {
+    const raw = await fs.readFile(
+      path.join(LEADERBOARD_DIR, `${safeSlug}.json`),
+      "utf-8"
+    );
+    return JSON.parse(raw) as LeaderboardEntry;
+  } catch {
+    return null;
+  }
+}
+
+export async function listLeaderboardEntries(limit = 200): Promise<LeaderboardEntry[]> {
+  const mongo = await getMongoDb();
+  const mongoItems = mongo
+    ? await mongo
+        .collection<LeaderboardEntry>("sitescope_leaderboard")
+        .find({}, { projection: { _id: 0 } })
+        .sort({ points: -1, publishedAt: -1 })
+        .limit(limit)
+        .toArray()
+    : null;
+
+  const sql = await ensureSchema();
+  const pgItems: LeaderboardEntry[] = sql
+    ? (
+        (await sql`
+          SELECT data FROM sitescope_leaderboard
+          ORDER BY points DESC, published_at DESC
+          LIMIT ${limit}
+        `) as Array<{ data: LeaderboardEntry }>
+      ).map((r) => r.data)
+    : [];
+
+  let combined: LeaderboardEntry[];
+  if (mongoItems) {
+    const map = new Map<string, LeaderboardEntry>();
+    for (const item of [...mongoItems, ...pgItems]) {
+      if (item?.reportSlug && !map.has(item.reportSlug)) {
+        map.set(item.reportSlug, item);
+      }
+    }
+    combined = Array.from(map.values());
+  } else if (sql) {
+    combined = pgItems;
+  } else {
+    try {
+      await ensureDir(LEADERBOARD_DIR);
+      const files = await fs.readdir(LEADERBOARD_DIR);
+      const localItems: LeaderboardEntry[] = [];
+      for (const f of files) {
+        if (!f.endsWith(".json")) continue;
+        try {
+          const raw = await fs.readFile(path.join(LEADERBOARD_DIR, f), "utf-8");
+          localItems.push(JSON.parse(raw) as LeaderboardEntry);
+        } catch {
+          // ignore
+        }
+      }
+      combined = localItems;
+    } catch {
+      combined = [];
+    }
+  }
+
+  return combined
+    .sort((a, b) => {
+      if (b.points !== a.points) return b.points - a.points;
+      return new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime();
+    })
+    .slice(0, limit);
+}
+
+export async function getLastLeaderboardPostAtForUser(
+  email: string
+): Promise<string | null> {
+  const norm = email.trim().toLowerCase();
+  const [profile, entries] = await Promise.all([
+    getRawProfileByEmail(norm),
+    listLeaderboardEntries(200),
+  ]);
+  const entryDates = entries
+    .filter((e) => e.ownerEmail.toLowerCase() === norm)
+    .map((e) => new Date(e.publishedAt).getTime())
+    .filter((ms) => Number.isFinite(ms));
+
+  const profileMs = profile?.lastLeaderboardPostAt
+    ? new Date(profile.lastLeaderboardPostAt).getTime()
+    : 0;
+  const maxMs = Math.max(profileMs || 0, ...(entryDates.length ? entryDates : [0]));
+  return maxMs > 0 ? new Date(maxMs).toISOString() : null;
+}
+
+export async function deleteLeaderboardEntryBySlug(reportSlug: string): Promise<void> {
+  const safeSlug = sanitizeId(reportSlug);
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection("sitescope_leaderboard").deleteMany({ reportSlug: safeSlug });
+  }
+  const sql = await ensureSchema();
+  if (sql) {
+    await sql`DELETE FROM sitescope_leaderboard WHERE report_slug = ${safeSlug}`;
+  }
+  await fs.unlink(path.join(LEADERBOARD_DIR, `${safeSlug}.json`)).catch(() => {});
 }

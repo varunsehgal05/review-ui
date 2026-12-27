@@ -28,6 +28,8 @@ export async function GET(
     if (!isAdminEmail(userEmail)) {
       return new NextResponse("Forbidden", { status: 403 });
     }
+  } else if (reportId === "avatars") {
+    // Public profile avatars
   } else {
     const report = await getReportById(reportId);
     if (report) {

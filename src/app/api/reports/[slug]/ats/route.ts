@@ -12,6 +12,7 @@ import {
   verifySameOrigin,
 } from "@/lib/security";
 import { SAMPLE_REPORT_SLUG } from "@/lib/seed-sample";
+import { checkSafeText } from "@/lib/moderation";
 import { getRedisClient, getReportBySlug, saveReport } from "@/lib/storage";
 
 export const runtime = "nodejs";
@@ -76,6 +77,10 @@ export async function POST(
   }
 
   const jobDescription = (body.jobDescription || "").trim().slice(0, 10000);
+  const jdSafety = checkSafeText(jobDescription, "job description");
+  if (!jdSafety.safe) {
+    return NextResponse.json({ error: jdSafety.reason }, { status: 400 });
+  }
   if (jobDescription.length < 25) {
     return NextResponse.json(
       {

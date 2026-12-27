@@ -10,12 +10,16 @@ import type {
   AtsMatchResult,
   DesignNote,
   GradeLevel,
+  LeaderboardEntry,
   NoteComment,
+  PinPoint,
   ReportData,
   ReportVisibility,
 } from "@/types/review";
 import { evaluateAtsAgainstJobDescription } from "@/lib/ats-scoring";
+import { checkSafeText } from "@/lib/moderation";
 import { BrandMark } from "@/components/BrandMark";
+import { LeaderboardPublishCard } from "@/components/LeaderboardPublishCard";
 import { ButtonSpinner } from "@/components/Spinner";
 import { TopographicWaves } from "@/components/TopographicWaves";
 import { MoreHorizontal, RotateCw } from "lucide-react";
@@ -28,6 +32,15 @@ interface ReportViewProps {
   isAdmin?: boolean;
   initialComments?: NoteComment[];
   previousReport?: ReportData | null;
+  ownerHandle?: string;
+  ownerLinkedinUrl?: string;
+  ownerGithubUrl?: string;
+  initialLeaderboardEntry?: LeaderboardEntry | null;
+  initialWeeklyEligibility?: {
+    canPost: boolean;
+    nextEligibleAt?: string;
+    remainingHuman?: string;
+  };
 }
 
 const SECTIONS = [
@@ -52,6 +65,71 @@ function GradeBadge({ grade }: { grade: GradeLevel | null }) {
     return <span className="font-semibold text-[#245c4b]">Clear</span>;
   }
   return <span className="font-semibold text-[#4a5572]">Unverified</span>;
+}
+
+function AnnotatedPinMarker({
+  pin,
+  variant = "hero",
+  relatedNote,
+  onSelect,
+}: {
+  pin: PinPoint;
+  variant?: "hero" | "note" | "lightbox";
+  relatedNote?: DesignNote;
+  onSelect?: () => void;
+}) {
+  const verticalClass = pin.y < 34 ? "top-full mt-2.5" : "bottom-full mb-2.5";
+  const horizontalClass =
+    pin.x < 25
+      ? "left-0"
+      : pin.x > 75
+        ? "right-0"
+        : "left-1/2 -translate-x-1/2";
+  const detailText =
+    relatedNote?.recommendation ||
+    relatedNote?.title ||
+    "Annotated UI area from automated inspection";
+
+  const buttonClass =
+    variant === "hero"
+      ? "animate-pin-pulse w-7 h-7 bg-[#f5d565]/95 text-[#141b33] text-[12px] hover:bg-white hover:ring-3 hover:ring-[#ea734b]"
+      : variant === "lightbox"
+        ? "w-8 h-8 bg-white text-[#141b33] ring-3 ring-[#ea734b] text-[13px] shadow-md hover:scale-110"
+        : "w-7 h-7 bg-white/95 text-[#141b33] ring-3 ring-[#ea734b] text-[12px] shadow-md hover:scale-110";
+
+  return (
+    <div
+      style={{ left: `${pin.x}%`, top: `${pin.y}%` }}
+      className="no-print group/pin absolute -translate-x-1/2 -translate-y-1/2 z-20 hover:z-40 focus-within:z-40"
+    >
+      <button
+        type="button"
+        aria-label={`Pin ${pin.number}: ${pin.label}`}
+        onClick={onSelect}
+        className={`font-mono-meta font-bold rounded-full transition-all cursor-pointer flex items-center justify-center ${buttonClass}`}
+      >
+        {pin.number}
+      </button>
+      <div
+        role="tooltip"
+        className={`pointer-events-none opacity-0 translate-y-1 group-hover/pin:opacity-100 group-hover/pin:translate-y-0 group-focus-within/pin:opacity-100 group-focus-within/pin:translate-y-0 transition-all duration-150 absolute ${verticalClass} ${horizontalClass} w-56 sm:w-64 rounded-[12px] border border-[#3a4773] bg-[#141b33]/98 text-[#faf9f4] p-3 shadow-2xl text-left z-50`}
+      >
+        <div className="flex items-center justify-between gap-2 pb-1 border-b border-[#2c3861]">
+          <span className="font-mono-meta text-[10px] uppercase tracking-wider text-[#f5d565] font-semibold">
+            Pin #{pin.number} · {pin.label}
+          </span>
+        </div>
+        <p className="mt-1.5 text-[11px] leading-[1.45] text-[#dce3f5] line-clamp-3">
+          {detailText}
+        </p>
+        {onSelect && variant === "hero" && (
+          <div className="mt-1.5 font-mono-meta text-[10px] text-[#f5d565]">
+            Click pin to inspect note →
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }
 
 function sumRubric(report: ReportData, platform: "desktop" | "mobile"): number {
@@ -271,6 +349,11 @@ export function ReportView({
   isAdmin = false,
   initialComments = [],
   previousReport = null,
+  ownerHandle,
+  ownerLinkedinUrl,
+  ownerGithubUrl,
+  initialLeaderboardEntry = null,
+  initialWeeklyEligibility,
 }: ReportViewProps) {
   const router = useRouter();
   const [activeSection, setActiveSection] = useState<string>("overview");
@@ -580,6 +663,14 @@ export function ReportView({
   async function handleAskWebAi(overrideQuestion?: string) {
     const q = (overrideQuestion ?? aiQuestion).trim();
     if (!q || aiBusy) return;
+    const modCheck = checkSafeText(q, "your question");
+    if (!modCheck.safe) {
+      setAiAskError(
+        modCheck.reason ||
+          "Please keep questions professional — 18+ or profane words are not allowed."
+      );
+      return;
+    }
     setAiBusy(true);
     setAiAskError(null);
     if (overrideQuestion) setAiQuestion(overrideQuestion);
@@ -939,6 +1030,22 @@ export function ReportView({
                     Explore gallery
                   </Link>
                   <Link
+                    href="/leaderboard"
+                    onClick={() => setMoreOpen(false)}
+                    className="block px-4 py-2 text-[#141b33] hover:bg-[#eef1f8] no-underline"
+                  >
+                    Domain Leaderboard 🏆
+                  </Link>
+                  {userEmail && (
+                    <Link
+                      href="/profile"
+                      onClick={() => setMoreOpen(false)}
+                      className="block px-4 py-2 text-[#141b33] hover:bg-[#eef1f8] no-underline"
+                    >
+                      My profile
+                    </Link>
+                  )}
+                  <Link
                     href={`/submit?rereviewUrl=${encodeURIComponent(report.targetUrl)}&previousSlug=${encodeURIComponent(report.slug)}&auditDepth=full`}
                     onClick={() => setMoreOpen(false)}
                     className="sm:hidden block px-4 py-2 text-[#394982] hover:bg-[#eef1f8] no-underline"
@@ -1134,7 +1241,16 @@ export function ReportView({
                 </a>
                 {!isOwner && !report.isPublicSample && (
                   <span className="font-mono-meta text-[12px] rounded-full bg-[#e8ecf5] px-2.5 py-0.5 text-[#394982]">
-                    Shared by {report.ownerEmail}
+                    {ownerHandle ? (
+                      <Link
+                        href={`/u/${ownerHandle}`}
+                        className="hover:underline text-[#394982] no-underline"
+                      >
+                        By @{ownerHandle} ↗
+                      </Link>
+                    ) : (
+                      `Shared by ${report.ownerEmail}`
+                    )}
                   </span>
                 )}
                 {previousReport && (
@@ -1233,17 +1349,13 @@ export function ReportView({
                 />
 
                 {showPins && report.hero.pins.map((pin) => (
-                  <button
+                  <AnnotatedPinMarker
                     key={pin.number}
-                    type="button"
-                    aria-label={pin.label}
-                    title={pin.label}
-                    onClick={() => jumpToNote(pin.noteIndex ?? pin.number - 1)}
-                    style={{ left: `${pin.x}%`, top: `${pin.y}%` }}
-                    className="no-print animate-pin-pulse group absolute -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-[#f5d565]/95 text-[#141b33] font-mono-meta text-[12px] font-bold hover:bg-white hover:ring-3 hover:ring-[#ea734b] hover:scale-110 transition-all cursor-pointer flex items-center justify-center"
-                  >
-                    {pin.number}
-                  </button>
+                    pin={pin}
+                    variant="hero"
+                    relatedNote={report.review.notes[pin.noteIndex ?? pin.number - 1]}
+                    onSelect={() => jumpToNote(pin.noteIndex ?? pin.number - 1)}
+                  />
                 ))}
               </div>
             </div>
@@ -1347,6 +1459,17 @@ export function ReportView({
               </table>
             </div>
           </div>
+
+          <LeaderboardPublishCard
+            report={report}
+            isOwner={isOwner}
+            isAdmin={isAdmin}
+            ownerHandle={ownerHandle}
+            ownerLinkedinUrl={ownerLinkedinUrl}
+            ownerGithubUrl={ownerGithubUrl}
+            initialEntry={initialLeaderboardEntry}
+            initialWeeklyEligibility={initialWeeklyEligibility}
+          />
         </section>
 
         {/* VERSION COMPARISON DIFF PANEL (when re-review exists) */}
@@ -1778,16 +1901,12 @@ export function ReportView({
                       />
 
                       {showPins && activeNote.pins.map((pin) => (
-                        <button
+                        <AnnotatedPinMarker
                           key={pin.number}
-                          type="button"
-                          aria-label={pin.label}
-                          title={pin.label}
-                          style={{ left: `${pin.x}%`, top: `${pin.y}%` }}
-                          className="absolute -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-white/95 text-[#141b33] ring-3 ring-[#ea734b] font-mono-meta text-[12px] font-bold shadow-md hover:scale-110 transition-transform flex items-center justify-center"
-                        >
-                          {pin.number}
-                        </button>
+                          pin={pin}
+                          variant="note"
+                          relatedNote={activeNote}
+                        />
                       ))}
                     </div>
 
@@ -4030,14 +4149,12 @@ export function ReportView({
               className="max-w-[92vw] w-auto h-auto rounded-[6px] object-contain block"
             />
             {stageMode !== "full" && activeNote.pins.map((pin) => (
-              <span
+              <AnnotatedPinMarker
                 key={pin.number}
-                title={pin.label}
-                style={{ left: `${pin.x}%`, top: `${pin.y}%` }}
-                className="absolute -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white text-[#141b33] ring-3 ring-[#ea734b] font-mono-meta text-[13px] font-bold shadow-md flex items-center justify-center pointer-events-none"
-              >
-                {pin.number}
-              </span>
+                pin={pin}
+                variant="lightbox"
+                relatedNote={activeNote}
+              />
             ))}
           </div>
         </div>

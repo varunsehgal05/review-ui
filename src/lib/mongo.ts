@@ -41,6 +41,14 @@ export async function getMongoDb(): Promise<Db | null> {
       db.collection("sitescope_comments").createIndex({ reportSlug: 1, createdAt: 1 }),
       db.collection("sitescope_monitors").createIndex({ id: 1 }, { unique: true }),
       db.collection("sitescope_magic_tokens").createIndex({ token: 1 }, { unique: true }),
+      db.collection("sitescope_profiles").createIndex({ email: 1 }, { unique: true }),
+      db.collection("sitescope_profiles").createIndex({ handle: 1 }, { unique: true }),
+      db.collection("sitescope_leaderboard").createIndex({ id: 1 }, { unique: true }),
+      db.collection("sitescope_leaderboard").createIndex({ reportSlug: 1 }, { unique: true }),
+      db.collection("sitescope_leaderboard").createIndex({ domain: 1, points: -1 }),
+      db.collection("sitescope_leaderboard").createIndex({ ownerEmail: 1, publishedAt: -1 }),
+      db.collection("sitescope_follows").createIndex({ followerEmail: 1, targetEmail: 1 }, { unique: true }),
+      db.collection("sitescope_follows").createIndex({ targetEmail: 1 }),
     ])
       .then(() => undefined)
       .catch(() => {

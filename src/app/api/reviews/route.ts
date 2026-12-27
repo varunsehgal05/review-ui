@@ -3,6 +3,7 @@ import { auth } from "@/lib/auth";
 import { isAdminEmail } from "@/lib/admin";
 import { validateTargetUrl } from "@/lib/auditor";
 import { runReviewPipeline } from "@/lib/pipeline";
+import { checkSafeFields } from "@/lib/moderation";
 import {
   hasDangerousObjectKey,
   verifyLiveWebsiteReachable,
@@ -111,6 +112,13 @@ export async function POST(request: Request) {
     const auditDepth: "standard" | "full" = body.auditDepth === "standard" ? "standard" : "full";
     const targetRole = (body.targetRole || "").trim().slice(0, 80);
     const focusQuestion = (body.focusQuestion || "").trim().slice(0, 500);
+    const modCheck = checkSafeFields([
+      { label: "target role", value: targetRole },
+      { label: "focus question", value: focusQuestion },
+    ]);
+    if (!modCheck.safe) {
+      return NextResponse.json({ error: modCheck.reason }, { status: 400 });
+    }
 
     let sanitizedAuth: AuditAuthConfig | undefined;
     if (body.authConfig && typeof body.authConfig === "object") {

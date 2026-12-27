@@ -813,6 +813,12 @@ export function SubmitClient({
             </Link>
           )}
           <Link
+            href="/leaderboard"
+            className="hover:underline underline-offset-4 whitespace-nowrap font-medium text-[#394982]"
+          >
+            Leaderboard 🏆
+          </Link>
+          <Link
             href="/explore"
             className="hover:underline underline-offset-4 whitespace-nowrap"
           >
@@ -824,6 +830,14 @@ export function SubmitClient({
           >
             Compare ⇄
           </Link>
+          {userEmail && (
+            <Link
+              href="/profile"
+              className="hover:underline underline-offset-4 whitespace-nowrap"
+            >
+              My profile
+            </Link>
+          )}
           <Link
             href="/r/portfolio-review-varun-sehgal#review"
             className="hover:underline underline-offset-4 whitespace-nowrap"

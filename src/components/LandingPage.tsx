@@ -21,6 +21,9 @@ export function LandingPage() {
           <Link href="/explore" className="hover:underline underline-offset-4 whitespace-nowrap">
             Explore gallery
           </Link>
+          <Link href="/leaderboard" className="hover:underline underline-offset-4 whitespace-nowrap font-medium text-[#394982]">
+            Leaderboard 🏆
+          </Link>
           <Link href="/compare" className="hover:underline underline-offset-4 whitespace-nowrap">
             Compare ⇄
           </Link>

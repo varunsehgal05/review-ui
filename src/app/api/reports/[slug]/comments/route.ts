@@ -8,6 +8,7 @@ import {
   sendNotificationEmail,
 } from "@/lib/mailer";
 import { hasDangerousObjectKey, verifySameOrigin } from "@/lib/security";
+import { checkSafeText } from "@/lib/moderation";
 import { SAMPLE_REPORT_SLUG } from "@/lib/seed-sample";
 import {
   addNoteComment,
@@ -74,6 +75,10 @@ export async function POST(
     const noteIndex = body.noteIndex || "01";
     if (!text) {
       return NextResponse.json({ error: "Comment cannot be empty." }, { status: 400 });
+    }
+    const modCheck = checkSafeText(text, "your comment");
+    if (!modCheck.safe) {
+      return NextResponse.json({ error: modCheck.reason }, { status: 400 });
     }
 
     const comment = await addNoteComment({

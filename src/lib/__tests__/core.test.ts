@@ -26,6 +26,13 @@ import {
   extractSkillsFromText,
   normalizeResumeUrl,
 } from "@/lib/resume-analyzer";
+import { checkSafeFilename, checkSafeText } from "@/lib/moderation";
+import {
+  computeLeaderboardPoints,
+  getWeeklyPostEligibility,
+  validateLinkedinUrl,
+} from "@/lib/leaderboard";
+import { SAMPLE_REPORT } from "@/lib/seed-sample";
 import {
   checkDistributedRateLimit,
   hasDangerousObjectKey,
@@ -558,5 +565,40 @@ describe("SiteScope security hardening", () => {
     const ssrfRes = await verifyLiveWebsiteReachable("http://169.254.169.254/latest/meta-data/");
     expect(ssrfRes.valid).toBe(false);
     expect(ssrfRes.error).toMatch(/not allowed/i);
+  });
+
+  it("blocks 18+ and profane inputs without false-positives on normal dev terms", () => {
+    expect(checkSafeText("fuck u", "question").safe).toBe(false);
+    expect(checkSafeText("f*ck this site", "question").safe).toBe(false);
+    expect(checkSafeText("check out 18+ nsfw p0rn links", "bio").safe).toBe(false);
+    expect(checkSafeFilename("nude-preview-18+.png").safe).toBe(false);
+
+    expect(
+      checkSafeText(
+        "Review my classic SaaS asset pipeline, password reset button, and analytics assistant title.",
+        "question"
+      ).safe
+    ).toBe(true);
+    expect(checkSafeFilename("portfolio-screenshot-hero.png").safe).toBe(true);
+  });
+
+  it("computes deterministic leaderboard points, validates LinkedIn URLs, and enforces 1-post-per-week", () => {
+    const score = computeLeaderboardPoints(SAMPLE_REPORT);
+    expect(score.totalPoints).toBeGreaterThan(400);
+    expect(score.totalPoints).toBeLessThanOrEqual(1000);
+    expect(score.breakdown.length).toBeGreaterThanOrEqual(6);
+
+    expect(validateLinkedinUrl("https://www.linkedin.com/in/varunsehgal02/").valid).toBe(true);
+    expect(validateLinkedinUrl("https://example.com/profile").valid).toBe(false);
+    expect(validateLinkedinUrl("").valid).toBe(false);
+
+    expect(getWeeklyPostEligibility(null).canPost).toBe(true);
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+    const blocked = getWeeklyPostEligibility(twoDaysAgo);
+    expect(blocked.canPost).toBe(false);
+    expect(blocked.remainingHuman).toBeTruthy();
+
+    const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString();
+    expect(getWeeklyPostEligibility(eightDaysAgo).canPost).toBe(true);
   });
 });

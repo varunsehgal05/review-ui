@@ -4,6 +4,7 @@ import OpenAI from "openai";
 import { auth } from "@/lib/auth";
 import { isAdminEmail } from "@/lib/admin";
 import { SAMPLE_REPORT, SAMPLE_REPORT_SLUG } from "@/lib/seed-sample";
+import { checkSafeText } from "@/lib/moderation";
 import {
   checkDistributedRateLimit,
   getClientIp,
@@ -126,6 +127,10 @@ export async function POST(
   const question = String(body.question || "").trim().slice(0, 600);
   if (!question) {
     return NextResponse.json({ error: "Please enter a question." }, { status: 400 });
+  }
+  const modCheck = checkSafeText(question, "your question");
+  if (!modCheck.safe) {
+    return NextResponse.json({ error: modCheck.reason }, { status: 400 });
   }
 
   const context = buildGroundedReportContext(report);

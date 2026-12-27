@@ -113,6 +113,9 @@ export function CompareClient({
           <BrandMark />
         </Link>
         <nav className="flex flex-wrap items-center gap-4 sm:gap-6 text-[13px] sm:text-[14px]">
+          <Link href="/leaderboard" className="hover:underline underline-offset-4 whitespace-nowrap font-medium text-[#394982]">
+            Leaderboard 🏆
+          </Link>
           <Link href="/explore" className="hover:underline underline-offset-4 whitespace-nowrap">
             Explore gallery
           </Link>

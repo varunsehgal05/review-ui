@@ -2,8 +2,15 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { auth } from "@/lib/auth";
 import { isAdminEmail } from "@/lib/admin";
+import { getWeeklyPostEligibility } from "@/lib/leaderboard";
 import { SAMPLE_REPORT, SAMPLE_REPORT_SLUG } from "@/lib/seed-sample";
-import { getReportBySlug, listCommentsBySlug } from "@/lib/storage";
+import {
+  ensureUserProfile,
+  getLastLeaderboardPostAtForUser,
+  getLeaderboardEntryBySlug,
+  getReportBySlug,
+  listCommentsBySlug,
+} from "@/lib/storage";
 import { ReportView } from "@/components/ReportView";
 
 export const dynamic = "force-dynamic";
@@ -20,7 +27,11 @@ export default async function ReportPage({
   const adminAccess = isAdminEmail(userEmail);
 
   if (slug === SAMPLE_REPORT_SLUG) {
-    const sampleComments = await listCommentsBySlug(SAMPLE_REPORT_SLUG);
+    const [sampleComments, ownerProfile, existingLeaderboard] = await Promise.all([
+      listCommentsBySlug(SAMPLE_REPORT_SLUG),
+      ensureUserProfile(SAMPLE_REPORT.ownerEmail, "Varun Sehgal").catch(() => null),
+      getLeaderboardEntryBySlug(SAMPLE_REPORT_SLUG),
+    ]);
     return (
       <ReportView
         report={SAMPLE_REPORT}
@@ -30,6 +41,8 @@ export default async function ReportPage({
         isAdmin={adminAccess}
         initialComments={sampleComments}
         previousReport={null}
+        ownerHandle={ownerProfile?.handle}
+        initialLeaderboardEntry={existingLeaderboard}
       />
     );
   }
@@ -95,9 +108,20 @@ export default async function ReportPage({
     );
   }
 
-  const [initialComments, previousReport] = await Promise.all([
+  const [
+    initialComments,
+    previousReport,
+    ownerProfile,
+    existingLeaderboard,
+    lastPostAt,
+  ] = await Promise.all([
     listCommentsBySlug(slug),
     report.previousReportSlug ? getReportBySlug(report.previousReportSlug) : null,
+    ensureUserProfile(report.ownerEmail, report.siteNameFirst).catch(() => null),
+    getLeaderboardEntryBySlug(slug),
+    isOwner || adminAccess
+      ? getLastLeaderboardPostAtForUser(report.ownerEmail)
+      : Promise.resolve(null),
   ]);
 
   return (
@@ -109,6 +133,13 @@ export default async function ReportPage({
       isAdmin={adminAccess}
       initialComments={initialComments}
       previousReport={previousReport}
+      ownerHandle={ownerProfile?.handle}
+      ownerLinkedinUrl={ownerProfile?.linkedinUrl}
+      ownerGithubUrl={ownerProfile?.githubUrl}
+      initialLeaderboardEntry={existingLeaderboard}
+      initialWeeklyEligibility={
+        isOwner || adminAccess ? getWeeklyPostEligibility(lastPostAt) : undefined
+      }
     />
   );
 }

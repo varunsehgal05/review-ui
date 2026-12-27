@@ -410,6 +410,83 @@ export interface ScheduledMonitor {
   createdAt: string;
 }
 
+export type LeaderboardDomain =
+  | "ui-ux"
+  | "fullstack"
+  | "frontend"
+  | "ai-ml"
+  | "saas"
+  | "mobile"
+  | "student"
+  | "other";
+
+export interface LeaderboardDomainOption {
+  id: LeaderboardDomain;
+  label: string;
+  shortLabel: string;
+  description: string;
+}
+
+export interface LeaderboardPointBreakdownItem {
+  key: string;
+  label: string;
+  points: number;
+  maxPoints: number;
+  reason: string;
+}
+
+export interface LeaderboardEntry {
+  id: string;
+  reportSlug: string;
+  ownerEmail: string;
+  ownerHandle: string;
+  ownerName: string;
+  ownerAvatarUrl?: string;
+  domain: LeaderboardDomain;
+  siteTitle: string;
+  siteHost: string;
+  targetUrl: string;
+  heroImage: string;
+  headline: string;
+  roleTag: string;
+  summaryNote?: string;
+  linkedinUrl: string;
+  githubUrl?: string;
+  xUrl?: string;
+  points: number;
+  tier: "Flagship" | "Standout" | "Rising" | "Starter";
+  breakdown: LeaderboardPointBreakdownItem[];
+  grade: "A" | "B" | "C" | "D";
+  desktopScore: number;
+  mobileScore: number;
+  aiScore: number;
+  weekKey: string;
+  publishedAt: string;
+  updatedAt: string;
+}
+
+export interface PublicUserProfile {
+  email: string;
+  handle: string;
+  name: string;
+  avatarUrl?: string;
+  domain: LeaderboardDomain;
+  headline: string;
+  bio: string;
+  linkedinUrl?: string;
+  githubUrl?: string;
+  websiteUrl?: string;
+  skills: string[];
+  followersCount: number;
+  followingCount: number;
+  totalPoints: number;
+  bestPoints: number;
+  leaderboardEntriesCount: number;
+  reviewsCount: number;
+  lastLeaderboardPostAt?: string;
+  joinedAt: string;
+}
+
 export interface ReportData {
   id: string;
   slug: string;
@@ -417,6 +494,12 @@ export interface ReportData {
   ownerEmail: string;
   visibility?: ReportVisibility;
   sharedWith?: string[];
+  leaderboardDecision?: {
+    status: "published" | "declined";
+    entryId?: string;
+    domain?: LeaderboardDomain;
+    decidedAt: string;
+  };
   targetUrl: string;
   siteTitle: string;
   siteNameFirst: string;

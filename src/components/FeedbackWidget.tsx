@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { ButtonSpinner } from "@/components/Spinner";
+import { checkSafeFields } from "@/lib/moderation";
 import type { FeedbackCategory } from "@/types/review";
 
 const FEEDBACK_CATEGORIES: Array<{ value: FeedbackCategory; label: string }> = [
@@ -124,6 +125,14 @@ export function FeedbackWidget() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    const modCheck = checkSafeFields([
+      { label: "feedback message", value: message },
+      { label: "name", value: guestName },
+    ]);
+    if (!modCheck.safe) {
+      setError(modCheck.reason || "Please remove inappropriate 18+ or profane wording.");
+      return;
+    }
     setSubmitting(true);
     try {
       const pageUrl =
