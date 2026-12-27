@@ -1239,7 +1239,13 @@ app.post("/audit", async (req, res) => {
 
     const allDiscovered = await discoverInteractiveControls();
     const resumeControls = allDiscovered.filter((i) => i.isResume && i.kind !== "external");
-    const dockApps = allDiscovered.filter((i) => i.isDockApp && !i.isResume && !i.isUtility);
+    const dockApps = allDiscovered
+      .filter((i) => i.isDockApp && !i.isResume && !i.isUtility)
+      .sort((a, b) => {
+        const aFinder = /portfolio\s*&\s*projects|finder/i.test(a.label) ? 1 : 0;
+        const bFinder = /portfolio\s*&\s*projects|finder/i.test(b.label) ? 1 : 0;
+        return aFinder - bFinder;
+      });
     const otherApps = allDiscovered.filter(
       (i) => i.kind === "app" && !i.isDockApp && !i.isResume && !i.isPrimaryMode && !i.isUtility
     );
@@ -1299,7 +1305,12 @@ app.post("/audit", async (req, res) => {
     const recordAtoZScreenshot = async (sig) => {
       if (aToZScreenshotIdx >= maxAtoZScreenshots || sig === lastScreenshotSig) return undefined;
       try {
-        const shotBuf = await page.screenshot({ type: "jpeg", quality: 52 });
+        const shotBuf = await page.screenshot({
+          type: "jpeg",
+          quality: 52,
+          animations: "disabled",
+          timeout: 5000,
+        });
         const key = `atoz_${aToZScreenshotIdx++}`;
         images[key] = shotBuf;
         lastScreenshotSig = sig;
@@ -1407,7 +1418,11 @@ app.post("/audit", async (req, res) => {
           });
           const activeEl = document.querySelector(".app-window.active") || openDialogs[openDialogs.length - 1] || null;
           const activeTitle =
-            (activeEl?.querySelector(".window-title, .titlebar, header, h1, h2, h3")?.textContent || "")
+            (
+              activeEl?.querySelector(".window-title")?.textContent ||
+              activeEl?.querySelector(".titlebar, header, h1, h2, h3")?.textContent ||
+              ""
+            )
               .replace(/\s+/g, " ")
               .trim();
           const activeWins = document.querySelectorAll(".app-window").length;
@@ -1497,7 +1512,11 @@ app.post("/audit", async (req, res) => {
           });
           const activeEl = document.querySelector(".app-window.active") || openDialogs[openDialogs.length - 1] || null;
           const activeTitle =
-            (activeEl?.querySelector(".window-title, .titlebar, header, h1, h2, h3")?.textContent || "")
+            (
+              activeEl?.querySelector(".window-title")?.textContent ||
+              activeEl?.querySelector(".titlebar, header, h1, h2, h3")?.textContent ||
+              ""
+            )
               .replace(/\s+/g, " ")
               .trim();
           const activeWinText = (activeEl?.textContent || "").replace(/\s+/g, " ").trim();
@@ -1636,7 +1655,7 @@ app.post("/audit", async (req, res) => {
           afterSnap.dialogs > beforeSnap.dialogs ||
           afterSnap.closeBtns > beforeSnap.closeBtns ||
           (Boolean(afterSnap.activeTitle) && afterSnap.activeTitle !== beforeSnap.activeTitle);
-        const modalVisualSig = `${afterSnap.url}::${afterSnap.activeTitle || ""}::${afterSnap.activeWinText.slice(0, 120)}`;
+        const modalVisualSig = `${afterSnap.url}::${item.label}::${afterSnap.activeTitle || ""}::${afterSnap.activeWinText.slice(0, 80)}`;
 
         if (afterSnap.url !== beforeSnap.url) {
           outcome = "navigated";
