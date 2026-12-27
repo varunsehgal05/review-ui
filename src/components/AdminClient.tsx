@@ -126,11 +126,28 @@ function formatDateShort(iso?: string): string {
   if (!iso) return "—";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString(undefined, {
+  return d.toLocaleDateString("en-US", {
     month: "short",
     day: "numeric",
     year: "numeric",
+    timeZone: "UTC",
   });
+}
+
+function formatDateTimeUtc(iso?: string): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return (
+    d.toLocaleString("en-US", {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true,
+      timeZone: "UTC",
+    }) + " UTC"
+  );
 }
 
 function downloadCsv(filename: string, headers: string[], rows: string[][]) {
@@ -494,7 +511,7 @@ export function AdminClient({
       });
     }
 
-    const ensureEmail = (raw?: string | null, fallbackName?: string) => {
+    const ensureEmail = (raw?: string | null, fallbackName?: string, seenAt?: string) => {
       if (!raw) return;
       const em = raw.trim().toLowerCase();
       if (!em || byEmail.has(em)) return;
@@ -502,15 +519,15 @@ export function AdminClient({
         email: em,
         name: fallbackName || em.split("@")[0],
         provider: "activity",
-        createdAt: new Date().toISOString(),
+        createdAt: seenAt || "",
       });
     };
 
-    for (const r of requests) ensureEmail(r.ownerEmail);
-    for (const rep of reports) ensureEmail(rep.ownerEmail);
-    for (const m of monitors) ensureEmail(m.ownerEmail);
-    for (const f of feedbackList) ensureEmail(f.userEmail, f.userName);
-    for (const c of comments) ensureEmail(c.authorEmail, c.authorName);
+    for (const r of requests) ensureEmail(r.ownerEmail, undefined, r.createdAt);
+    for (const rep of reports) ensureEmail(rep.ownerEmail, undefined, rep.createdAt);
+    for (const m of monitors) ensureEmail(m.ownerEmail, undefined, m.createdAt);
+    for (const f of feedbackList) ensureEmail(f.userEmail, f.userName, f.createdAt);
+    for (const c of comments) ensureEmail(c.authorEmail, c.authorName, c.createdAt);
 
     const reportsBySlug = new Map(reports.map((rep) => [rep.slug, rep]));
 
@@ -1861,7 +1878,7 @@ export function AdminClient({
                               )}
                             </div>
                             <div className="font-mono-meta text-[11px] text-[#4a5572] flex flex-wrap gap-3">
-                              <span>{new Date(fb.createdAt).toLocaleString()}</span>
+                              <span>{formatDateTimeUtc(fb.createdAt)}</span>
                               {fb.pageUrl && <span>Page: {fb.pageUrl}</span>}
                               {fb.reportSlug && (
                                 <Link
