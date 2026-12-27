@@ -25,6 +25,7 @@ async function tryRenderWorkerAudit(
   const workerUrl = process.env.RENDER_WORKER_URL?.trim().replace(/\/$/, "");
   if (!workerUrl) return null;
 
+  let workerFatalError: string | null = null;
   try {
     await advanceStage("Dispatching browser audit to Render worker");
     const secret = process.env.RENDER_WORKER_SECRET?.trim() || "";
@@ -48,14 +49,14 @@ async function tryRenderWorkerAudit(
     try {
       res = await fetch(`${workerUrl}/audit`, reqInit);
     } catch {
-      await new Promise((r) => setTimeout(r, 4000));
+      await new Promise((r) => setTimeout(r, 7000));
       res = await fetch(`${workerUrl}/audit`, {
         ...reqInit,
         signal: AbortSignal.timeout(210000),
       });
     }
     if (res.status === 502 || res.status === 503 || res.status === 504) {
-      await new Promise((r) => setTimeout(r, 4000));
+      await new Promise((r) => setTimeout(r, 7500));
       res = await fetch(`${workerUrl}/audit`, {
         ...reqInit,
         signal: AbortSignal.timeout(210000),
@@ -67,7 +68,7 @@ async function tryRenderWorkerAudit(
         errJson.error &&
         /cloudflare|captcha|bot protection|err_name_not_resolved|enotfound|not allowed/i.test(errJson.error)
       ) {
-        throw new Error(errJson.error);
+        workerFatalError = errJson.error;
       }
       return null;
     }
@@ -91,6 +92,10 @@ async function tryRenderWorkerAudit(
     };
   } catch {
     return null;
+  } finally {
+    if (workerFatalError) {
+      throw new Error(workerFatalError);
+    }
   }
 }
 

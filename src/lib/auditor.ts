@@ -1131,6 +1131,7 @@ export async function runPlaywrightAudit(
 
     const page = await desktopContext.newPage();
     const desktopCdp = await desktopContext.newCDPSession(page).catch(() => null);
+    let lastGoodDesktopShot: Buffer | null = null;
     const captureViewportJpeg = async (quality = 55): Promise<Buffer> => {
       if (desktopCdp) {
         try {
@@ -1138,14 +1139,32 @@ export async function runPlaywrightAudit(
             desktopCdp.send("Page.captureScreenshot", { format: "jpeg", quality }) as Promise<{
               data?: string;
             }>,
-            new Promise<never>((_, rej) => setTimeout(() => rej(new Error("cdp_timeout")), 4800)),
+            new Promise<never>((_, rej) => setTimeout(() => rej(new Error("cdp_timeout")), 7500)),
           ]);
-          if (data) return Buffer.from(data, "base64");
+          if (data) {
+            const buf = Buffer.from(data, "base64");
+            if (buf.length > 256) lastGoodDesktopShot = buf;
+            return buf;
+          }
         } catch {
           // fallback to playwright screenshot
         }
       }
-      return page.screenshot({ type: "jpeg", quality, animations: "disabled", timeout: 3000 });
+      try {
+        const buf = await page.screenshot({ type: "jpeg", quality, animations: "disabled", timeout: 7500 });
+        if (buf.length > 256) lastGoodDesktopShot = buf;
+        return buf;
+      } catch {
+        // retry allowing active RAF/animations (avoids hanging on busy heavy sites)
+      }
+      try {
+        const buf = await page.screenshot({ type: "jpeg", quality, animations: "allow", timeout: 6000 });
+        if (buf.length > 256) lastGoodDesktopShot = buf;
+        return buf;
+      } catch (err) {
+        if (lastGoodDesktopShot) return lastGoodDesktopShot;
+        throw err;
+      }
     };
     if (
       Object.keys(transferredLocalStorage).length > 0 ||
@@ -4205,8 +4224,12 @@ export async function runPlaywrightAudit(
         }, mobileElapsedMs)
         .catch(() => mobileElapsedMs);
       images.mobile3 = await mobilePage
-        .screenshot({ type: "jpeg", quality: 78, animations: "disabled", timeout: 4000 })
-        .catch(() => images.desktop10);
+        .screenshot({ type: "jpeg", quality: 78, animations: "disabled", timeout: 7500 })
+        .catch(() =>
+          mobilePage
+            .screenshot({ type: "jpeg", quality: 72, animations: "allow", timeout: 6000 })
+            .catch(() => images.desktop10)
+        );
 
       mobileAudit = await mobilePage.evaluate(() => {
         const horizontalOverflow =
@@ -4313,16 +4336,24 @@ export async function runPlaywrightAudit(
       });
       await mobilePage.waitForTimeout(220);
       images.mobilefolders = await mobilePage
-        .screenshot({ type: "jpeg", quality: 74, animations: "disabled", timeout: 3500 })
-        .catch(() => images.mobile3);
+        .screenshot({ type: "jpeg", quality: 74, animations: "disabled", timeout: 6500 })
+        .catch(() =>
+          mobilePage
+            .screenshot({ type: "jpeg", quality: 68, animations: "allow", timeout: 5000 })
+            .catch(() => images.mobile3)
+        );
 
       await mobilePage.evaluate(() => {
         window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.7, 1400), behavior: "instant" });
       });
       await mobilePage.waitForTimeout(220);
       images.mobilecase = await mobilePage
-        .screenshot({ type: "jpeg", quality: 74, animations: "disabled", timeout: 3500 })
-        .catch(() => images.mobile3);
+        .screenshot({ type: "jpeg", quality: 74, animations: "disabled", timeout: 6500 })
+        .catch(() =>
+          mobilePage
+            .screenshot({ type: "jpeg", quality: 68, animations: "allow", timeout: 5000 })
+            .catch(() => images.mobile3)
+        );
 
       try {
         const axeMobile = await new AxeBuilder({ page: mobilePage }).analyze();

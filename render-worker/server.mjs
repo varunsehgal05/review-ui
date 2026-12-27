@@ -805,37 +805,45 @@ app.post("/audit", async (req, res) => {
 
   try {
     const isRenderEnv = Boolean(process.env.RENDER);
+    const launchArgs = [
+      "--no-sandbox",
+      "--disable-setuid-sandbox",
+      "--disable-dev-shm-usage",
+      "--disable-gpu",
+      "--disable-software-rasterizer",
+      "--disable-accelerated-2d-canvas",
+      "--disable-features=IsolateOrigins,site-per-process,Translate,BackForwardCache",
+      "--renderer-process-limit=1",
+      "--disable-extensions",
+      "--disable-component-extensions-with-background-pages",
+      "--disable-background-timer-throttling",
+      "--disable-renderer-backgrounding",
+      "--disable-ipc-flooding-protection",
+      "--mute-audio",
+      "--no-first-run",
+      "--disable-background-networking",
+      "--disable-sync",
+      "--disk-cache-size=2097152",
+      "--media-cache-size=1048576",
+      `--js-flags=--max-old-space-size=${isRenderEnv ? 144 : 256}`,
+    ];
     browser = await chromium.launch({
       headless: true,
-      args: [
-        "--no-sandbox",
-        "--disable-setuid-sandbox",
-        "--disable-dev-shm-usage",
-        "--disable-gpu",
-        "--disable-features=IsolateOrigins,site-per-process,Translate,BackForwardCache",
-        "--renderer-process-limit=1",
-        "--disable-extensions",
-        "--disable-component-extensions-with-background-pages",
-        "--mute-audio",
-        "--no-first-run",
-        "--disable-background-networking",
-        "--disable-sync",
-        "--disk-cache-size=4194304",
-        "--media-cache-size=1048576",
-        `--js-flags=--max-old-space-size=${isRenderEnv ? 192 : 256}`,
-      ],
+      args: launchArgs,
     });
-    const noJsContext = await browser.newContext({
-      viewport: { width: 1440, height: 900 },
-      javaScriptEnabled: false,
-    });
-    const noJsPage = await noJsContext.newPage();
-    let noJsSignals = analyzeHtmlTextSignals("", "", "", "", [], []);
-    try {
-      await noJsPage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 10000 });
-      noJsSignals = await extractFromPage(noJsPage);
-    } catch {} finally {
-      await noJsContext.close();
+    let noJsSignals = rawSignals;
+    if (!isRenderEnv || rawSignals.textLength < 120) {
+      const noJsContext = await browser.newContext({
+        viewport: { width: 1440, height: 900 },
+        javaScriptEnabled: false,
+      });
+      const noJsPage = await noJsContext.newPage();
+      try {
+        await noJsPage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 10000 });
+        noJsSignals = await extractFromPage(noJsPage);
+      } catch {} finally {
+        await noJsContext.close().catch(() => {});
+      }
     }
 
     const desktopContext = await browser.newContext({
@@ -910,17 +918,34 @@ app.post("/audit", async (req, res) => {
 
     const page = await desktopContext.newPage();
     const desktopCdp = await desktopContext.newCDPSession(page).catch(() => null);
+    let lastGoodDesktopShot = null;
     const captureViewportJpeg = async (quality = 55) => {
       if (desktopCdp) {
         try {
           const { data } = await Promise.race([
             desktopCdp.send("Page.captureScreenshot", { format: "jpeg", quality }),
-            new Promise((_, rej) => setTimeout(() => rej(new Error("cdp_timeout")), 4800)),
+            new Promise((_, rej) => setTimeout(() => rej(new Error("cdp_timeout")), 7500)),
           ]);
-          if (data) return Buffer.from(data, "base64");
+          if (data) {
+            const buf = Buffer.from(data, "base64");
+            if (buf.length > 256) lastGoodDesktopShot = buf;
+            return buf;
+          }
         } catch {}
       }
-      return page.screenshot({ type: "jpeg", quality, animations: "disabled", timeout: 3000 });
+      try {
+        const buf = await page.screenshot({ type: "jpeg", quality, animations: "disabled", timeout: 7500 });
+        if (buf.length > 256) lastGoodDesktopShot = buf;
+        return buf;
+      } catch {}
+      try {
+        const buf = await page.screenshot({ type: "jpeg", quality, animations: "allow", timeout: 6000 });
+        if (buf.length > 256) lastGoodDesktopShot = buf;
+        return buf;
+      } catch (err) {
+        if (lastGoodDesktopShot) return lastGoodDesktopShot;
+        throw err;
+      }
     };
     if (
       Object.keys(transferredLocalStorage).length > 0 ||
@@ -3451,8 +3476,17 @@ app.post("/audit", async (req, res) => {
 
     await desktopCdp?.detach().catch(() => {});
     await page.goto("about:blank").catch(() => {});
-    await desktopContext.close();
-    if (typeof global.gc === "function") {
+    await desktopContext.close().catch(() => {});
+    if (isRenderEnv) {
+      // Close the desktop Chromium process before opening mobile on 512MB Render so V8/compositor RSS is reclaimed
+      await browser.close().catch(() => {});
+      browser = null;
+      if (typeof global.gc === "function") {
+        try { global.gc(); } catch {}
+      }
+      await new Promise((r) => setTimeout(r, 120));
+      browser = await chromium.launch({ headless: true, args: launchArgs });
+    } else if (typeof global.gc === "function") {
       try { global.gc(); } catch {}
     }
 
@@ -3527,8 +3561,12 @@ app.post("/audit", async (req, res) => {
         }, mobileElapsedMs)
         .catch(() => mobileElapsedMs);
       images.mobile3 = await mobilePage
-        .screenshot({ type: "jpeg", quality: isRenderEnv ? 54 : 78, animations: "disabled", timeout: 4000 })
-        .catch(() => images.desktop10);
+        .screenshot({ type: "jpeg", quality: isRenderEnv ? 54 : 78, animations: "disabled", timeout: 7500 })
+        .catch(() =>
+          mobilePage
+            .screenshot({ type: "jpeg", quality: isRenderEnv ? 50 : 72, animations: "allow", timeout: 6000 })
+            .catch(() => images.desktop10)
+        );
 
       mobileMetrics = await mobilePage.evaluate(() => {
         const horizontalOverflow = document.documentElement.scrollWidth > window.innerWidth + 4;
@@ -3598,10 +3636,22 @@ app.post("/audit", async (req, res) => {
 
       await mobilePage.evaluate(() => window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.35, 700), behavior: "instant" }));
       await mobilePage.waitForTimeout(180);
-      images.mobilefolders = await mobilePage.screenshot({ type: "jpeg", quality: isRenderEnv ? 48 : 72, animations: "disabled", timeout: 3500 }).catch(() => images.mobile3);
+      images.mobilefolders = await mobilePage
+        .screenshot({ type: "jpeg", quality: isRenderEnv ? 48 : 72, animations: "disabled", timeout: 6500 })
+        .catch(() =>
+          mobilePage
+            .screenshot({ type: "jpeg", quality: isRenderEnv ? 44 : 68, animations: "allow", timeout: 5000 })
+            .catch(() => images.mobile3)
+        );
       await mobilePage.evaluate(() => window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.7, 1400), behavior: "instant" }));
       await mobilePage.waitForTimeout(180);
-      images.mobilecase = await mobilePage.screenshot({ type: "jpeg", quality: isRenderEnv ? 48 : 72, animations: "disabled", timeout: 3500 }).catch(() => images.mobile3);
+      images.mobilecase = await mobilePage
+        .screenshot({ type: "jpeg", quality: isRenderEnv ? 48 : 72, animations: "disabled", timeout: 6500 })
+        .catch(() =>
+          mobilePage
+            .screenshot({ type: "jpeg", quality: isRenderEnv ? 44 : 68, animations: "allow", timeout: 5000 })
+            .catch(() => images.mobile3)
+        );
 
       if (!isRenderEnv && Date.now() - startTime < 68000) {
         try {
