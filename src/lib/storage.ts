@@ -1974,8 +1974,52 @@ export async function updateFeedbackById(
   return updated;
 }
 
+export async function saveFeedbackImage(
+  feedbackId: string,
+  buffer: Buffer,
+  contentType = "image/png"
+): Promise<string> {
+  const safeId = sanitizeId(feedbackId);
+  const ext = contentType.includes("png")
+    ? "png"
+    : contentType.includes("webp")
+      ? "webp"
+      : contentType.includes("gif")
+        ? "gif"
+        : "jpg";
+
+  if (hasBlobToken) {
+    const blob = await put(`sitescope/feedback/${safeId}.${ext}`, buffer, {
+      access: "public",
+      contentType,
+      addRandomSuffix: false,
+    });
+    return blob.url;
+  }
+
+  if (process.env.VERCEL) {
+    return `data:${contentType};base64,${buffer.toString("base64")}`;
+  }
+
+  const dir = path.join(IMAGES_DIR, "feedback");
+  await ensureDir(dir);
+  const filePath = path.join(dir, `${safeId}.jpg`);
+  await fs.writeFile(filePath, buffer);
+  return `/api/images/feedback/${safeId}`;
+}
+
 export async function deleteFeedbackById(id: string): Promise<void> {
   const safeId = sanitizeId(id);
+  if (hasBlobToken) {
+    try {
+      const { blobs } = await list({ prefix: `sitescope/feedback/${safeId}` });
+      if (blobs.length > 0) {
+        await del(blobs.map((b) => b.url));
+      }
+    } catch {
+      // non-fatal cleanup failure
+    }
+  }
   const mongo = await getMongoDb();
   if (mongo) {
     await mongo.collection("sitescope_feedback").deleteOne({ id: safeId });
@@ -1986,4 +2030,5 @@ export async function deleteFeedbackById(id: string): Promise<void> {
     return;
   }
   await fs.unlink(path.join(FEEDBACK_DIR, `${safeId}.json`)).catch(() => {});
+  await fs.unlink(path.join(IMAGES_DIR, "feedback", `${safeId}.jpg`)).catch(() => {});
 }

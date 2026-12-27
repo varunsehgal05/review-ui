@@ -2,7 +2,14 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
-import { MessageSquarePlus, Star, X, CheckCircle2 } from "lucide-react";
+import {
+  CheckCircle2,
+  ImagePlus,
+  MessageSquarePlus,
+  Star,
+  Trash2,
+  X,
+} from "lucide-react";
 import { ButtonSpinner } from "@/components/Spinner";
 import type { FeedbackCategory } from "@/types/review";
 
@@ -14,9 +21,19 @@ const FEEDBACK_CATEGORIES: Array<{ value: FeedbackCategory; label: string }> = [
   { value: "bug", label: "Bug report" },
 ];
 
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+const ALLOWED_MIME = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif",
+]);
+
 export function FeedbackWidget() {
   const pathname = usePathname();
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [category, setCategory] = useState<FeedbackCategory>("general");
   const [rating, setRating] = useState<number>(5);
@@ -25,9 +42,41 @@ export function FeedbackWidget() {
   const [guestEmail, setGuestEmail] = useState("");
   const [sessionEmail, setSessionEmail] = useState<string | null>(null);
 
+  const [imageFile, setImageFile] = useState<File | null>(null);
+  const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
+
+  function clearAttachedImage() {
+    if (imagePreviewUrl) {
+      URL.revokeObjectURL(imagePreviewUrl);
+    }
+    setImageFile(null);
+    setImagePreviewUrl(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  }
+
+  function handleSelectImage(file: File | null | undefined) {
+    if (!file) return;
+    setError(null);
+    const mime = (file.type || "").toLowerCase();
+    if (!ALLOWED_MIME.has(mime)) {
+      setError("Please choose a PNG, JPG, WebP, or GIF image.");
+      return;
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      setError("Screenshot image must be 4 MB or smaller.");
+      return;
+    }
+    if (imagePreviewUrl) {
+      URL.revokeObjectURL(imagePreviewUrl);
+    }
+    setImageFile(file);
+    setImagePreviewUrl(URL.createObjectURL(file));
+  }
 
   async function openDialog() {
     setError(null);
@@ -59,6 +108,12 @@ export function FeedbackWidget() {
     return () => window.removeEventListener("sitescope:open-feedback", handler);
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (imagePreviewUrl) URL.revokeObjectURL(imagePreviewUrl);
+    };
+  }, [imagePreviewUrl]);
+
   if (pathname?.startsWith("/admin")) {
     return null;
   }
@@ -76,18 +131,19 @@ export function FeedbackWidget() {
           ? window.location.pathname + window.location.search
           : pathname || "/";
 
+      const fd = new FormData();
+      fd.append("category", category);
+      fd.append("rating", String(rating));
+      fd.append("message", message);
+      if (guestName.trim()) fd.append("name", guestName.trim());
+      if (!sessionEmail && guestEmail.trim()) fd.append("email", guestEmail.trim());
+      fd.append("pageUrl", pageUrl);
+      if (detectedReportSlug) fd.append("reportSlug", detectedReportSlug);
+      if (imageFile) fd.append("image", imageFile);
+
       const res = await fetch("/api/feedback", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          category,
-          rating,
-          message,
-          name: guestName.trim() || undefined,
-          email: !sessionEmail && guestEmail.trim() ? guestEmail.trim() : undefined,
-          pageUrl,
-          reportSlug: detectedReportSlug,
-        }),
+        body: fd,
       });
       const data = (await res.json()) as { error?: string };
       if (!res.ok) {
@@ -96,6 +152,7 @@ export function FeedbackWidget() {
       }
       setSubmitted(true);
       setMessage("");
+      clearAttachedImage();
     } catch {
       setError("Network error while sending feedback.");
     } finally {
@@ -120,9 +177,17 @@ export function FeedbackWidget() {
         onClick={(e) => {
           if (e.target === e.currentTarget) dialogRef.current?.close();
         }}
-        className="backdrop:bg-[#0c1021]/75 bg-transparent max-w-[520px] w-[94vw] m-auto p-0 rounded-[16px]"
+        onPaste={(e) => {
+          const items = Array.from(e.clipboardData?.items || []);
+          const imgItem = items.find((i) => i.type.startsWith("image/"));
+          if (imgItem) {
+            const file = imgItem.getAsFile();
+            if (file) handleSelectImage(file);
+          }
+        }}
+        className="backdrop:bg-[#0c1021]/75 bg-transparent max-w-[540px] w-[94vw] m-auto p-0 rounded-[16px]"
       >
-        <div className="bg-[#faf9f4] text-[#141b33] border border-[#cbd0de] rounded-[16px] p-6 sm:p-7 space-y-5 shadow-2xl">
+        <div className="bg-[#faf9f4] text-[#141b33] border border-[#cbd0de] rounded-[16px] p-6 sm:p-7 space-y-5 shadow-2xl max-h-[92vh] overflow-y-auto">
           <div className="flex items-start justify-between gap-4 border-b border-[#e5e8f1] pb-4">
             <div className="space-y-1">
               <p className="font-eyebrow text-[#394982]">USER FEEDBACK</p>
@@ -147,7 +212,7 @@ export function FeedbackWidget() {
                 Feedback received — thank you!
               </div>
               <p className="text-[13px] text-[#245c4b]">
-                Your note has been delivered directly to the Admin Desk inbox.
+                Your note has been delivered to the Admin Desk inbox and emailed to the SiteScope team.
               </p>
               <div className="pt-2 flex justify-center gap-3">
                 <button
@@ -246,12 +311,79 @@ export function FeedbackWidget() {
                   required
                   minLength={4}
                   maxLength={2000}
-                  rows={4}
+                  rows={3}
                   value={message}
                   onChange={(e) => setMessage(e.target.value)}
                   placeholder="Share what worked well, any review issue you spotted, or a feature you want next..."
                   className="w-full rounded-[10px] border border-[#cbd0de] bg-[#fffefa] px-3.5 py-2.5 text-[14px] text-[#141b33] placeholder:text-[#8690a9]"
                 />
+              </div>
+
+              {/* Screenshot / Image Attachment */}
+              <div className="space-y-1.5">
+                <span className="block font-eyebrow text-[#394982]">
+                  ATTACH SCREENSHOT / IMAGE (OPTIONAL)
+                </span>
+                {imagePreviewUrl && imageFile ? (
+                  <div className="rounded-[12px] border border-[#cbd0de] bg-[#fffefa] p-3 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <img
+                        src={imagePreviewUrl}
+                        alt="Attached feedback preview"
+                        className="w-16 h-12 object-cover rounded-[8px] border border-[#d4d8e4] shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="font-mono-meta text-[12px] text-[#141b33] truncate">
+                          {imageFile.name || "screenshot.png"}
+                        </div>
+                        <div className="font-mono-meta text-[10px] text-[#4a5572]">
+                          {Math.max(1, Math.round(imageFile.size / 1024))} KB
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={clearAttachedImage}
+                      className="inline-flex items-center gap-1 rounded-full border border-[#e6beb7] px-2.5 py-1 text-[11px] text-[#963c29] hover:bg-[#fbe9e6] cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Remove</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setDragOver(true);
+                    }}
+                    onDragLeave={() => setDragOver(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDragOver(false);
+                      handleSelectImage(e.dataTransfer.files?.[0]);
+                    }}
+                    className={`rounded-[12px] border border-dashed px-4 py-3 flex flex-wrap items-center justify-between gap-3 transition-colors ${
+                      dragOver
+                        ? "border-[#141b33] bg-[#eef1f8]"
+                        : "border-[#cbd0de] bg-[#fffefa]"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 text-[12px] text-[#4a5572]">
+                      <ImagePlus className="w-4 h-4 text-[#394982] shrink-0" />
+                      <span>Drop, paste (Ctrl+V), or upload PNG/JPG/WebP (max 4 MB)</span>
+                    </div>
+                    <label className="rounded-full border border-[#141b33] bg-[#eef1f8] px-3 py-1 text-[12px] font-medium text-[#141b33] hover:bg-[#dfe6f5] cursor-pointer">
+                      <span>Choose image</span>
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        onChange={(e) => handleSelectImage(e.target.files?.[0])}
+                        className="sr-only"
+                      />
+                    </label>
+                  </div>
+                )}
               </div>
 
               {/* Identity */}

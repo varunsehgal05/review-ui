@@ -287,6 +287,7 @@ export interface UserFeedbackRecord {
   category: FeedbackCategory;
   rating: number;
   message: string;
+  imageUrl?: string;
   pageUrl?: string;
   reportSlug?: string;
   status: FeedbackStatus;

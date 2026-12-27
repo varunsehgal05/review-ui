@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
-import { isEmailDeliveryConfigured, sendNotificationEmail } from "@/lib/mailer";
+import {
+  getPublicAppUrl,
+  hasEmailDelivery,
+  renderSiteScopeEmailHtml,
+  sendNotificationEmail,
+} from "@/lib/mailer";
 import { getReportBySlug, updateReportSharing } from "@/lib/storage";
 import type { ReportVisibility } from "@/types/review";
 
@@ -79,15 +84,27 @@ export async function POST(
     }
 
     let emailSent = false;
-    if (body.addEmail && isEmailDeliveryConfigured) {
-      const origin =
-        request.headers.get("origin") ||
-        process.env.AUTH_URL ||
-        "http://localhost:3000";
+    if (body.addEmail && hasEmailDelivery()) {
+      const invitedEmail = body.addEmail.trim().toLowerCase();
+      const origin = getPublicAppUrl(request.headers.get("origin"));
+      const reportUrl = `${origin}/r/${updated.slug}`;
       const result = await sendNotificationEmail({
-        to: body.addEmail.trim().toLowerCase(),
-        subject: `${email} shared a SiteScope review with you`,
-        text: `${email} invited you to view the SiteScope review for ${updated.siteTitle} (${updated.targetUrl}).\n\nOpen report: ${origin}/r/${updated.slug}`,
+        to: invitedEmail,
+        subject: `${email} shared a SiteScope review with you: ${updated.siteTitle}`,
+        text: `${email} invited you to view the SiteScope review for ${updated.siteTitle} (${updated.targetUrl}).\n\nOpen report: ${reportUrl}`,
+        html: renderSiteScopeEmailHtml({
+          eyebrow: "SHARED REVIEW INVITATION",
+          title: `${updated.siteTitle} was shared with you`,
+          paragraphs: [
+            `${email} invited you to inspect their SiteScope UX and AI readability review.`,
+          ],
+          highlightBox: [
+            { label: "Website", value: updated.targetUrl },
+            { label: "Shared by", value: email },
+          ],
+          ctaLabel: "Open shared report →",
+          ctaUrl: reportUrl,
+        }),
       });
       emailSent = result.sent;
     }

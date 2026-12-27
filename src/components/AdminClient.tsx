@@ -203,6 +203,10 @@ export function AdminClient({
   const userDialogRef = useRef<HTMLDialogElement | null>(null);
   const [inspectedUserEmail, setInspectedUserEmail] = useState<string | null>(null);
 
+  // Feedback Screenshot Lightbox
+  const fbLightboxRef = useRef<HTMLDialogElement | null>(null);
+  const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
+
   // Studio Editor Modal
   const studioRef = useRef<HTMLDialogElement | null>(null);
   const [editingReport, setEditingReport] = useState<ReportData | null>(null);
@@ -1945,6 +1949,28 @@ export function AdminClient({
                           {fb.message}
                         </p>
 
+                        {fb.imageUrl && (
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setLightboxImageUrl(fb.imageUrl || null);
+                                fbLightboxRef.current?.showModal();
+                              }}
+                              className="group relative inline-flex items-center gap-3 rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] p-2 hover:border-[#394982] cursor-pointer"
+                            >
+                              <img
+                                src={fb.imageUrl}
+                                alt="User feedback screenshot"
+                                className="h-20 w-32 object-cover rounded-[6px] border border-[#e5e8f1]"
+                              />
+                              <span className="font-mono-meta text-[11px] text-[#394982] pr-2 group-hover:underline">
+                                View full screenshot ↗
+                              </span>
+                            </button>
+                          </div>
+                        )}
+
                         <div className="flex flex-wrap items-center gap-2 pt-1">
                           <input
                             type="text"
@@ -2258,6 +2284,25 @@ export function AdminClient({
                         </span>
                       </div>
                       <p className="text-[#141b33]">{f.message}</p>
+                      {f.imageUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLightboxImageUrl(f.imageUrl || null);
+                            fbLightboxRef.current?.showModal();
+                          }}
+                          className="mt-1 inline-flex items-center gap-2 rounded-[8px] border border-[#cbd0de] p-1.5 hover:border-[#394982] cursor-pointer"
+                        >
+                          <img
+                            src={f.imageUrl}
+                            alt="Feedback attachment"
+                            className="h-12 w-20 object-cover rounded-[4px]"
+                          />
+                          <span className="font-mono-meta text-[11px] text-[#394982] pr-1">
+                            View screenshot ↗
+                          </span>
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -2288,6 +2333,35 @@ export function AdminClient({
                 Run New Audit for User ↑
               </button>
             </div>
+          </div>
+        )}
+      </dialog>
+
+      {/* Feedback Image Lightbox */}
+      <dialog
+        ref={fbLightboxRef}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) fbLightboxRef.current?.close();
+        }}
+        className="backdrop:bg-[#0c1021]/85 bg-transparent max-w-[92vw] max-h-[90vh] m-auto p-0 rounded-[14px]"
+      >
+        {lightboxImageUrl && (
+          <div className="bg-[#141b33] p-3 sm:p-4 rounded-[14px] border border-[#3a4773] space-y-3">
+            <div className="flex items-center justify-between gap-4 font-mono-meta text-[12px] text-[#faf9f4]">
+              <span>USER FEEDBACK ATTACHMENT</span>
+              <button
+                type="button"
+                onClick={() => fbLightboxRef.current?.close()}
+                className="rounded-full border border-[#3a4773] px-3 py-1 text-[#f5d565] hover:bg-[#222c4f] cursor-pointer"
+              >
+                Close ×
+              </button>
+            </div>
+            <img
+              src={lightboxImageUrl}
+              alt="Full feedback screenshot"
+              className="max-w-[88vw] max-h-[78vh] w-auto h-auto rounded-[8px] object-contain"
+            />
           </div>
         )}
       </dialog>

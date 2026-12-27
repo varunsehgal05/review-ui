@@ -1,5 +1,11 @@
 import { NextResponse } from "next/server";
 import { isAdminEmail } from "@/lib/admin";
+import {
+  getPublicAppUrl,
+  hasEmailDelivery,
+  renderSiteScopeEmailHtml,
+  sendNotificationEmail,
+} from "@/lib/mailer";
 import { createUserAccount } from "@/lib/storage";
 
 const regAttempts = new Map<string, number[]>();
@@ -64,6 +70,27 @@ export async function POST(request: Request) {
       name: name || email.split("@")[0],
       password,
     });
+
+    if (hasEmailDelivery()) {
+      const appUrl = getPublicAppUrl(request.headers.get("origin"));
+      await sendNotificationEmail({
+        to: user.email,
+        subject: "Welcome to SiteScope",
+        text: `Hi ${user.name},\n\nYour SiteScope account is ready. Submit any URL to receive a dual-lens human UX and AI readability audit.\n\nOpen Submit Desk: ${appUrl}/submit`,
+        html: renderSiteScopeEmailHtml({
+          eyebrow: "ACCOUNT CREATED",
+          title: `Welcome to SiteScope, ${user.name}!`,
+          paragraphs: [
+            "Your SiteScope account is active. You can submit any live website URL for a headless browser UX, accessibility, Core Web Vitals, A–Z interactive explorer, and AI readiness review.",
+          ],
+          highlightBox: [
+            { label: "Account email", value: user.email },
+          ],
+          ctaLabel: "Open Submit Desk →",
+          ctaUrl: `${appUrl}/submit`,
+        }),
+      }).catch(() => {});
+    }
 
     return NextResponse.json(
       { ok: true, user: { email: user.email, name: user.name } },

@@ -24,10 +24,23 @@ export async function GET(
     return new NextResponse("Image not found", { status: 404 });
   }
 
+  let contentType = "image/jpeg";
+  if (buffer.length >= 4 && buffer[0] === 0x89 && buffer[1] === 0x50) {
+    contentType = "image/png";
+  } else if (buffer.length >= 4 && buffer.subarray(0, 4).toString("ascii") === "GIF8") {
+    contentType = "image/gif";
+  } else if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buffer.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    contentType = "image/webp";
+  }
+
   return new NextResponse(new Uint8Array(buffer), {
     status: 200,
     headers: {
-      "Content-Type": "image/jpeg",
+      "Content-Type": contentType,
       "Cache-Control": "private, max-age=3600",
     },
   });

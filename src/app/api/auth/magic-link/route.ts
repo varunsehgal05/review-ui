@@ -1,7 +1,12 @@
 import { NextResponse } from "next/server";
 import { isAdminEmail } from "@/lib/admin";
 import { createMagicToken } from "@/lib/storage";
-import { isEmailDeliveryConfigured, sendNotificationEmail } from "@/lib/mailer";
+import {
+  getPublicAppUrl,
+  hasEmailDelivery,
+  renderSiteScopeEmailHtml,
+  sendNotificationEmail,
+} from "@/lib/mailer";
 
 export async function POST(request: Request) {
   try {
@@ -18,7 +23,8 @@ export async function POST(request: Request) {
       );
     }
 
-    if (isAdminEmail(email) && !isEmailDeliveryConfigured) {
+    const emailConfigured = hasEmailDelivery();
+    if (isAdminEmail(email) && !emailConfigured) {
       return NextResponse.json(
         {
           error:
@@ -29,10 +35,7 @@ export async function POST(request: Request) {
     }
 
     const record = await createMagicToken(email);
-    const origin =
-      request.headers.get("origin") ||
-      process.env.AUTH_URL ||
-      "http://localhost:3000";
+    const origin = getPublicAppUrl(request.headers.get("origin"));
     const cbParam =
       body.callbackUrl && body.callbackUrl.startsWith("/")
         ? `&callbackUrl=${encodeURIComponent(body.callbackUrl)}`
@@ -40,13 +43,41 @@ export async function POST(request: Request) {
     const magicUrl = `${origin}/submit?magicToken=${record.token}${cbParam}`;
 
     let emailSent = false;
-    if (isEmailDeliveryConfigured) {
+    if (emailConfigured) {
       const result = await sendNotificationEmail({
         to: email,
         subject: "Your SiteScope sign-in link",
-        text: `Click to sign in to SiteScope:\n\n${magicUrl}\n\nThis link expires in 30 minutes.`,
+        text: `Click the link below to sign in to SiteScope:\n\n${magicUrl}\n\nThis sign-in link expires in 30 minutes. If you didn't request this, you can safely ignore this email.`,
+        html: renderSiteScopeEmailHtml({
+          eyebrow: "SIGN-IN LINK",
+          title: "Sign in to SiteScope",
+          paragraphs: [
+            "Use the button below to verify your email and sign in to your SiteScope account.",
+            "For your security, this one-time link expires in 30 minutes.",
+          ],
+          ctaLabel: "Verify email & sign in →",
+          ctaUrl: magicUrl,
+          footerNote: "If you did not request this link, you can safely ignore this message.",
+        }),
       });
       emailSent = result.sent;
+      if (!emailSent) {
+        return NextResponse.json(
+          {
+            error:
+              result.error ||
+              "Could not send the sign-in email right now. Try Google or password sign-in.",
+          },
+          { status: 502 }
+        );
+      }
+    }
+
+    if (!emailSent && isAdminEmail(email)) {
+      return NextResponse.json(
+        { error: "Admin sign-in link could not be delivered via email." },
+        { status: 500 }
+      );
     }
 
     return NextResponse.json({
@@ -55,7 +86,7 @@ export async function POST(request: Request) {
       smtpConfigured: emailSent,
       devLink: emailSent ? undefined : magicUrl,
       message: emailSent
-        ? `Sign-in link sent to ${email}. Check your inbox.`
+        ? `Sign-in link sent to ${email} from sitescope.review@gmail.com. Check your inbox (or spam folder).`
         : `Magic sign-in link ready for ${email}. Click below to verify and sign in.`,
     });
   } catch {

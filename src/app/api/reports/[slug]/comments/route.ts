@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { isAdminEmail } from "@/lib/admin";
+import {
+  getPublicAppUrl,
+  hasEmailDelivery,
+  renderSiteScopeEmailHtml,
+  sendNotificationEmail,
+} from "@/lib/mailer";
 import { SAMPLE_REPORT_SLUG } from "@/lib/seed-sample";
 import {
   addNoteComment,
@@ -70,6 +76,33 @@ export async function POST(
       authorName: session.user?.name || userEmail.split("@")[0],
       body: text,
     });
+
+    if (hasEmailDelivery()) {
+      const report = await getReportBySlug(slug);
+      if (
+        report &&
+        report.ownerEmail &&
+        report.ownerEmail.toLowerCase() !== userEmail.toLowerCase()
+      ) {
+        const origin = getPublicAppUrl(request.headers.get("origin"));
+        const reportUrl = `${origin}/r/${slug}#review`;
+        await sendNotificationEmail({
+          to: report.ownerEmail,
+          subject: `New comment on your SiteScope report: ${report.siteTitle}`,
+          text: `${comment.authorName} (${comment.authorEmail}) commented on Note ${noteIndex} of ${report.siteTitle}:\n\n"${comment.body}"\n\nView discussion: ${reportUrl}`,
+          html: renderSiteScopeEmailHtml({
+            eyebrow: `REPORT DISCUSSION · NOTE ${noteIndex}`,
+            title: `New comment on ${report.siteTitle}`,
+            paragraphs: [
+              `${comment.authorName} (${comment.authorEmail}) left a note on your review:`,
+              `"${comment.body}"`,
+            ],
+            ctaLabel: "Reply on report →",
+            ctaUrl: reportUrl,
+          }),
+        }).catch(() => {});
+      }
+    }
 
     return NextResponse.json({ comment }, { status: 201 });
   } catch {

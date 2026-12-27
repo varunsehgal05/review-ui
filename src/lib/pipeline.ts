@@ -1,6 +1,11 @@
 import { runPlaywrightAudit, type AuditArtifacts } from "@/lib/auditor";
 import { generateReportFromAudit } from "@/lib/llm-critic";
-import { isEmailDeliveryConfigured, sendNotificationEmail } from "@/lib/mailer";
+import {
+  getPublicAppUrl,
+  hasEmailDelivery,
+  renderSiteScopeEmailHtml,
+  sendNotificationEmail,
+} from "@/lib/mailer";
 import { isMongoConfigured } from "@/lib/mongo";
 import {
   saveReport,
@@ -183,16 +188,38 @@ export async function runReviewPipeline(
       reportSlug: report.slug,
     });
 
-    if (isEmailDeliveryConfigured) {
-      const baseUrl =
-        process.env.AUTH_URL ||
-        (process.env.VERCEL_URL
-          ? `https://${process.env.VERCEL_URL}`
-          : "http://localhost:3000");
+    if (hasEmailDelivery()) {
+      const baseUrl = getPublicAppUrl();
+      const reportUrl = `${baseUrl}/r/${report.slug}`;
+      const s = report.diagnostics.scores;
+      const highlightBox = [
+        { label: "Website", value: report.targetUrl },
+        { label: "Site type", value: report.siteCategory.toUpperCase() },
+        ...(s
+          ? [
+              {
+                label: "Scores",
+                value: `Grade ${s.grade} · Desktop ${s.desktopScore}/10 · Mobile ${s.mobileScore}/10 · AI ${s.aiScore}/9`,
+              },
+            ]
+          : []),
+      ];
+
       await sendNotificationEmail({
         to: record.ownerEmail,
-        subject: `SiteScope review ready: ${report.siteTitle}`,
-        text: `Your dual-lens review for ${report.targetUrl} is complete.\n\nOpen report: ${baseUrl}/r/${report.slug}`,
+        subject: `SiteScope review ready: ${report.siteTitle}${s ? ` (Grade ${s.grade})` : ""}`,
+        text: `Your dual-lens review for ${report.targetUrl} is complete.\n${s ? `Scores: Grade ${s.grade} · Desktop ${s.desktopScore}/10 · Mobile ${s.mobileScore}/10 · AI ${s.aiScore}/9\n` : ""}\nOpen report: ${reportUrl}`,
+        html: renderSiteScopeEmailHtml({
+          eyebrow: `REVIEW COMPLETE · v${report.version}`,
+          title: `${report.siteTitle} is ready to review`,
+          paragraphs: [
+            report.hero.lead,
+            "Your interactive dual-lens human UX, accessibility, and AI readability report is ready.",
+          ],
+          highlightBox,
+          ctaLabel: "Open full report →",
+          ctaUrl: reportUrl,
+        }),
       }).catch(() => {});
     }
 
@@ -208,6 +235,29 @@ export async function runReviewPipeline(
       completedStages,
       errorMessage: message,
     });
+
+    if (hasEmailDelivery()) {
+      const baseUrl = getPublicAppUrl();
+      await sendNotificationEmail({
+        to: record.ownerEmail,
+        subject: `SiteScope review failed: ${record.url}`,
+        text: `We ran into an issue auditing ${record.url}:\n\n${message}\n\nTry again on Submit Desk: ${baseUrl}/submit`,
+        html: renderSiteScopeEmailHtml({
+          eyebrow: "REVIEW FAILED",
+          title: "We couldn't finish your audit",
+          paragraphs: [
+            `Our browser audit for ${record.url} encountered an error and could not complete.`,
+          ],
+          highlightBox: [
+            { label: "Target URL", value: record.url },
+            { label: "Reason", value: message },
+          ],
+          ctaLabel: "Retry on Submit Desk →",
+          ctaUrl: `${baseUrl}/submit`,
+        }),
+      }).catch(() => {});
+    }
+
     return null;
   }
 }
