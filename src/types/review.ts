@@ -214,7 +214,8 @@ export interface AtsParsabilityCheck {
 }
 
 export interface AtsMatchResult {
-  hasJobDescription: true;
+  hasJobDescription: boolean;
+  mode?: "custom_jd" | "auto_benchmark";
   atsScore: number; // 0..100
   verdictLabel: string;
   checkedSource:
@@ -238,6 +239,62 @@ export interface AtsMatchResult {
   parsabilityChecks: AtsParsabilityCheck[];
   tailoringSuggestions: string[];
   analyzedAt: string;
+}
+
+export interface LoadingScreenReview {
+  detected: boolean;
+  durationMs: number;
+  hasSkipOption: boolean;
+  skipButtonText?: string;
+  stuckBlocked: boolean;
+  loadingText?: string;
+  verdict: "good" | "needs_work" | "bad";
+  badge: string;
+  summary: string;
+  why: string;
+  whatToImprove: string[];
+  howToFix: string[];
+  screenshot?: string;
+  screenshotKey?: string;
+}
+
+export interface AuditedProjectInsideAction {
+  label: string;
+  outcome: "opened_view" | "switched_state" | "navigated" | "external_tab" | "no_op";
+  detail: string;
+  urlAfter?: string;
+  screenshot?: string;
+  screenshotKey?: string;
+}
+
+export interface AuditedProjectItem {
+  title: string;
+  sourceContext: string;
+  urlOrView: string;
+  screenshot?: string;
+  screenshotKey?: string;
+  score: number; // 0..10
+  verdict: "Strong Case Study" | "Solid Overview, Needs Depth" | "Needs Structure & Proof";
+  hasProblemStatement: boolean;
+  hasRoleOrProcess: boolean;
+  hasMetricsOrOutcome: boolean;
+  hasVisualProof: boolean;
+  hasLiveOrRepoLink: boolean;
+  externalLinks: Array<{ label: string; url: string; ok: boolean; status?: number }>;
+  insideActionsTested: AuditedProjectInsideAction[];
+  summary: string;
+  whatWorked: string[];
+  whatToImprove: string[];
+  howToImprove: string[];
+}
+
+export interface ProjectAuditSummary {
+  projectsFoundCount: number;
+  projectsAuditedCount: number;
+  insideScreensAudited: number;
+  avgProjectScore: number;
+  summary: string;
+  projects: AuditedProjectItem[];
 }
 
 export interface ResumeReviewData {
@@ -451,6 +508,8 @@ export interface ReportData {
     authVerification?: AuthVerificationResult;
     aToZAudit?: AtoZAuditSummary;
     resumeReview?: ResumeReviewData;
+    loadingScreenReview?: LoadingScreenReview;
+    projectReview?: ProjectAuditSummary;
   };
 }
 

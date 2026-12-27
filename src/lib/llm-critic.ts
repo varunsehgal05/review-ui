@@ -1111,6 +1111,34 @@ export async function generateReportFromAudit(params: {
       }
     : undefined;
 
+  const loadingScreenReview = artifacts.loadingScreenReview
+    ? {
+        ...artifacts.loadingScreenReview,
+        screenshot: artifacts.loadingScreenReview.screenshotKey
+          ? imageUrls[artifacts.loadingScreenReview.screenshotKey] ||
+            artifacts.loadingScreenReview.screenshot
+          : artifacts.loadingScreenReview.screenshot,
+      }
+    : undefined;
+
+  const projectReview = artifacts.projectReview
+    ? {
+        ...artifacts.projectReview,
+        projects: artifacts.projectReview.projects.map((proj) => ({
+          ...proj,
+          screenshot: proj.screenshotKey
+            ? imageUrls[proj.screenshotKey] || proj.screenshot
+            : proj.screenshot,
+          insideActionsTested: proj.insideActionsTested.map((act) => ({
+            ...act,
+            screenshot: act.screenshotKey
+              ? imageUrls[act.screenshotKey] || act.screenshot
+              : act.screenshot,
+          })),
+        })),
+      }
+    : undefined;
+
   return {
     id,
     slug,
@@ -1292,6 +1320,8 @@ export async function generateReportFromAudit(params: {
       authenticatedVisit: artifacts.authenticatedVisit,
       authVerification: artifacts.authVerification,
       aToZAudit: enrichedAtoZAudit,
+      loadingScreenReview,
+      projectReview,
       resumeReview,
     },
   };

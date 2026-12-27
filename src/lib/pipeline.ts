@@ -41,14 +41,14 @@ async function tryRenderWorkerAudit(
         ...(authConfig ? { authConfig } : {}),
         ...(resumeInput?.resumeUrl || resumeInput?.resumeText ? { resumeInput } : {}),
       }),
-      signal: AbortSignal.timeout(125000),
+      signal: AbortSignal.timeout(210000),
     };
     let res = await fetch(`${workerUrl}/audit`, reqInit);
     if (res.status === 502 || res.status === 503) {
       await new Promise((r) => setTimeout(r, 3000));
       res = await fetch(`${workerUrl}/audit`, {
         ...reqInit,
-        signal: AbortSignal.timeout(125000),
+        signal: AbortSignal.timeout(210000),
       });
     }
     if (!res.ok) return null;

@@ -373,7 +373,9 @@ Allow: /
 
     expect(review.found).toBe(true);
     expect(review.source).toBe("site_pdf");
-    expect(review.atsReview).toBeUndefined();
+    expect(review.atsReview).toBeDefined();
+    expect(review.atsReview!.mode).toBe("auto_benchmark");
+    expect(review.atsReview!.atsScore).toBeGreaterThanOrEqual(45);
     expect(review.resumeScore).toBeGreaterThanOrEqual(70);
     expect(review.aiSkillsScore).toBeGreaterThanOrEqual(60);
     expect(review.skillComparison.some((s) => s.category === "ai" && s.status === "matched")).toBe(
@@ -381,7 +383,7 @@ Allow: /
     );
   });
 
-  it("never outputs an ATS score without a Job Description and isolates downloaded PDF from site copy", () => {
+  it("outputs direct auto-benchmark ATS score without JD, isolates downloaded PDF from site copy, and sharpens score when custom JD is provided", () => {
     const pdfOnlyText = [
       "VARUN SEHGAL",
       "UI/UX Designer & Product Designer — 3 years experience",
@@ -391,7 +393,7 @@ Allow: /
     ].join("\n");
     const noisySiteText = "Ubuntu desktop terminal Python Docker Kubernetes GraphQL WebGL portfolio widget.";
 
-    // Without JD -> atsReview MUST be undefined; site copy skills must NOT leak into PDF audit
+    // Without JD -> returns auto_benchmark ATS score while still strictly isolating downloaded PDF from noisy site text
     const noJdReview = buildBaselineResumeReview({
       resumeArtifacts: {
         found: true,
@@ -406,7 +408,10 @@ Allow: /
       category: "portfolio",
     });
 
-    expect(noJdReview.atsReview).toBeUndefined();
+    expect(noJdReview.atsReview).toBeDefined();
+    expect(noJdReview.atsReview!.hasJobDescription).toBe(false);
+    expect(noJdReview.atsReview!.mode).toBe("auto_benchmark");
+    expect(noJdReview.atsReview!.atsScore).toBeGreaterThan(50);
     expect(noJdReview.extractedResumeText).toBe(pdfOnlyText);
     expect(noJdReview.inSiteResumeNote).toContain("downloaded PDF");
     expect(noJdReview.detectedSkills).toContain("Figma");

@@ -14,6 +14,7 @@ import type {
   ReportData,
   ReportVisibility,
 } from "@/types/review";
+import { evaluateAtsAgainstJobDescription } from "@/lib/ats-scoring";
 import { BrandMark } from "@/components/BrandMark";
 import { ButtonSpinner } from "@/components/Spinner";
 import { TopographicWaves } from "@/components/TopographicWaves";
@@ -33,6 +34,7 @@ const SECTIONS = [
   { id: "overview", label: "Overview" },
   { id: "arrival", label: "First visit" },
   { id: "review", label: "Human UX" },
+  { id: "projects", label: "Projects" },
   { id: "agents", label: "AI access" },
   { id: "atoz", label: "A–Z" },
   { id: "resume", label: "Résumé" },
@@ -409,14 +411,33 @@ export function ReportView({
   const [aiBusy, setAiBusy] = useState(false);
   const [aiAskError, setAiAskError] = useState<string | null>(null);
 
-  // Interactive ATS vs Job Description state (STRICT: never shown without a JD)
+  // Interactive ATS Score state (auto-computes 2026 Role Standard Benchmark if no custom JD saved yet)
   const [jdText, setJdText] = useState("");
   const [atsBusy, setAtsBusy] = useState(false);
   const [atsError, setAtsError] = useState<string | null>(null);
-  const [atsResult, setAtsResult] = useState<AtsMatchResult | undefined>(
-    report.diagnostics.resumeReview?.atsReview
-  );
+  const [atsResult, setAtsResult] = useState<AtsMatchResult | undefined>(() => {
+    const rev = report.diagnostics.resumeReview;
+    if (!rev) return undefined;
+    if (rev.atsReview) return rev.atsReview;
+    const seedText =
+      rev.extractedResumeText?.trim() ||
+      [rev.candidateRole, rev.summary, rev.detectedSkills.join(", "), ...rev.strengths].join("\n");
+    return evaluateAtsAgainstJobDescription({
+      resumeText: seedText,
+      resumeSource: rev.source,
+      resumeUrl: rev.resumeUrl,
+      targetRole: report.targetRole,
+      category: report.siteCategory,
+      reviewLevel: report.reviewLevel,
+      allowBenchmarkFallback: true,
+    });
+  });
   const [showAtsRecheckForm, setShowAtsRecheckForm] = useState(false);
+  const [projectLightbox, setProjectLightbox] = useState<{
+    title: string;
+    image: string;
+    detail: string;
+  } | null>(null);
 
   async function handleRunAtsMatch(e: React.FormEvent) {
     e.preventDefault();
@@ -724,6 +745,8 @@ export function ReportView({
   const recommendedLlmsTxt = report.diagnostics.recommendedLlmsTxt;
   const recommendedJsonLd = report.diagnostics.recommendedJsonLd;
   const aToZAudit = report.diagnostics.aToZAudit;
+  const loadingScreenReview = report.diagnostics.loadingScreenReview;
+  const projectReview = report.diagnostics.projectReview;
   const resumeReview = report.diagnostics.resumeReview;
 
   return (
@@ -1071,7 +1094,17 @@ export function ReportView({
                     href="#resume"
                     className="rounded-full bg-[#fef7e2] border border-[#e7cf85] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#78530b] hover:bg-[#faefc9] no-underline"
                   >
-                    Résumé {resumeReview.resumeScore}/100 · AI Skills {resumeReview.aiSkillsScore}/100
+                    {atsResult
+                      ? `ATS ${atsResult.atsScore}/100 · Résumé ${resumeReview.resumeScore}/100`
+                      : `Résumé ${resumeReview.resumeScore}/100 · AI Skills ${resumeReview.aiSkillsScore}/100`}
+                  </a>
+                )}
+                {projectReview && (
+                  <a
+                    href="#projects"
+                    className="rounded-full bg-[#eef1f8] border border-[#cbd0de] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#394982] hover:bg-[#dfe6f5] no-underline"
+                  >
+                    Projects {projectReview.avgProjectScore}/10 ({projectReview.projectsAuditedCount})
                   </a>
                 )}
                 {previousReport && (() => {
@@ -1557,6 +1590,81 @@ export function ReportView({
                 )}
               </div>
             </div>
+
+            {loadingScreenReview && (
+              <div className="rounded-[16px] border border-[#333f69] bg-[#1b2342] p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+                <div className="lg:col-span-5">
+                  {loadingScreenReview.screenshot ? (
+                    <div className="rounded-[10px] overflow-hidden border border-[#3a4773] bg-[#0f1428]">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img
+                        src={loadingScreenReview.screenshot}
+                        alt="Captured initial loading screen state"
+                        loading="lazy"
+                        decoding="async"
+                        className="w-full h-44 object-contain"
+                      />
+                    </div>
+                  ) : (
+                    <div className="h-36 rounded-[10px] border border-[#3a4773] bg-[#131932] flex items-center justify-center font-mono-meta text-[12px] text-[#9db0e0]">
+                      Direct first paint · {(loadingScreenReview.durationMs / 1000).toFixed(1)}s
+                    </div>
+                  )}
+                </div>
+                <div className="lg:col-span-7 space-y-3 text-[13px]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-eyebrow text-[#9db0e0]">
+                      LOADING SCREEN VS MAIN SITE HANDOFF
+                    </span>
+                    <span
+                      className={`rounded-full border px-2.5 py-0.5 font-mono-meta text-[10px] font-semibold uppercase ${
+                        loadingScreenReview.verdict === "good"
+                          ? "bg-[#245c4b] text-[#e3f2ec] border-[#4ca68a]"
+                          : loadingScreenReview.verdict === "needs_work"
+                            ? "bg-[#78530b] text-[#fdf6e2] border-[#e7cf85]"
+                            : "bg-[#963c29] text-[#fce8e6] border-[#e6beb7]"
+                      }`}
+                    >
+                      {loadingScreenReview.badge}
+                    </span>
+                    <span className="font-mono-meta text-[11px] text-[#cad2e6]">
+                      Duration: {(loadingScreenReview.durationMs / 1000).toFixed(1)}s · Skip:{" "}
+                      {loadingScreenReview.hasSkipOption
+                        ? `"${loadingScreenReview.skipButtonText || "Yes"}"`
+                        : "None"}
+                    </span>
+                  </div>
+                  <p className="text-[15px] font-medium text-[#faf9f4]">
+                    {loadingScreenReview.summary}
+                  </p>
+                  <p className="text-[#cad2e6] leading-relaxed">
+                    <strong className="text-[#f5d565]">Why:</strong> {loadingScreenReview.why}
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <div>
+                      <div className="font-mono-meta text-[10px] uppercase text-[#9db0e0] mb-1">
+                        What to improve
+                      </div>
+                      <ul className="list-disc pl-4 space-y-1 text-[#d5dcf0]">
+                        {loadingScreenReview.whatToImprove.map((item, idx) => (
+                          <li key={idx}>{item}</li>
+                        ))}
+                      </ul>
+                    </div>
+                    <div>
+                      <div className="font-mono-meta text-[10px] uppercase text-[#f5d565] mb-1">
+                        How to improve
+                      </div>
+                      <ul className="list-disc pl-4 space-y-1 text-[#d5dcf0]">
+                        {loadingScreenReview.howToFix.map((item, idx) => (
+                          <li key={idx}>{item}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </section>
 
@@ -2008,6 +2116,247 @@ export function ReportView({
                 })}
               </div>
             </div>
+          </div>
+        </section>
+
+        {/* PROJECTS & INSIDE-PROJECT DEEP REVIEW */}
+        <section id="projects" className="border-t border-[#d4d8e4] bg-[#fffefa]">
+          <div className="wrap-editorial py-16 space-y-8">
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div className="max-w-2xl space-y-2.5">
+                <div className="font-eyebrow text-[#394982]">
+                  PROJECTS &amp; INSIDE-PROJECT CASE STUDY REVIEW
+                </div>
+                <h2 className="editorial-h2 text-[32px] sm:text-[40px] text-[#141b33]">
+                  Project depth &amp; inside-view audit
+                </h2>
+                <p className="text-[16px] leading-[1.6] text-[#4a5572]">
+                  {projectReview
+                    ? projectReview.summary
+                    : "Run a Full A–Z Re-audit to open individual project folders/cards, click inside tabs & demo links, and score each case study."}
+                </p>
+              </div>
+              {projectReview && (
+                <div className="flex items-center gap-2">
+                  <span className="rounded-full bg-[#141b33] text-[#f5d565] px-4 py-1.5 font-mono-meta text-[12px] font-semibold">
+                    AVG {projectReview.avgProjectScore}/10
+                  </span>
+                  <span className="rounded-full border border-[#cbd0de] bg-[#faf9f4] px-3.5 py-1.5 font-mono-meta text-[12px] text-[#141b33]">
+                    {projectReview.projectsAuditedCount} projects · {projectReview.insideScreensAudited} inside checks
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {projectReview && projectReview.projects.length > 0 ? (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                {projectReview.projects.map((proj, pIdx) => {
+                  const scoreTone =
+                    proj.score >= 8
+                      ? "bg-[#eef7f3] text-[#245c4b] border-[#b9decb]"
+                      : proj.score >= 5
+                        ? "bg-[#fdf6e2] text-[#78530b] border-[#ebd28a]"
+                        : "bg-[#fce8e6] text-[#963c29] border-[#e6beb7]";
+                  return (
+                    <article
+                      key={`${proj.title}-${pIdx}`}
+                      className="rounded-[16px] border border-[#cbd0de] bg-[#faf9f4] p-5 sm:p-6 flex flex-col justify-between gap-4"
+                    >
+                      <div className="space-y-4">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="space-y-1 min-w-0">
+                            <div className="font-mono-meta text-[10px] uppercase text-[#394982]">
+                              Found via: {proj.sourceContext}
+                            </div>
+                            <h3 className="font-editorial text-[24px] text-[#141b33] leading-tight">
+                              {proj.title}
+                            </h3>
+                          </div>
+                          <span
+                            className={`rounded-full border px-3 py-1 font-mono-meta text-[11px] font-semibold shrink-0 ${scoreTone}`}
+                          >
+                            {proj.score}/10 · {proj.verdict}
+                          </span>
+                        </div>
+
+                        {proj.screenshot && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setProjectLightbox({
+                                title: proj.title,
+                                image: proj.screenshot!,
+                                detail: proj.summary,
+                              })
+                            }
+                            className="group relative block w-full rounded-[12px] overflow-hidden border border-[#cbd0de] bg-[#fffefa] cursor-pointer text-left"
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={proj.screenshot}
+                              alt={`Project view: ${proj.title}`}
+                              loading="lazy"
+                              decoding="async"
+                              className="w-full h-52 object-cover group-hover:scale-[1.01] transition-transform"
+                            />
+                            <span className="absolute bottom-2.5 right-2.5 rounded-full bg-[#141b33]/90 text-[#faf9f4] px-2.5 py-1 font-mono-meta text-[10px]">
+                              Expand view ↗
+                            </span>
+                          </button>
+                        )}
+
+                        <div className="flex flex-wrap gap-1.5">
+                          {[
+                            { label: "Problem Statement", ok: proj.hasProblemStatement },
+                            { label: "Role & Process", ok: proj.hasRoleOrProcess },
+                            { label: "Metrics / Outcomes", ok: proj.hasMetricsOrOutcome },
+                            { label: "Visual Proof", ok: proj.hasVisualProof },
+                            { label: "Live / Repo Link", ok: proj.hasLiveOrRepoLink },
+                          ].map((pill) => (
+                            <span
+                              key={pill.label}
+                              className={`rounded-full border px-2.5 py-0.5 font-mono-meta text-[10px] ${
+                                pill.ok
+                                  ? "bg-[#eef7f3] border-[#b9decb] text-[#245c4b]"
+                                  : "bg-[#fce8e6] border-[#e6beb7] text-[#963c29]"
+                              }`}
+                            >
+                              {pill.ok ? "✓" : "✕"} {pill.label}
+                            </span>
+                          ))}
+                        </div>
+
+                        {proj.insideActionsTested.length > 0 && (
+                          <div className="rounded-[10px] border border-[#dce1ee] bg-[#fffefa] p-3.5 space-y-2.5">
+                            <div className="font-mono-meta text-[10px] uppercase text-[#394982]">
+                              Inside-this-project buttons &amp; tabs ({proj.insideActionsTested.length})
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                              {proj.insideActionsTested.map((act, aIdx) => (
+                                <div
+                                  key={`${act.label}-${aIdx}`}
+                                  className="rounded-[8px] border border-[#e5e8f1] bg-[#faf9f4] p-2.5 space-y-1.5"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="font-medium text-[12px] text-[#141b33] truncate">
+                                      {act.label}
+                                    </span>
+                                    <span className="font-mono-meta text-[9px] uppercase rounded bg-[#eef1f8] text-[#394982] px-1.5 py-0.5">
+                                      {act.outcome.replace("_", " ")}
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] text-[#4a5572] line-clamp-2">
+                                    {act.detail}
+                                  </p>
+                                  {act.screenshot && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setProjectLightbox({
+                                          title: `${proj.title} · ${act.label}`,
+                                          image: act.screenshot!,
+                                          detail: act.detail,
+                                        })
+                                      }
+                                      className="block w-full rounded overflow-hidden border border-[#cbd0de] cursor-pointer"
+                                    >
+                                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                                      <img
+                                        src={act.screenshot}
+                                        alt={`${proj.title} ${act.label}`}
+                                        loading="lazy"
+                                        decoding="async"
+                                        className="w-full h-24 object-cover"
+                                      />
+                                    </button>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[12px]">
+                          <div className="space-y-1">
+                            <div className="font-mono-meta text-[10px] uppercase text-[#245c4b]">
+                              What worked
+                            </div>
+                            <ul className="list-disc pl-4 space-y-1 text-[#4a5572]">
+                              {proj.whatWorked.map((w, i) => (
+                                <li key={i}>{w}</li>
+                              ))}
+                            </ul>
+                          </div>
+                          <div className="space-y-1">
+                            <div className="font-mono-meta text-[10px] uppercase text-[#963c29]">
+                              What &amp; how to improve
+                            </div>
+                            <ul className="list-disc pl-4 space-y-1 text-[#4a5572]">
+                              {proj.whatToImprove.length > 0 ? (
+                                proj.whatToImprove.map((w, i) => (
+                                  <li key={i}>
+                                    <strong className="text-[#141b33]">Fix:</strong> {w}{" "}
+                                    {proj.howToImprove[i] ? `— ${proj.howToImprove[i]}` : ""}
+                                  </li>
+                                ))
+                              ) : (
+                                <li className="text-[#245c4b]">
+                                  Strong case study structure — add a short 10s demo video or live interactive sandbox if not already embedded.
+                                </li>
+                              )}
+                            </ul>
+                          </div>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="rounded-[12px] border border-[#cbd0de] bg-[#faf9f4] p-6 text-[14px] text-[#4a5572]">
+                No individual project drill-downs recorded yet on this report. Click{" "}
+                <strong>Run Full A–Z Re-audit ↗</strong> to inspect projects and inside-project sub-views automatically.
+              </div>
+            )}
+
+            {projectLightbox && (
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-label={`${projectLightbox.title} preview`}
+                onClick={() => setProjectLightbox(null)}
+                className="fixed inset-0 z-50 bg-[#141b33]/80 backdrop-blur-xs flex items-center justify-center p-4 sm:p-8"
+              >
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="max-w-5xl w-full rounded-[16px] border border-[#cbd0de] bg-[#fffefa] overflow-hidden shadow-2xl"
+                >
+                  <div className="px-5 py-3.5 border-b border-[#e5e8f1] flex items-center justify-between gap-4 bg-[#faf9f4]">
+                    <h3 className="font-editorial text-[20px] text-[#141b33] truncate">
+                      {projectLightbox.title}
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setProjectLightbox(null)}
+                      className="rounded-full border border-[#cbd0de] bg-[#fffefa] px-3 py-1 font-mono-meta text-[12px] text-[#141b33] hover:bg-[#eef1f8] cursor-pointer"
+                    >
+                      Close ✕
+                    </button>
+                  </div>
+                  <div className="bg-[#eef1f8] max-h-[75vh] overflow-auto p-3 flex justify-center">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={projectLightbox.image}
+                      alt={projectLightbox.title}
+                      className="max-w-full h-auto rounded-[8px] border border-[#cbd0de]"
+                    />
+                  </div>
+                  <div className="px-5 py-3 text-[13px] text-[#4a5572] bg-[#faf9f4] border-t border-[#e5e8f1]">
+                    {projectLightbox.detail}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </section>
 
@@ -2924,25 +3273,39 @@ export function ReportView({
                   </div>
                 )}
 
-                {/* ATS Match vs Job Description (STRICT: never generated without a JD) */}
+                {/* Direct ATS Score & Breakdown (auto-evaluated + optional custom JD comparison) */}
                 <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-6 space-y-5">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div className="space-y-1">
                       <div className="font-eyebrow text-[#394982]">
-                        ATS MATCH VS JOB DESCRIPTION ·{" "}
+                        {atsResult?.mode === "custom_jd"
+                          ? "ATS MATCH VS CUSTOM JOB DESCRIPTION"
+                          : "DIRECT ATS SCORE · 2026 ROLE BENCHMARK"}{" "}
+                        ·{" "}
                         {resumeReview.source === "site_pdf"
                           ? "DOWNLOADED PDF ONLY"
                           : resumeReview.source.replace("_", " ").toUpperCase()}
                       </div>
-                      <h3 className="font-editorial text-[22px] text-[#141b33]">
+                      <h3 className="font-editorial text-[24px] text-[#141b33]">
                         {atsResult
-                          ? `${atsResult.verdictLabel} (${atsResult.atsScore}/100)`
-                          : "Job Description required to run ATS check"}
+                          ? `Your ATS Score: ${atsResult.atsScore}/100 — ${atsResult.verdictLabel}`
+                          : "Your ATS Score: Ready once résumé text is detected"}
                       </h3>
                     </div>
 
-                    {atsResult ? (
-                      <div className="flex items-center gap-2">
+                    {atsResult && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`rounded-full border px-3 py-1 font-mono-meta text-[12px] font-bold ${
+                            atsResult.atsScore >= 78
+                              ? "border-[#b9decb] bg-[#eef7f3] text-[#245c4b]"
+                              : atsResult.atsScore >= 58
+                                ? "border-[#ebd28a] bg-[#fdf6e2] text-[#78530b]"
+                                : "border-[#e6beb7] bg-[#fce8e6] text-[#963c29]"
+                          }`}
+                        >
+                          ATS {atsResult.atsScore}/100
+                        </span>
                         {atsResult.checkedPdfUrl && (
                           <a
                             href={atsResult.checkedPdfUrl}
@@ -2958,25 +3321,19 @@ export function ReportView({
                           onClick={() => setShowAtsRecheckForm((v) => !v)}
                           className="btn-interactive rounded-full border border-[#141b33] bg-[#eef1f8] px-3.5 py-1.5 text-[12px] font-medium text-[#141b33] hover:bg-[#dfe6f5] cursor-pointer"
                         >
-                          {showAtsRecheckForm ? "Close JD form" : "Test another JD"}
+                          {showAtsRecheckForm
+                            ? "Hide custom JD box"
+                            : atsResult.mode === "custom_jd"
+                              ? "Test another JD"
+                              : "Compare vs specific JD"}
                         </button>
                       </div>
-                    ) : (
-                      <span className="rounded-full border border-[#ebd28a] bg-[#fdf6e2] px-3 py-1 font-mono-meta text-[10px] uppercase text-[#78530b]">
-                        No ATS Score Without JD
-                      </span>
                     )}
                   </div>
 
-                  {!atsResult && (
-                    <div className="rounded-[10px] border border-[#dce1ee] bg-[#faf9f4] p-4 text-[13px] text-[#4a5572]">
-                      ATS scores only measure keyword, seniority, PDF parsability, and quantified impact alignment against a specific target Job Description. SiteScope never fabricates an ATS percentage without a JD — paste a Job Description below to check your{" "}
-                      <strong className="text-[#141b33]">
-                        {resumeReview.source === "site_pdf"
-                          ? "downloaded PDF résumé file"
-                          : "attached résumé"}
-                      </strong>
-                      .
+                  {atsResult && atsResult.mode === "auto_benchmark" && (
+                    <div className="rounded-[10px] border border-[#dce1ee] bg-[#faf9f4] px-4 py-2.5 text-[12px] text-[#4a5572]">
+                      Measured directly against <strong className="text-[#141b33]">{atsResult.jobTitleDetected}</strong> keywords, PDF parsability, and quantified impact metrics. Want to score against an exact job posting? Click <strong className="text-[#141b33]">Compare vs specific JD</strong> above.
                     </div>
                   )}
 

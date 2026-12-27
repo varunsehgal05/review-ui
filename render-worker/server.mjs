@@ -959,12 +959,181 @@ app.post("/audit", async (req, res) => {
     images.desktop1 = await page.screenshot({ type: "jpeg", quality: 80 });
     const earlyTextLength = await page.evaluate(() => (document.body?.innerText || "").trim().length).catch(() => 0);
 
-    await page.waitForTimeout(650);
+    // Phase A: Detect Loading / Boot / Preloader curtain & wait cleanly for Main Site mount
+    const readLoadingState = async () =>
+      page
+        .evaluate(() => {
+          const vw = window.innerWidth || 1440;
+          const vh = window.innerHeight || 900;
+          const bodyTxt = (document.body?.innerText || "").replace(/\s+/g, " ").trim();
+          const hasMainMount =
+            document.querySelectorAll("[data-app-id], .dock-item").length >= 3 ||
+            (document.querySelectorAll("h1, h2, main, nav a").length >= 2 && bodyTxt.length >= 90);
+          const overlays = Array.from(
+            document.querySelectorAll(
+              'div, section, aside, [role="progressbar"], [class*="load" i], [class*="boot" i], [class*="splash" i], [class*="preload" i], [id*="load" i], [id*="boot" i], [id*="splash" i]'
+            )
+          ).filter((el) => {
+            const st = window.getComputedStyle(el);
+            if (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity || "1") < 0.15) {
+              return false;
+            }
+            const r = el.getBoundingClientRect();
+            if (r.width < vw * 0.48 || r.height < vh * 0.42) return false;
+            const isOverlay = st.position === "fixed" || st.position === "absolute" || Number(st.zIndex || 0) >= 20;
+            const clsId = `${el.id || ""} ${typeof el.className === "string" ? el.className : ""}`.toLowerCase();
+            const looksLoader =
+              /\b(boot|load|loader|loading|preload|splash|curtain|intro-overlay)\b/i.test(clsId) ||
+              Boolean(el.querySelector('[role="progressbar"], [class*="spinner" i], [class*="progress" i]'));
+            return isOverlay && (looksLoader || (!hasMainMount && Number(st.zIndex || 0) >= 15));
+          });
+          const isTextLoading =
+            !hasMainMount &&
+            /\b(loading|booting|initializing|starting os|preparing|please wait)\b|\b\d{1,3}%\b/i.test(bodyTxt) &&
+            bodyTxt.length < 340;
+          const skipEl = Array.from(document.querySelectorAll("button, a")).find((el) => {
+            const r = el.getBoundingClientRect();
+            const t = (el.innerText || el.getAttribute("aria-label") || "").trim();
+            return r.width > 16 && r.height > 16 && /^(skip|skip intro|enter|continue|skip boot)$/i.test(t);
+          });
+          return {
+            isLoading: overlays.length > 0 || isTextLoading,
+            loadingText: (overlays[0]?.innerText || (isTextLoading ? bodyTxt : "")).replace(/\s+/g, " ").trim().slice(0, 140),
+            hasSkipButton: Boolean(skipEl),
+            skipText: skipEl ? (skipEl.innerText || "Skip").trim() : undefined,
+            hasMainMount,
+          };
+        })
+        .catch(() => ({ isLoading: false, loadingText: "", hasSkipButton: false, skipText: undefined, hasMainMount: true }));
+
+    const firstLoadState = await readLoadingState();
+    const detectedLoadingScreen = firstLoadState.isLoading;
+    let loadingHasSkip = firstLoadState.hasSkipButton;
+    let loadingSkipLabel = firstLoadState.skipText;
+    const loadingTextSample = firstLoadState.loadingText;
+    let stuckOnLoader = false;
+
+    if (detectedLoadingScreen) {
+      images.desktoploading = images.desktop1;
+      for (let wp = 0; wp < 22; wp++) {
+        await page.waitForTimeout(400);
+        const curState = await readLoadingState();
+        if (curState.hasSkipButton) {
+          loadingHasSkip = true;
+          loadingSkipLabel = loadingSkipLabel || curState.skipText;
+        }
+        if (!curState.isLoading && (curState.hasMainMount || wp >= 4)) break;
+        if (curState.isLoading && wp >= 13 && curState.hasSkipButton) {
+          await page
+            .locator("button, a")
+            .filter({ hasText: /^(skip|skip intro|enter|continue|skip boot)$/i })
+            .first()
+            .click({ timeout: 1500 })
+            .catch(() => {});
+          await page.waitForTimeout(450);
+          break;
+        }
+        if (wp === 21 && curState.isLoading) {
+          stuckOnLoader = true;
+        }
+      }
+      await page.waitForTimeout(450);
+    }
+
+    const loadingDurationMs = detectedLoadingScreen
+      ? Math.max(400, Date.now() - startTime)
+      : Math.min(400, Math.max(120, Date.now() - startTime));
+
+    await page.waitForTimeout(detectedLoadingScreen ? 150 : 600);
     images.desktop3 = await page.screenshot({ type: "jpeg", quality: 80 });
     await page.waitForLoadState("networkidle", { timeout: 2200 }).catch(() => {});
     const loadTimeMs = Date.now() - startTime;
     images.desktop10 = await page.screenshot({ type: "jpeg", quality: 84 });
     images.desktopfull = await page.screenshot({ type: "jpeg", quality: 70, fullPage: true }).catch(() => images.desktop10);
+
+    const loadingScreenReview = (() => {
+      if (!detectedLoadingScreen) {
+        return {
+          detected: false,
+          durationMs: loadingDurationMs,
+          hasSkipOption: false,
+          stuckBlocked: false,
+          verdict: "good",
+          badge: "DIRECT FIRST PAINT ✓",
+          summary: "Site rendered directly without blocking visitors behind a loading or boot curtain.",
+          why: `Main page content mounted within ${loadingDurationMs}ms on initial load, so neither humans nor crawlers wait behind an interstitial loader.`,
+          whatToImprove: ["Keep initial HTML + hero imagery lightweight as new assets are added."],
+          howToFix: ["Ensure prefers-reduced-motion: reduce stays instant whenever future intro animations are introduced."],
+          screenshotKey: "desktop1",
+        };
+      }
+      if (stuckOnLoader || (loadingDurationMs > 5500 && !loadingHasSkip)) {
+        return {
+          detected: true,
+          durationMs: loadingDurationMs,
+          hasSkipOption: loadingHasSkip,
+          skipButtonText: loadingSkipLabel,
+          stuckBlocked: stuckOnLoader,
+          loadingText: loadingTextSample || undefined,
+          verdict: "bad",
+          badge: stuckOnLoader ? "LOADER STUCK >9s ✕" : `SLOW LOADER (${(loadingDurationMs / 1000).toFixed(1)}s) ✕`,
+          summary: stuckOnLoader
+            ? "Loading curtain remained blocking past 9 seconds before revealing the main UI."
+            : `Boot/loading screen held the viewport for ${(loadingDurationMs / 1000).toFixed(1)}s without a Skip button.`,
+          why: "Recruiters and buyers often bounce after 3–5 seconds when a full-screen loader hides navigation, projects, and value proposition.",
+          whatToImprove: [
+            "Cap splash/boot duration under 1.5 seconds or make it non-blocking after first paint.",
+            loadingHasSkip ? "Trigger Skip automatically after initial cache/visit." : "Add a prominent Skip / Enter button from 0ms.",
+            "Mount semantic <h1> and main DOM behind the overlay so bots and previews don't index loading text.",
+          ],
+          howToFix: [
+            "Use sessionStorage to show any boot splash once per session and immediately reveal main content under @media (prefers-reduced-motion: reduce).",
+            "Add <button type='button' onClick={skipBoot}>Skip intro</button> in the loader header.",
+          ],
+          screenshotKey: "desktoploading",
+        };
+      }
+      if (loadingDurationMs > 2400 || !loadingHasSkip) {
+        return {
+          detected: true,
+          durationMs: loadingDurationMs,
+          hasSkipOption: loadingHasSkip,
+          skipButtonText: loadingSkipLabel,
+          stuckBlocked: false,
+          loadingText: loadingTextSample || undefined,
+          verdict: "needs_work",
+          badge: loadingHasSkip
+            ? `BOOT OVERLAY (${(loadingDurationMs / 1000).toFixed(1)}s) ⚠`
+            : "NO SKIP ON LOADER ⚠",
+          summary: `Loading screen cleared in ${(loadingDurationMs / 1000).toFixed(1)}s to reveal the main site.${loadingHasSkip ? ` Skip option ("${loadingSkipLabel}") found.` : " No Skip control detected on the loading screen."}`,
+          why: `Waiting ${(loadingDurationMs / 1000).toFixed(1)}s delays first meaningful reading vs direct entry, especially for repeat hiring-manager visits.`,
+          whatToImprove: [
+            loadingDurationMs > 2400 ? "Trim boot/preloader delay from >2.4s down to <=1.2s." : "Keep loader crisp on repeat visits via sessionStorage.",
+            !loadingHasSkip ? "Provide an immediate Skip button so impatient visitors can bypass the curtain." : "Keep the Skip button visible at top-right with keyboard focus support.",
+          ],
+          howToFix: [
+            "Bypass the preloader immediately when window.matchMedia('(prefers-reduced-motion: reduce)').matches or sessionStorage.getItem('visited').",
+            "Verify main screenshots and metadata only evaluate post-load DOM state.",
+          ],
+          screenshotKey: "desktoploading",
+        };
+      }
+      return {
+        detected: true,
+        durationMs: loadingDurationMs,
+        hasSkipOption: loadingHasSkip,
+        skipButtonText: loadingSkipLabel,
+        stuckBlocked: false,
+        loadingText: loadingTextSample || undefined,
+        verdict: "good",
+        badge: `FAST LOADER (${(loadingDurationMs / 1000).toFixed(1)}s) ✓`,
+        summary: `Loading screen completed quickly (${(loadingDurationMs / 1000).toFixed(1)}s) and transitioned smoothly into the main site.`,
+        why: `Visitors see clean feedback on load and reach the full main interface rapidly without getting stuck on the splash overlay.`,
+        whatToImprove: ["Ensure first-time visitors on slow 4G also see a subtle Skip control if assets stall."],
+        howToFix: ["Keep hero/desktop markup server-rendered in the initial DOM underneath the splash transition."],
+        screenshotKey: "desktoploading",
+      };
+    })();
 
     const postAuthLanding = hasAuthSession
       ? await page
@@ -1309,18 +1478,19 @@ app.post("/audit", async (req, res) => {
     const externalQueue = allDiscovered.filter((i) => i.kind === "external").slice(0, isFullAtoZ ? 5 : 2);
     const utilityQueue = allDiscovered.filter((i) => i.isUtility && !i.isResume && !i.isPrimaryMode);
 
-    const maxItems = isFullAtoZ ? 18 : 8;
+    const maxItems = isFullAtoZ ? 24 : 10;
     const orderedQueue = [
       ...resumeControls.slice(0, 1),
-      ...dockAppsPrimary.slice(0, 6),
+      ...dockAppsPrimary.slice(0, 7),
       ...tabs.slice(0, 3),
-      ...functionalButtons.slice(0, 3),
+      ...functionalButtons.slice(0, 4),
       ...recruiterModes.slice(0, 1),
+      ...externalQueue.slice(0, isFullAtoZ ? 5 : 2),
       ...dockAppsSecondary.slice(0, 2),
       ...otherApps.slice(0, 2),
       ...otherModes.slice(0, 1),
       ...tabs.slice(3),
-      ...functionalButtons.slice(3),
+      ...functionalButtons.slice(4),
       ...routeQueue,
     ].slice(0, maxItems);
 
@@ -1348,7 +1518,40 @@ app.post("/audit", async (req, res) => {
     let downloadedPdfUrl = "";
     let resumeModalText = "";
     const aToZDeadline = Date.now() + (isFullAtoZ ? 46000 : 12000);
-    const maxAtoZScreenshots = isFullAtoZ ? 16 : 6;
+    const maxAtoZScreenshots = isFullAtoZ ? 20 : 8;
+
+    const installExternalSpy = async () => {
+      await page
+        .evaluate(() => {
+          if (window.__ssOpenHooked) return;
+          window.__ssOpenHooked = true;
+          const origOpen = window.open;
+          window.__ssLastOpened = null;
+          window.open = function (url, target, features) {
+            try {
+              if (url) window.__ssLastOpened = { url: String(url), at: Date.now() };
+            } catch {}
+            return origOpen ? origOpen.call(this, url, target, features) : null;
+          };
+          window.__ssLastAnchorClick = null;
+          document.addEventListener(
+            "click",
+            (e) => {
+              const a = e.target?.closest?.("a[href]");
+              if (a && a.getAttribute("href")) {
+                window.__ssLastAnchorClick = {
+                  href: a.href || a.getAttribute("href") || "",
+                  target: a.getAttribute("target") || "",
+                  at: Date.now(),
+                };
+              }
+            },
+            true
+          );
+        })
+        .catch(() => {});
+    };
+    await installExternalSpy();
 
     // Disable slow CSS animations ONLY during the interactive A-Z click sweep (LCP/CLS/motion already measured)
     await page
@@ -1366,7 +1569,7 @@ app.post("/audit", async (req, res) => {
     const recordAtoZScreenshot = async (sig) => {
       if (aToZScreenshotIdx >= maxAtoZScreenshots || sig === lastScreenshotSig) return undefined;
       try {
-        const shotBuf = await captureViewportJpeg(42);
+        const shotBuf = await captureViewportJpeg(56);
         const key = `atoz_${aToZScreenshotIdx++}`;
         images[key] = shotBuf;
         lastScreenshotSig = sig;
@@ -1436,6 +1639,7 @@ app.post("/audit", async (req, res) => {
           if (ok) break;
           await page.waitForTimeout(400);
         }
+        await installExternalSpy();
         await discoverInteractiveControls();
       }
 
@@ -1493,7 +1697,15 @@ app.post("/audit", async (req, res) => {
       const beforeErrCount = consoleErrors.length + failedRequests.length;
       const beforeAriaSelected = await loc.getAttribute("aria-selected", { timeout: 120 }).catch(() => null);
       const beforeAriaExpanded = await loc.getAttribute("aria-expanded", { timeout: 120 }).catch(() => null);
-      const popupPromise = desktopContext.waitForEvent("page", { timeout: 450 }).catch(() => null);
+      const elementHrefHint = await loc
+        .evaluate((el) => {
+          window.__ssLastOpened = null;
+          window.__ssLastAnchorClick = null;
+          const a = el.matches("a[href]") ? el : el.querySelector("a[href]") || el.closest("a[href]");
+          return a?.href || el.getAttribute("data-url") || el.getAttribute("data-href") || "";
+        })
+        .catch(() => "");
+      const popupPromise = desktopContext.waitForEvent("page", { timeout: 900 }).catch(() => null);
 
       const clickT0 = Date.now();
       let clickErr = "";
@@ -1502,7 +1714,7 @@ app.post("/audit", async (req, res) => {
           await loc.evaluate((el) => el.click());
         } catch {
           try {
-            await loc.click({ force: true, timeout: 450 });
+            await loc.click({ force: true, timeout: 550 });
           } catch (err2) {
             clickErr = err2 instanceof Error ? err2.message.slice(0, 80) : "click intercepted";
           }
@@ -1519,7 +1731,7 @@ app.post("/audit", async (req, res) => {
         }
       } else {
         try {
-          await loc.click({ force: true, timeout: 450 });
+          await loc.click({ force: true, timeout: 550 });
         } catch {
           try {
             await loc.evaluate((el) => el.click());
@@ -1529,7 +1741,7 @@ app.post("/audit", async (req, res) => {
         }
       }
 
-      await page.waitForTimeout(item.isPrimaryMode ? 320 : item.isDockApp ? 190 : 110);
+      await page.waitForTimeout(item.isPrimaryMode ? 320 : item.isDockApp ? 230 : 150);
       if (page.url() !== beforeSnap.url) {
         await page.waitForLoadState("networkidle", { timeout: 1800 }).catch(() => {});
         await page.waitForTimeout(200);
@@ -1537,23 +1749,74 @@ app.post("/audit", async (req, res) => {
       const latencyMs = Math.max(15, Date.now() - clickT0);
       const popupPage = await Promise.race([
         popupPromise,
-        new Promise((resolve) => setTimeout(() => resolve(null), 50)),
+        new Promise((resolve) => setTimeout(() => resolve(null), 60)),
       ]);
+      const spyOpened = await page
+        .evaluate(() => ({
+          opened: window.__ssLastOpened?.url || "",
+          anchorHref: window.__ssLastAnchorClick?.href || "",
+          anchorTarget: window.__ssLastAnchorClick?.target || "",
+        }))
+        .catch(() => ({ opened: "", anchorHref: "", anchorTarget: "" }));
 
-      if (popupPage) {
-        const popUrl = popupPage.url();
-        await popupPage.close().catch(() => {});
-        if (popUrl && /\b(résumé|resume|cv)\b|\.pdf(?:$|[?#])/i.test(`${item.label} ${popUrl}`) && !discoveredResumeUrl) {
-          discoveredResumeUrl = popUrl;
+      const detectedExternalUrl = (() => {
+        const cand =
+          popupPage?.url() ||
+          spyOpened.opened ||
+          (spyOpened.anchorHref && (!spyOpened.anchorHref.startsWith(parsed.origin) || spyOpened.anchorTarget === "_blank")
+            ? spyOpened.anchorHref
+            : "") ||
+          (elementHrefHint && !elementHrefHint.startsWith(parsed.origin) && /^https?:/i.test(elementHrefHint)
+            ? elementHrefHint
+            : "");
+        return cand && /^https?:/i.test(cand) ? cand : "";
+      })();
+
+      if (popupPage || detectedExternalUrl) {
+        const extTargetUrl = detectedExternalUrl || popupPage?.url() || "";
+        let extShotKey;
+        if (popupPage) {
+          await popupPage.waitForLoadState("domcontentloaded", { timeout: 2200 }).catch(() => {});
+          if (aToZScreenshotIdx < maxAtoZScreenshots && extTargetUrl) {
+            try {
+              const extShot = await popupPage.screenshot({ type: "jpeg", quality: 45, timeout: 1500 });
+              const key = `atoz_${aToZScreenshotIdx++}`;
+              images[key] = extShot;
+              extShotKey = key;
+            } catch {}
+          }
+          await popupPage.close().catch(() => {});
+        }
+        let okExt = true;
+        let extStatus = 200;
+        if (extTargetUrl) {
+          if (/\b(résumé|resume|cv)\b|\.pdf(?:$|[?#])/i.test(`${item.label} ${extTargetUrl}`) && !discoveredResumeUrl) {
+            discoveredResumeUrl = extTargetUrl;
+          }
+          try {
+            const extRes = await fetch(extTargetUrl, {
+              method: "HEAD",
+              signal: AbortSignal.timeout(2500),
+              redirect: "follow",
+              headers: { "User-Agent": "Mozilla/5.0 (compatible; SiteScopeChecker/1.0)" },
+            });
+            extStatus = extRes.status;
+            okExt = extStatus < 400 || !isBrokenExternalResponse(extTargetUrl, extStatus, extRes.headers.get("cf-mitigated"));
+          } catch {}
         }
         aToZItems.push({
           label: item.label,
           kind: item.kind,
-          outcome: "external_tab",
-          detail: popUrl ? `Opened new tab → ${popUrl.slice(0, 80)}` : "Opened external browser tab",
-          urlAfter: popUrl || undefined,
-          responsive: true,
+          outcome: okExt ? "external_tab" : "error",
+          detail: extTargetUrl
+            ? okExt
+              ? `Opened external tab → ${extTargetUrl.slice(0, 72)} (HTTP ${extStatus})`
+              : `External tab returned HTTP ${extStatus} (${extTargetUrl.slice(0, 68)})`
+            : "Opened external browser tab",
+          urlAfter: extTargetUrl || undefined,
+          responsive: okExt,
           latencyMs,
+          imageKey: extShotKey,
           missingA11yLabel: item.missingA11yLabel,
         });
         continue;
@@ -1983,6 +2246,354 @@ app.post("/audit", async (req, res) => {
       discoveredAppTextSample: mergedInteractiveText.slice(0, 1800),
       items: aToZItems,
     };
+
+    // Phase C: Dedicated Projects & Inside-Project Deep Audit
+    const auditedProjects = [];
+    let insideScreensAudited = 0;
+    const projectAuditDeadline = Date.now() + (isFullAtoZ ? 22000 : 10000);
+    try {
+      if (page.url() !== normalizedUrl) {
+        await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 8000 }).catch(() => {});
+        await page.waitForTimeout(250);
+      }
+      await installExternalSpy();
+
+      const openProjectsHubIfPresent = async () => {
+        const projHubTrigger = await page
+          .evaluate(() => {
+            document.querySelectorAll("[data-ss-proj-hub]").forEach((el) => el.removeAttribute("data-ss-proj-hub"));
+            const candidates = Array.from(
+              document.querySelectorAll('[data-app-id], .dock-item, button, a[href], [role="tab"]')
+            );
+            const hit = candidates.find((el) => {
+              const r = el.getBoundingClientRect();
+              if (r.width < 12 || r.height < 12) return false;
+              const label = (el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || "").trim();
+              return /\b(projects?|featured works?|case stud(?:y|ies)|portfolio\s*&\s*projects|work)\b/i.test(label) && label.length <= 36;
+            });
+            if (!hit) return null;
+            hit.setAttribute("data-ss-proj-hub", "1");
+            return (hit.innerText || hit.getAttribute("aria-label") || "Projects").trim().slice(0, 40);
+          })
+          .catch(() => null);
+
+        if (projHubTrigger) {
+          const hubLoc = page.locator('[data-ss-proj-hub="1"]').first();
+          await hubLoc.evaluate((el) => el.click()).catch(() => hubLoc.click({ force: true, timeout: 800 }).catch(() => {}));
+          await page.waitForTimeout(280);
+          return projHubTrigger;
+        }
+        return "Landing Page";
+      };
+
+      const sourceHubLabel = await openProjectsHubIfPresent();
+
+      const discoveredProjectCards = await page
+        .evaluate((baseOrigin) => {
+          document.querySelectorAll("[data-ss-proj]").forEach((e) => e.removeAttribute("data-ss-proj"));
+          const activeWin =
+            document.querySelector(".app-window.active, [role='dialog'], dialog[open], [aria-modal='true']") ||
+            document;
+          const els = Array.from(
+            activeWin.querySelectorAll(
+              'button, a[href], [data-project], [data-case], [class*="folder" i], [class*="project" i], [role="button"]'
+            )
+          );
+          const picks = [];
+          const seenTitles = new Set();
+          for (const el of els) {
+            const r = el.getBoundingClientRect();
+            if (r.width < 20 || r.height < 16) continue;
+            const st = window.getComputedStyle(el);
+            if (st.display === "none" || st.visibility === "hidden") continue;
+            const rawLbl = (el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || "")
+              .replace(/\s+/g, " ")
+              .trim();
+            const href = el.getAttribute("href") || "";
+            if (/^(close|×|x|minimize|maximize|skip|sign in|sign out|download|resume|résumé|github|linkedin|twitter|instagram|behance|dribbble)$/i.test(rawLbl)) {
+              continue;
+            }
+            const card = el.closest('article, [class*="project" i], [class*="card" i], [class*="folder" i], li') || el;
+            const cardHeading = (
+              card.querySelector("h2, h3, h4, strong, [class*='title' i]")?.innerText ||
+              rawLbl
+            )
+              .replace(/\s+/g, " ")
+              .trim()
+              .slice(0, 56);
+            const looksProjectTrigger =
+              /\b(inspect|case stud|view project|open project|details|read more|folder|open\s*\d|live demo|demo|case\s*0?\d)\b/i.test(rawLbl) ||
+              el.hasAttribute("data-project") ||
+              el.hasAttribute("data-case") ||
+              /\/(?:project|projects|work|case|study)\b/i.test(href) ||
+              (el.closest('[class*="project" i], [class*="folder" i]') && rawLbl.length >= 3 && rawLbl.length <= 42);
+            if (!looksProjectTrigger) continue;
+            const titleKey = `${cardHeading.toLowerCase()}::${href.slice(0, 48)}`;
+            if (!cardHeading || seenTitles.has(titleKey)) continue;
+            seenTitles.add(titleKey);
+            const idx = picks.length;
+            el.setAttribute("data-ss-proj", String(idx));
+            picks.push({
+              idx,
+              title: cardHeading,
+              triggerLabel: rawLbl.slice(0, 40) || cardHeading,
+              href: href && href.startsWith("http") ? href : href && href.startsWith("/") ? `${baseOrigin}${href}` : "",
+            });
+            if (picks.length >= 5) break;
+          }
+          return picks;
+        }, parsed.origin)
+        .catch(() => []);
+
+      for (const proj of discoveredProjectCards) {
+        if (Date.now() > projectAuditDeadline) break;
+        const projIdx = auditedProjects.length;
+        const loc = page.locator(`[data-ss-proj="${proj.idx}"]`).first();
+        if (!(await loc.isVisible().catch(() => false))) {
+          await openProjectsHubIfPresent();
+        }
+        const preProjUrl = page.url();
+        const projPopupPromise = desktopContext.waitForEvent("page", { timeout: 800 }).catch(() => null);
+        await page.evaluate(() => { window.__ssLastOpened = null; }).catch(() => {});
+        await loc.scrollIntoViewIfNeeded({ timeout: 600 }).catch(() => {});
+        await loc.click({ force: true, timeout: 700 }).catch(() => loc.evaluate((el) => el.click()).catch(() => {}));
+        await page.waitForTimeout(300);
+        if (page.url() !== preProjUrl) {
+          await page.waitForLoadState("domcontentloaded", { timeout: 2200 }).catch(() => {});
+          await page.waitForTimeout(220);
+        }
+        const projPop = await Promise.race([projPopupPromise, new Promise((r) => setTimeout(() => r(null), 50))]);
+        const projJsUrl = await page.evaluate(() => window.__ssLastOpened?.url || "").catch(() => "");
+
+        let shotKey = `proj_${projIdx}`;
+        let projSnap = { text: "", title: proj.title, url: page.url(), imgCount: 0, extLinks: [] };
+        if (projPop) {
+          await projPop.waitForLoadState("domcontentloaded", { timeout: 2200 }).catch(() => {});
+          try {
+            images[shotKey] = await projPop.screenshot({ type: "jpeg", quality: 54, timeout: 1500 });
+          } catch {}
+          projSnap = await projPop
+            .evaluate(() => ({
+              text: (document.body?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 3500),
+              title: document.querySelector("h1, h2")?.innerText?.trim() || document.title || "",
+              url: window.location.href,
+              imgCount: document.querySelectorAll("img, svg, canvas").length,
+              extLinks: Array.from(document.querySelectorAll("a[href^='http']"))
+                .slice(0, 5)
+                .map((a) => ({ label: (a.innerText || "Link").trim().slice(0, 32), url: a.href })),
+            }))
+            .catch(() => projSnap);
+          await projPop.close().catch(() => {});
+        } else {
+          try {
+            images[shotKey] = await captureViewportJpeg(56);
+          } catch {
+            shotKey = "";
+          }
+          projSnap = await page
+            .evaluate(() => {
+              const scope =
+                document.querySelector(".app-window.active, [role='dialog'], dialog[open], [aria-modal='true']") ||
+                document.querySelector("main") ||
+                document.body;
+              const links = Array.from((scope || document).querySelectorAll("a[href]"))
+                .filter((a) => /^https?:/i.test(a.href || ""))
+                .slice(0, 5)
+                .map((a) => ({ label: (a.innerText || a.getAttribute("aria-label") || "Link").trim().slice(0, 32), url: a.href }));
+              return {
+                text: (scope?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 3500),
+                title: (scope?.querySelector("h1, h2, h3, .window-title")?.innerText || "").trim(),
+                url: window.location.href,
+                imgCount: (scope || document).querySelectorAll("img, svg, canvas").length,
+                extLinks: links,
+              };
+            })
+            .catch(() => projSnap);
+        }
+
+        // Check inside-project sub-buttons / tabs (up to 2)
+        const insideActionsTested = [];
+        if (!projPop && Date.now() < projectAuditDeadline - 2000) {
+          const subCandidates = await page
+            .evaluate(() => {
+              const scope =
+                document.querySelector(".app-window.active, [role='dialog'], dialog[open], [aria-modal='true']") ||
+                document.querySelector("main") ||
+                document.body;
+              if (!scope) return [];
+              scope.querySelectorAll("[data-ss-projsub]").forEach((e) => e.removeAttribute("data-ss-projsub"));
+              const btns = Array.from(scope.querySelectorAll("button, [role='tab'], a[href]"));
+              const out = [];
+              for (const b of btns) {
+                const r = b.getBoundingClientRect();
+                if (r.width < 14 || r.height < 14) continue;
+                const lbl = (b.innerText || b.getAttribute("aria-label") || b.getAttribute("title") || "")
+                  .replace(/\s+/g, " ")
+                  .trim()
+                  .slice(0, 38);
+                if (!lbl || /^(close|×|x|dismiss|cancel|back|minimize|maximize)$/i.test(lbl)) continue;
+                if (b.hasAttribute("data-ss-proj")) continue;
+                const idx = out.length;
+                b.setAttribute("data-ss-projsub", String(idx));
+                out.push({ idx, label: lbl });
+                if (out.length >= 2) break;
+              }
+              return out;
+            })
+            .catch(() => []);
+
+          for (const sub of subCandidates) {
+            if (Date.now() > projectAuditDeadline - 1000) break;
+            const subLoc = page.locator(`[data-ss-projsub="${sub.idx}"]`).first();
+            if (!(await subLoc.isVisible().catch(() => false))) continue;
+            const beforeSubUrl = page.url();
+            const subPopPromise = desktopContext.waitForEvent("page", { timeout: 650 }).catch(() => null);
+            await page.evaluate(() => { window.__ssLastOpened = null; }).catch(() => {});
+            await subLoc.click({ force: true, timeout: 600 }).catch(() => {});
+            await page.waitForTimeout(200);
+            const subPop = await Promise.race([subPopPromise, new Promise((r) => setTimeout(() => r(null), 40))]);
+            const subJsUrl = await page.evaluate(() => window.__ssLastOpened?.url || "").catch(() => "");
+            if (subPop || subJsUrl) {
+              const targetExt = subPop?.url() || subJsUrl;
+              await subPop?.close().catch(() => {});
+              insideActionsTested.push({
+                label: sub.label,
+                outcome: "external_tab",
+                detail: `Opened external destination → ${targetExt.slice(0, 68)}`,
+                urlAfter: targetExt,
+              });
+              insideScreensAudited++;
+            } else {
+              const afterSubUrl = page.url();
+              const subKey = `proj_${projIdx}_sub_${insideActionsTested.length}`;
+              try {
+                images[subKey] = await captureViewportJpeg(50);
+              } catch {}
+              insideActionsTested.push({
+                label: sub.label,
+                outcome: afterSubUrl !== beforeSubUrl ? "navigated" : "switched_state",
+                detail: afterSubUrl !== beforeSubUrl ? `Navigated to ${afterSubUrl}` : `Interacted with "${sub.label}" inside ${proj.title}`,
+                urlAfter: afterSubUrl !== beforeSubUrl ? afterSubUrl : undefined,
+                screenshotKey: images[subKey] ? subKey : undefined,
+              });
+              insideScreensAudited++;
+              if (afterSubUrl !== beforeSubUrl && afterSubUrl !== preProjUrl) {
+                await page.goto(preProjUrl, { waitUntil: "domcontentloaded", timeout: 6000 }).catch(() => {});
+                break;
+              }
+            }
+          }
+        }
+
+        // Verify up to 2 external links inside project (GitHub / Live Demo / Figma)
+        const verifiedExtLinks = [];
+        for (const ext of projSnap.extLinks.slice(0, 2)) {
+          try {
+            const r = await fetch(ext.url, { method: "HEAD", signal: AbortSignal.timeout(2000), redirect: "follow" });
+            const ok = r.status < 400 || !isBrokenExternalResponse(ext.url, r.status, r.headers.get("cf-mitigated"));
+            verifiedExtLinks.push({ label: ext.label, url: ext.url, ok, status: r.status });
+          } catch {
+            verifiedExtLinks.push({ label: ext.label, url: ext.url, ok: true });
+          }
+        }
+
+        const pTxt = projSnap.text || "";
+        const hasProblemStatement = /\b(problem|challenge|why|goal|pain point|context|hypothesis|objective|overview)\b/i.test(pTxt);
+        const hasRoleOrProcess = /\b(role|process|wireframe|prototype|research|architecture|system|approach|design tokens?|figma|built with|stack|react|next|python|node|tailwind)\b/i.test(pTxt);
+        const hasMetricsOrOutcome = /\b\d+(?:\.\d+)?%|\b\d+x\b|\$\d[\d,.]*|\b\d+\s*(?:ms|users|customers|screens|components|hours|req\/s)\b|\b(impact|result|outcome|improved|reduced|increased)\b/i.test(pTxt);
+        const hasVisualProof = projSnap.imgCount >= 1 || Boolean(images[shotKey]);
+        const hasLiveOrRepoLink = verifiedExtLinks.some((l) => l.ok) || Boolean(projJsUrl) || Boolean(proj.href);
+
+        let projScore = 0;
+        if (hasProblemStatement) projScore += 2;
+        if (hasRoleOrProcess) projScore += 2;
+        if (hasMetricsOrOutcome) projScore += 2;
+        if (hasVisualProof) projScore += 2;
+        if (hasLiveOrRepoLink) projScore += 2;
+        projScore = Math.max(2, Math.min(10, projScore));
+
+        const whatWorked = [];
+        const whatToImprove = [];
+        const howToImprove = [];
+        if (hasProblemStatement) whatWorked.push("Problem statement / project context is clearly explained.");
+        else {
+          whatToImprove.push("Missing explicit problem statement at the top of the project view.");
+          howToImprove.push("Lead with 2 lines on user pain point, constraints, and goal before listing features.");
+        }
+        if (hasRoleOrProcess) whatWorked.push("Role, architecture, or design/build process is visible.");
+        else {
+          whatToImprove.push("Clarify your personal role and key architectural or UX tradeoffs.");
+          howToImprove.push("Add a Role & Process strip showing decisions made from discovery to shipment.");
+        }
+        if (hasMetricsOrOutcome) whatWorked.push("Includes concrete quantified impact or scale metrics.");
+        else {
+          whatToImprove.push("Missing measurable before/after outcomes or latency/conversion numbers.");
+          howToImprove.push("Add at least 1 real metric (e.g., task speed %, users, p95 latency, components shipped).");
+        }
+        if (hasLiveOrRepoLink) whatWorked.push("Provides direct Live Demo, Figma, or source repository link.");
+        else {
+          whatToImprove.push("No direct GitHub repo, Figma file, or live deployment CTA found inside the project.");
+          howToImprove.push("Pin prominent 'Live Demo ↗' and 'Source / Case Study ↗' buttons inside the project header.");
+        }
+
+        const cleanTitle = (projSnap.title && projSnap.title.length >= 3 && projSnap.title.length <= 54 ? projSnap.title : proj.title) || `Project #${projIdx + 1}`;
+        auditedProjects.push({
+          title: cleanTitle,
+          sourceContext: sourceHubLabel,
+          urlOrView: projJsUrl || projSnap.url || normalizedUrl,
+          screenshotKey: images[shotKey] ? shotKey : undefined,
+          score: projScore,
+          verdict:
+            projScore >= 8
+              ? "Strong Case Study"
+              : projScore >= 5
+                ? "Solid Overview, Needs Depth"
+                : "Needs Structure & Proof",
+          hasProblemStatement,
+          hasRoleOrProcess,
+          hasMetricsOrOutcome,
+          hasVisualProof,
+          hasLiveOrRepoLink,
+          externalLinks: verifiedExtLinks,
+          insideActionsTested,
+          summary: `${cleanTitle} (${projScore}/10): inspected inside view${insideActionsTested.length > 0 ? ` + ${insideActionsTested.length} internal tab/button check(s)` : ""}.`,
+          whatWorked,
+          whatToImprove,
+          howToImprove,
+        });
+
+        // Clean close / reset for next project
+        if (page.url() !== preProjUrl) {
+          await page.goto(preProjUrl, { waitUntil: "domcontentloaded", timeout: 7000 }).catch(() => {});
+          await installExternalSpy();
+        } else {
+          await page
+            .evaluate(() => {
+              const closeBtn = document.querySelector(
+                '.app-window.active button[aria-label*="close" i], [role="dialog"] button[aria-label*="close" i], [role="dialog"] button:has-text("Close")'
+              );
+              if (closeBtn) closeBtn.click();
+            })
+            .catch(() => {});
+        }
+        await page.waitForTimeout(120);
+      }
+    } catch {}
+
+    const projectReview =
+      auditedProjects.length > 0
+        ? {
+            projectsFoundCount: auditedProjects.length,
+            projectsAuditedCount: auditedProjects.length,
+            insideScreensAudited,
+            avgProjectScore:
+              Math.round((auditedProjects.reduce((s, p) => s + p.score, 0) / auditedProjects.length) * 10) / 10,
+            summary: `Reviewed ${auditedProjects.length} project(s) and ${insideScreensAudited} inside-project interaction(s) with an average craft score of ${(
+              auditedProjects.reduce((s, p) => s + p.score, 0) / auditedProjects.length
+            ).toFixed(1)}/10.`,
+            projects: auditedProjects,
+          }
+        : undefined;
 
     const extraAudit = await page.evaluate((baseUrl) => {
       const nav = performance.getEntriesByType("navigation")[0];
@@ -2525,6 +3136,8 @@ app.post("/audit", async (req, res) => {
         authenticatedVisit: hasAuthSession,
         authVerification,
         aToZAudit,
+        loadingScreenReview,
+        projectReview,
         resumeArtifacts,
       },
       imagesBase64,
