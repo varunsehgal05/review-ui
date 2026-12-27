@@ -157,6 +157,8 @@ export function ExploreClient({ reports, userEmail }: ExploreClientProps) {
                     <img
                       src={rep.hero.heroImage}
                       alt={rep.siteTitle}
+                      loading="lazy"
+                      decoding="async"
                       className="w-full h-full object-cover"
                     />
                     <span className="absolute top-3 left-3 rounded-full bg-[#141b33] text-[#f5d565] px-3 py-1 font-mono-meta text-[11px] font-semibold">

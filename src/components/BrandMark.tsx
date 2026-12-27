@@ -51,7 +51,7 @@ export function LensIllustration() {
   return (
     <svg
       viewBox="0 0 600 540"
-      className="w-full h-auto max-w-[600px]"
+      className="w-full h-auto max-w-[300px] sm:max-w-[440px] lg:max-w-[600px]"
       role="img"
       aria-label="Geometric SiteScope viewfinder and dual-lens orbital diagram"
     >

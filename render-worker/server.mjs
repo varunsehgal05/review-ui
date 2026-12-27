@@ -2240,17 +2240,15 @@ app.post("/audit", async (req, res) => {
         }).observe({ type: "largest-contentful-paint", buffered: true });
       } catch {}
     });
-    const cdp = await mobileContext.newCDPSession(mobilePage).catch(() => null);
-    if (cdp) await cdp.send("Emulation.setCPUThrottlingRate", { rate: 2 }).catch(() => {});
     const mobileStart = Date.now();
-    await mobilePage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 20000 });
-    await mobilePage.waitForLoadState("networkidle", { timeout: 2000 }).catch(() => {});
+    await mobilePage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 14000 });
+    await mobilePage.waitForLoadState("networkidle", { timeout: 1200 }).catch(() => {});
     const mobileElapsedMs = Date.now() - mobileStart;
     const throttledMobileLcpMs = await mobilePage.evaluate((fb) => {
       const fcp = performance.getEntriesByType("paint").find((p) => p.name === "first-contentful-paint");
       return (window.__ssMobileLcp > 0 ? window.__ssMobileLcp : Math.round(fcp?.startTime || 0)) || fb;
     }, mobileElapsedMs).catch(() => mobileElapsedMs);
-    images.mobile3 = await mobilePage.screenshot({ type: "jpeg", quality: 82 });
+    images.mobile3 = await mobilePage.screenshot({ type: "jpeg", quality: 78 });
 
     const mobileMetrics = await mobilePage.evaluate(() => {
       const horizontalOverflow = document.documentElement.scrollWidth > window.innerWidth + 4;
@@ -2270,11 +2268,11 @@ app.post("/audit", async (req, res) => {
     });
 
     await mobilePage.evaluate(() => window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.35, 700), behavior: "instant" }));
-    await mobilePage.waitForTimeout(450);
-    images.mobilefolders = await mobilePage.screenshot({ type: "jpeg", quality: 82 });
+    await mobilePage.waitForTimeout(180);
+    images.mobilefolders = await mobilePage.screenshot({ type: "jpeg", quality: 72 });
     await mobilePage.evaluate(() => window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.7, 1400), behavior: "instant" }));
-    await mobilePage.waitForTimeout(450);
-    images.mobilecase = await mobilePage.screenshot({ type: "jpeg", quality: 82 });
+    await mobilePage.waitForTimeout(180);
+    images.mobilecase = await mobilePage.screenshot({ type: "jpeg", quality: 72 });
 
     let axeMobileViolations = 0;
     const mobileAxeSummary = [];

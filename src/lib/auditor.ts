@@ -2760,13 +2760,9 @@ export async function runPlaywrightAudit(
         // ignore
       }
     });
-    const cdp = await mobileContext.newCDPSession(mobilePage).catch(() => null);
-    if (cdp) {
-      await cdp.send("Emulation.setCPUThrottlingRate", { rate: 2 }).catch(() => {});
-    }
     const mobileStart = Date.now();
-    await mobilePage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 20000 });
-    await mobilePage.waitForLoadState("networkidle", { timeout: 2000 }).catch(() => {});
+    await mobilePage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 14000 });
+    await mobilePage.waitForLoadState("networkidle", { timeout: 1200 }).catch(() => {});
     const mobileElapsedMs = Date.now() - mobileStart;
     const throttledMobileLcpMs = await mobilePage
       .evaluate((fallbackMs) => {

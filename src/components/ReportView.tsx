@@ -997,8 +997,8 @@ export function ReportView({
               <div className="font-eyebrow text-[#394982]">
                 Human vs AI at a glance
               </div>
-              <div className="border border-[#d4d8e4] rounded-[10px] overflow-hidden text-[13px]">
-                <table className="w-full border-collapse">
+              <div className="border border-[#d4d8e4] rounded-[10px] overflow-x-auto text-[12px] sm:text-[13px]">
+                <table className="w-full min-w-[420px] border-collapse">
                   <thead>
                     <tr className="border-b border-[#d4d8e4] text-left font-mono-meta text-[11px] uppercase tracking-wider text-[#394982]">
                       <th className="py-2.5 px-3 font-medium">Focus</th>
@@ -1017,7 +1017,7 @@ export function ReportView({
                   <tbody className="divide-y divide-[#d4d8e4]">
                     {report.hero.glance.map((row) => (
                       <tr key={row.focus} className="align-top">
-                        <td className="py-2.5 px-3 font-medium text-[#141b33] whitespace-nowrap">
+                        <td className="py-2.5 px-3 font-medium text-[#141b33] sm:whitespace-nowrap">
                           {row.focus}
                         </td>
                         <td className="py-2.5 px-3 text-[#4a5572]">
@@ -1257,6 +1257,8 @@ export function ReportView({
                   <img
                     src={activeStep.image}
                     alt={`${activeStep.title} (${activeStep.time})`}
+                    loading="lazy"
+                    decoding="async"
                     className="max-h-full max-w-full object-contain rounded-[6px] shadow-lg"
                   />
                 </div>
@@ -1307,7 +1309,7 @@ export function ReportView({
         </section>
 
         {/* 02 / HUMAN REVIEW */}
-        <section id="review" className="print-break wrap-editorial py-20 space-y-16">
+        <section id="review" className="print-break wrap-editorial py-12 sm:py-16 lg:py-20 space-y-12 sm:space-y-16">
           <div className="space-y-6">
             <div className="space-y-2">
               <p className="font-eyebrow text-[#394982]">
@@ -1324,7 +1326,7 @@ export function ReportView({
             </div>
 
             <div className="overflow-x-auto border border-[#d4d8e4] rounded-[12px] bg-[#fffefa]">
-              <table className="w-full border-collapse text-left text-[14px]">
+              <table className="w-full min-w-[520px] border-collapse text-left text-[13px] sm:text-[14px]">
                 <thead>
                   <tr className="border-b border-[#d4d8e4] font-mono-meta text-[11px] uppercase tracking-wider text-[#394982]">
                     <th className="py-3.5 px-4 font-medium w-[150px]">Task</th>
@@ -1712,7 +1714,7 @@ export function ReportView({
                             )}
 
                             {userEmail ? (
-                              <div className="flex gap-2">
+                              <div className="flex flex-col sm:flex-row gap-2">
                                 <input
                                   type="text"
                                   value={commentInput[note.index] || ""}
@@ -1723,7 +1725,7 @@ export function ReportView({
                                     }))
                                   }
                                   placeholder="Add feedback or reply..."
-                                  className="flex-1 rounded-[10px] border border-[#cbd0de] bg-[#fffefa] px-3 py-1.5 text-[13px] text-[#141b33]"
+                                  className="flex-1 rounded-[10px] border border-[#cbd0de] bg-[#fffefa] px-3 py-2 sm:py-1.5 text-[13px] text-[#141b33]"
                                 />
                                 <button
                                   type="button"
@@ -1732,7 +1734,7 @@ export function ReportView({
                                     !(commentInput[note.index] || "").trim()
                                   }
                                   onClick={() => void handleAddComment(note.index)}
-                                  className="btn-interactive inline-flex items-center gap-1.5 rounded-full bg-[#141b33] text-[#f5d565] px-4 py-1.5 text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                                  className="btn-interactive inline-flex items-center justify-center gap-1.5 rounded-full bg-[#141b33] text-[#f5d565] px-4 py-2 sm:py-1.5 text-[12px] font-medium cursor-pointer disabled:opacity-50"
                                 >
                                   {commentBusy && <ButtonSpinner className="w-3 h-3" />}
                                   <span>{commentBusy ? "Posting…" : "Post"}</span>
@@ -2409,6 +2411,8 @@ export function ReportView({
                               <img
                                 src={item.image}
                                 alt={`Screenshot captured after clicking ${item.label}`}
+                                loading="lazy"
+                                decoding="async"
                                 className="w-full h-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.03]"
                               />
                               <span className="absolute bottom-2 right-2 rounded-full bg-[#141b33]/85 text-[#f5d565] px-2.5 py-0.5 font-mono-meta text-[10px]">

@@ -31,6 +31,7 @@ import {
   hasDangerousObjectKey,
   validatePublicHttpUrl,
   verifyImageMagicBytes,
+  verifyLiveWebsiteReachable,
   verifyPdfMagicBytes,
   verifySameOrigin,
   wrapUntrustedPromptContent,
@@ -543,5 +544,14 @@ describe("SiteScope security hardening", () => {
     expect(await checkDistributedRateLimit({ key, limit: 2, windowMs: 60000 })).toBe(true);
     expect(await checkDistributedRateLimit({ key, limit: 2, windowMs: 60000 })).toBe(true);
     expect(await checkDistributedRateLimit({ key, limit: 2, windowMs: 60000 })).toBe(false);
+  });
+
+  it("rejects invalid, metadata, and empty site links in verifyLiveWebsiteReachable", async () => {
+    const emptyRes = await verifyLiveWebsiteReachable("");
+    expect(emptyRes.valid).toBe(false);
+
+    const ssrfRes = await verifyLiveWebsiteReachable("http://169.254.169.254/latest/meta-data/");
+    expect(ssrfRes.valid).toBe(false);
+    expect(ssrfRes.error).toMatch(/not allowed/i);
   });
 });

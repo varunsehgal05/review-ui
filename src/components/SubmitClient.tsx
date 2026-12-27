@@ -148,6 +148,49 @@ export function SubmitClient({
   const [resumeUploadError, setResumeUploadError] = useState<string | null>(null);
   const [resumeDragOver, setResumeDragOver] = useState(false);
 
+  const [linkCheck, setLinkCheck] = useState<{
+    status: "idle" | "checking" | "valid" | "invalid";
+    message?: string;
+    httpStatus?: number;
+    checkedUrl?: string;
+  }>({ status: "idle" });
+
+  async function verifyInputLink(rawUrl: string) {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) {
+      setLinkCheck({ status: "idle" });
+      return;
+    }
+    setLinkCheck({ status: "checking" });
+    try {
+      const res = await fetch(
+        `/api/link-check?url=${encodeURIComponent(trimmed)}`
+      );
+      const data = (await res.json()) as {
+        valid?: boolean;
+        status?: number;
+        finalUrl?: string;
+        error?: string;
+      };
+      if (res.ok && data.valid) {
+        setLinkCheck({
+          status: "valid",
+          httpStatus: data.status ?? 200,
+          checkedUrl: data.finalUrl || trimmed,
+          message: `Live link reachable ✓ (HTTP ${data.status ?? 200})`,
+        });
+      } else {
+        setLinkCheck({
+          status: "invalid",
+          httpStatus: data.status,
+          message: data.error || "Link appears unreachable or invalid.",
+        });
+      }
+    } catch {
+      setLinkCheck({ status: "idle" });
+    }
+  }
+
   // Lists & polling
   const [requests, setRequests] = useState<ReviewRequestRecord[]>(initialRequests);
   const [reports, setReports] = useState<ReportData[]>(initialReports);
@@ -193,6 +236,13 @@ export function SubmitClient({
     const secTimer = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(secTimer);
   }, [hasRunningReview]);
+
+  useEffect(() => {
+    if (userEmail && initialRereviewUrl?.trim()) {
+      void verifyInputLink(initialRereviewUrl);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialRereviewUrl, userEmail]);
 
   // Magic token auto-complete
   useEffect(() => {
@@ -712,7 +762,7 @@ export function SubmitClient({
       Math.floor(((Number.isFinite(createdMs) ? nowMs - createdMs : 0)) / 1000)
     );
     const estTotalSec =
-      req.estimatedDurationSec ?? (req.auditDepth === "standard" ? 42 : 95);
+      req.estimatedDurationSec ?? (req.auditDepth === "standard" ? 36 : 80);
     const stageLower = (req.progressStage || "").toLowerCase();
 
     let remainingLabel: string;
@@ -1492,12 +1542,22 @@ export function SubmitClient({
                   >
 
                   <div className="space-y-2">
-                    <label
-                      htmlFor="site-url"
-                      className="block font-eyebrow text-[#394982]"
-                    >
-                      Website URL
-                    </label>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label
+                        htmlFor="site-url"
+                        className="block font-eyebrow text-[#394982]"
+                      >
+                        Website URL
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => void verifyInputLink(url)}
+                        disabled={!url.trim() || linkCheck.status === "checking"}
+                        className="font-mono-meta text-[11px] text-[#394982] hover:text-[#141b33] underline underline-offset-4 cursor-pointer disabled:opacity-40"
+                      >
+                        {linkCheck.status === "checking" ? "Checking link…" : "Verify link"}
+                      </button>
+                    </div>
                     <input
                       id="site-url"
                       name="url"
@@ -1505,10 +1565,34 @@ export function SubmitClient({
                       required
                       maxLength={500}
                       value={url}
-                      onChange={(e) => setUrl(e.target.value)}
+                      onChange={(e) => {
+                        setUrl(e.target.value);
+                        if (linkCheck.status !== "idle") setLinkCheck({ status: "idle" });
+                      }}
+                      onBlur={() => {
+                        if (url.trim().length >= 4 && url.includes(".")) {
+                          void verifyInputLink(url);
+                        }
+                      }}
                       placeholder="https://your-site.com"
                       className="w-full rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-4 py-3 text-[15px] text-[#141b33] placeholder:text-[#8690a9]"
                     />
+                    {linkCheck.status === "checking" && (
+                      <p className="font-mono-meta text-[11px] text-[#394982] flex items-center gap-1.5">
+                        <ButtonSpinner className="w-3 h-3" />
+                        <span>Checking if link is live and reachable…</span>
+                      </p>
+                    )}
+                    {linkCheck.status === "valid" && (
+                      <p className="font-mono-meta text-[11px] text-[#245c4b]">
+                        {linkCheck.message}
+                      </p>
+                    )}
+                    {linkCheck.status === "invalid" && (
+                      <p role="alert" className="font-mono-meta text-[11px] text-[#963c29]">
+                        ⚠ {linkCheck.message}
+                      </p>
+                    )}
                   </div>
 
                   <div className="space-y-2">
@@ -1670,19 +1754,19 @@ export function SubmitClient({
 
                     {useAuthAudit && (
                       <div className="space-y-3 pt-2 border-t border-[#e5e8f1]">
-                        <div className="grid grid-cols-3 rounded-full bg-[#eef1f8] p-1 text-[12px] font-medium">
+                        <div className="grid grid-cols-3 rounded-full bg-[#eef1f8] p-1 text-[11px] sm:text-[12px] font-medium">
                           {(
                             [
                               { key: "form", label: "Test Account" },
-                              { key: "cookie", label: "Session Cookie" },
-                              { key: "bearer", label: "Bearer Token" },
+                              { key: "cookie", label: "Cookie" },
+                              { key: "bearer", label: "Bearer" },
                             ] as const
                           ).map((m) => (
                             <button
                               key={m.key}
                               type="button"
                               onClick={() => setAuthAuditMode(m.key)}
-                              className={`rounded-full py-1.5 cursor-pointer transition-colors ${
+                              className={`rounded-full px-1.5 py-1.5 cursor-pointer transition-colors truncate ${
                                 authAuditMode === m.key
                                   ? "bg-[#141b33] text-[#f5d565]"
                                   : "text-[#4a5572] hover:text-[#141b33]"
@@ -1918,7 +2002,7 @@ export function SubmitClient({
                     <button
                       type="submit"
                       disabled={submitting || Boolean(activeJob)}
-                      className="btn-interactive inline-flex items-center gap-2 rounded-full bg-[#141b33] px-7 py-3.5 text-[15px] font-medium text-[#faf9f4] hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-80 disabled:cursor-not-allowed"
+                      className="btn-interactive w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-full bg-[#141b33] px-7 py-3.5 text-[15px] font-medium text-[#faf9f4] hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-80 disabled:cursor-not-allowed"
                     >
                       {(submitting || activeJob) && (
                         <>

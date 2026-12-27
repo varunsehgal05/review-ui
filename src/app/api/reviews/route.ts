@@ -3,7 +3,11 @@ import { auth } from "@/lib/auth";
 import { isAdminEmail } from "@/lib/admin";
 import { validateTargetUrl } from "@/lib/auditor";
 import { runReviewPipeline } from "@/lib/pipeline";
-import { hasDangerousObjectKey, verifySameOrigin } from "@/lib/security";
+import {
+  hasDangerousObjectKey,
+  verifyLiveWebsiteReachable,
+  verifySameOrigin,
+} from "@/lib/security";
 import {
   countRecentRequestsByEmail,
   generateId,
@@ -86,6 +90,13 @@ export async function POST(request: Request) {
     }
 
     const normalizedUrl = validateTargetUrl(body.url || "");
+    const reachability = await verifyLiveWebsiteReachable(normalizedUrl);
+    if (!reachability.valid) {
+      return NextResponse.json(
+        { error: reachability.error || "Website link could not be reached online." },
+        { status: 400 }
+      );
+    }
     const resumeUrl = body.resumeUrl?.trim() ? validateTargetUrl(body.resumeUrl) : undefined;
     const resumeText = body.resumeText?.trim() ? body.resumeText.trim().slice(0, 12000) : undefined;
     const jobDescription = body.jobDescription?.trim()
@@ -173,7 +184,7 @@ export async function POST(request: Request) {
       siteCategory,
       reviewLevel,
       auditDepth,
-      estimatedDurationSec: auditDepth === "full" ? 95 : 42,
+      estimatedDurationSec: auditDepth === "full" ? 80 : 36,
       resumeUrl,
       authenticatedVisit: Boolean(sanitizedAuth),
       targetRole: targetRole || "General visitor",
