@@ -712,26 +712,38 @@ export function SubmitClient({
       Math.floor(((Number.isFinite(createdMs) ? nowMs - createdMs : 0)) / 1000)
     );
     const estTotalSec =
-      req.estimatedDurationSec ?? (req.auditDepth === "standard" ? 28 : 55);
+      req.estimatedDurationSec ?? (req.auditDepth === "standard" ? 42 : 95);
     const stageLower = (req.progressStage || "").toLowerCase();
 
     let remainingLabel: string;
     let pct: number;
+    let liveDetail = req.progressStage;
     if (stageLower.includes("synthesizing")) {
-      remainingLabel = "~5s remaining";
-      pct = 90;
-    } else if (stageLower.includes("saving captured screenshots")) {
-      remainingLabel = "~10s remaining";
-      pct = 78;
-    } else if (elapsedSec < estTotalSec) {
-      const rem = Math.max(5, estTotalSec - elapsedSec);
-      remainingLabel = `~${formatDuration(rem)} remaining`;
-      pct = Math.min(86, Math.max(10, Math.round((elapsedSec / estTotalSec) * 84)));
-    } else {
-      remainingLabel = "Wrapping up final checks (~10s)";
+      remainingLabel = "~8s remaining";
       pct = 92;
+    } else if (stageLower.includes("saving captured screenshots")) {
+      remainingLabel = "~14s remaining";
+      pct = 84;
+    } else {
+      if (stageLower.includes("render worker")) {
+        if (elapsedSec < 18) {
+          liveDetail = "Opening Desktop 1440×900 & capturing arrival frames";
+        } else if (elapsedSec < 60) {
+          liveDetail = "Clicking apps, tabs, buttons & extracting PDF links A–Z";
+        } else {
+          liveDetail = "Running axe-core WCAG & Mobile 390×844 viewport checks";
+        }
+      }
+      if (elapsedSec < estTotalSec) {
+        const rem = Math.max(8, estTotalSec - elapsedSec);
+        remainingLabel = `~${formatDuration(rem)} remaining`;
+        pct = Math.min(82, Math.max(8, Math.round((elapsedSec / estTotalSec) * 80)));
+      } else {
+        remainingLabel = "Wrapping up final checks (~15s)";
+        pct = 88;
+      }
     }
-    return { elapsedSec, estTotalSec, remainingLabel, pct };
+    return { elapsedSec, estTotalSec, remainingLabel, pct, liveDetail };
   }
 
   return (
@@ -1163,7 +1175,7 @@ export function SubmitClient({
                           </li>
                         ))}
                         <li className="text-[#141b33] font-semibold">
-                          ● {activeJob.progressStage}…
+                          ● {timing.liveDetail}…
                         </li>
                       </ul>
 
