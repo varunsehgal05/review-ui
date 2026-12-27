@@ -73,37 +73,52 @@ export function buildFunnelAuditSummary(params: {
   hasContactOrEmail: boolean;
 }): FunnelPathAudit {
   const { category, items, subPagesCount, hasResumeOrCta, hasContactOrEmail } = params;
-  const openedApps = items.filter((i) => i.responsive && (i.kind === "app" || i.kind === "tab")).slice(0, 2);
+  const meaningfulOpened = items
+    .filter(
+      (i) =>
+        i.responsive &&
+        (i.kind === "app" || i.kind === "tab" || i.kind === "button") &&
+        !/\b(dismiss|cookie|banner|accept all)\b/i.test(i.label)
+    )
+    .slice(0, 2);
   const routes = items.filter((i) => i.responsive && (i.kind === "route" || i.kind === "external")).slice(0, 2);
   const noOps = items.filter((i) => i.outcome === "no_op" || i.outcome === "error");
 
   const trail: string[] = ["1. Hero arrival"];
-  if (openedApps[0]) trail.push(`2. Opened "${openedApps[0].label}"`);
+  if (meaningfulOpened[0]) trail.push(`2. Opened "${meaningfulOpened[0].label}"`);
   else if (routes[0]) trail.push(`2. Visited "${routes[0].label}"`);
   if (hasResumeOrCta) {
-    trail.push(category === "portfolio" ? "3. Found Résumé / Work proof" : "3. Found Primary CTA / Pricing");
+    trail.push(
+      category === "portfolio"
+        ? `${trail.length + 1}. Found Résumé / Work proof`
+        : category === "other"
+          ? `${trail.length + 1}. Found Primary Reference Link`
+          : `${trail.length + 1}. Found Primary CTA / Pricing`
+    );
   }
   if (hasContactOrEmail) trail.push(`${trail.length + 1}. Reached Contact / Action`);
 
   const deadEnds = noOps.length;
-  const maxClicksToGoal = hasResumeOrCta && hasContactOrEmail ? Math.min(4, Math.max(2, trail.length)) : 5;
+  const maxClicksToGoal = hasResumeOrCta || trail.length >= 2 ? Math.min(4, Math.max(2, trail.length)) : 5;
   const verdict: FunnelPathAudit["verdict"] =
-    deadEnds === 0 && trail.length >= 3
+    deadEnds <= 1 && trail.length >= 2
       ? "smooth"
-      : deadEnds <= 2 && trail.length >= 2
+      : deadEnds <= 4 && trail.length >= 2
         ? "moderate_friction"
         : "high_friction";
 
   const summary =
     verdict === "smooth"
-      ? `Smooth ${trail.length}-step journey (${subPagesCount} sub-routes verified, ${deadEnds} dead ends). First-time visitors can convert in ${maxClicksToGoal} clicks.`
+      ? `Smooth ${trail.length}-step journey (${subPagesCount} sub-routes verified, ${deadEnds} dead end(s)). First-time visitors can convert in ${maxClicksToGoal} clicks.`
       : `Visitors hit ${deadEnds} dead-end or unresponsive button(s) while navigating key proof & CTA screens.`;
 
   return {
     goal:
       category === "portfolio"
         ? "Hero → Work / Project → Résumé → Contact"
-        : "Hero → Value / Demo → Pricing → Sign Up / CTA",
+        : category === "other"
+          ? "Hero → Core Information → Reference Link"
+          : "Hero → Value / Demo → Pricing → Sign Up / CTA",
     stepsCount: trail.length,
     deadEnds,
     maxClicksToGoal,

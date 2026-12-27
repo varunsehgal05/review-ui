@@ -34,8 +34,8 @@ export function explainAuditFailure(
   if (/timeout|timed out|exceeded/i.test(low)) {
     return {
       headline: "Website took too long to load",
-      easyReason: `${site} took too long (over 25–30 seconds) to finish loading or respond to interactive clicks.`,
-      whatToDo: "Optimize heavy initial bundles/videos, check if an endless spinner blocks the screen, or try Standard depth first.",
+      easyReason: `${site} took too long to finish loading initial bundles, heavy videos/3D graphics, or server requests within the browser budget.`,
+      whatToDo: "If the site has large videos or 3D assets, try Quick Focus Scan first, or check that the page opens smoothly in a normal browser tab.",
       technicalDetail: err,
     };
   }

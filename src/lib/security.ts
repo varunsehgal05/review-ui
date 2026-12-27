@@ -371,20 +371,55 @@ export async function verifyLiveWebsiteReachable(rawUrl: string): Promise<{
 
   try {
     const reqHeaders = {
-      "User-Agent": "Mozilla/5.0 (compatible; SiteScopeLinkChecker/1.0)",
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
       Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     };
-    let { response: res, finalUrl } = await safeServerFetch(
-      normalizedUrl,
-      { method: "HEAD", headers: reqHeaders },
-      { timeoutMs: 4500, maxRedirects: 3 }
-    );
-    if (res.status === 405 || res.status === 501 || res.status === 404 || res.status === 403) {
-      ({ response: res, finalUrl } = await safeServerFetch(
-        normalizedUrl,
-        { method: "GET", headers: reqHeaders },
-        { timeoutMs: 4500, maxRedirects: 3 }
-      ));
+    const probeUrl = async (target: string) => {
+      let { response: res, finalUrl } = await safeServerFetch(
+        target,
+        { method: "HEAD", headers: reqHeaders },
+        { timeoutMs: 7000, maxRedirects: 4 }
+      );
+      if (res.status === 405 || res.status === 501 || res.status === 404 || res.status === 403) {
+        ({ response: res, finalUrl } = await safeServerFetch(
+          target,
+          { method: "GET", headers: reqHeaders },
+          { timeoutMs: 7000, maxRedirects: 4 }
+        ));
+      }
+      return { res, finalUrl };
+    };
+
+    let { res, finalUrl } = await probeUrl(normalizedUrl).catch(async (firstErr) => {
+      // If bare apex domain failed DNS/connect, auto-try https://www.<host>
+      if (!parsed.hostname.toLowerCase().startsWith("www.")) {
+        const wwwUrl = normalizedUrl.replace(
+          /^(https?:\/\/)/i,
+          "$1www."
+        );
+        try {
+          return await probeUrl(wwwUrl);
+        } catch {}
+      }
+      throw firstErr;
+    });
+
+    if (res.status === 403) {
+      const cfMit = (res.headers.get("cf-mitigated") || "").toLowerCase();
+      const snippet = await res.text().catch(() => "");
+      if (
+        cfMit.includes("challenge") ||
+        (/just a moment\.\.\.|challenge-platform|cf_chl/i.test(snippet) && snippet.length < 35000)
+      ) {
+        return {
+          valid: false,
+          normalizedUrl,
+          status: 403,
+          finalUrl,
+          error:
+            "Blocked by Cloudflare security check ('Just a moment...'): this website blocks automated browsers with an anti-bot challenge.",
+        };
+      }
     }
 
     if (res.status === 404 || res.status === 410 || res.status >= 500) {
@@ -399,7 +434,7 @@ export async function verifyLiveWebsiteReachable(rawUrl: string): Promise<{
 
     return {
       valid: true,
-      normalizedUrl,
+      normalizedUrl: finalUrl || normalizedUrl,
       status: res.status,
       finalUrl,
     };

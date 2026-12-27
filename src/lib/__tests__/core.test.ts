@@ -780,7 +780,25 @@ describe("Point-to-point button, pin & funnel helpers", () => {
       hasContactOrEmail: true,
     });
     expect(funnel.deadEnds).toBe(1);
-    expect(funnel.verdict).toBe("moderate_friction");
+    expect(funnel.verdict).toBe("smooth");
     expect(funnel.trail.length).toBeGreaterThanOrEqual(3);
+
+    const staticFunnel = buildFunnelAuditSummary({
+      category: "other",
+      items: [
+        {
+          label: "Learn more",
+          kind: "external",
+          outcome: "external_tab",
+          detail: "External ok",
+          responsive: true,
+        },
+      ],
+      subPagesCount: 1,
+      hasResumeOrCta: false,
+      hasContactOrEmail: false,
+    });
+    expect(staticFunnel.verdict).toBe("smooth");
+    expect(staticFunnel.trail.length).toBe(2);
   });
 });

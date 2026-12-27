@@ -44,15 +44,33 @@ async function tryRenderWorkerAudit(
       }),
       signal: AbortSignal.timeout(210000),
     };
-    let res = await fetch(`${workerUrl}/audit`, reqInit);
-    if (res.status === 502 || res.status === 503) {
-      await new Promise((r) => setTimeout(r, 3000));
+    let res: Response;
+    try {
+      res = await fetch(`${workerUrl}/audit`, reqInit);
+    } catch {
+      await new Promise((r) => setTimeout(r, 4000));
       res = await fetch(`${workerUrl}/audit`, {
         ...reqInit,
         signal: AbortSignal.timeout(210000),
       });
     }
-    if (!res.ok) return null;
+    if (res.status === 502 || res.status === 503 || res.status === 504) {
+      await new Promise((r) => setTimeout(r, 4000));
+      res = await fetch(`${workerUrl}/audit`, {
+        ...reqInit,
+        signal: AbortSignal.timeout(210000),
+      });
+    }
+    if (!res.ok) {
+      const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+      if (
+        errJson.error &&
+        /cloudflare|captcha|bot protection|err_name_not_resolved|enotfound|not allowed/i.test(errJson.error)
+      ) {
+        throw new Error(errJson.error);
+      }
+      return null;
+    }
 
     const payload = (await res.json()) as {
       artifacts?: Omit<AuditArtifacts, "images">;

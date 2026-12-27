@@ -822,7 +822,7 @@ app.post("/audit", async (req, res) => {
         "--disable-sync",
         "--disk-cache-size=4194304",
         "--media-cache-size=1048576",
-        `--js-flags=--max-old-space-size=${isRenderEnv ? 96 : 160}`,
+        `--js-flags=--max-old-space-size=${isRenderEnv ? 192 : 256}`,
       ],
     });
     const noJsContext = await browser.newContext({
@@ -832,7 +832,7 @@ app.post("/audit", async (req, res) => {
     const noJsPage = await noJsContext.newPage();
     let noJsSignals = analyzeHtmlTextSignals("", "", "", "", [], []);
     try {
-      await noJsPage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 6000 });
+      await noJsPage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 10000 });
       noJsSignals = await extractFromPage(noJsPage);
     } catch {} finally {
       await noJsContext.close();
@@ -843,10 +843,22 @@ app.post("/audit", async (req, res) => {
       reducedMotion: "no-preference",
       acceptDownloads: true,
     });
+    const shouldBlockHeavyAsset = (reqUrl, rType) => {
+      if (rType === "media" || rType === "eventsource" || rType === "websocket") return true;
+      if (
+        rType === "script" &&
+        /(googletagmanager|google-analytics|hotjar|clarity\.ms|intercom|segment\.io|fullstory|mixpanel|doubleclick\.net|connect\.facebook\.net)/i.test(
+          reqUrl
+        )
+      ) {
+        return true;
+      }
+      return false;
+    };
     if (isRenderEnv) {
       await desktopContext.route("**/*", async (route) => {
-        const rType = route.request().resourceType();
-        if (rType === "media" || rType === "eventsource" || rType === "websocket") {
+        const req = route.request();
+        if (shouldBlockHeavyAsset(req.url(), req.resourceType())) {
           return route.abort().catch(() => {});
         }
         return route.continue().catch(() => {});
@@ -987,8 +999,35 @@ app.post("/audit", async (req, res) => {
     });
 
     const startTime = Date.now();
-    const docResponse = await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
+    let docResponse = null;
+    try {
+      docResponse = await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 38000 });
+    } catch (gotoErr) {
+      const partialLen = await page
+        .evaluate(() => (document.body?.innerText || "").trim().length)
+        .catch(() => 0);
+      if (partialLen < 60) {
+        throw gotoErr;
+      }
+    }
     const docHeaders = docResponse?.headers() ?? {};
+    const docStatus = docResponse?.status() ?? 200;
+    const cfProbe = await page
+      .evaluate(() => ({
+        title: (document.title || "").trim(),
+        len: (document.body?.innerText || "").trim().length,
+        hasChallengeEl: Boolean(document.querySelector("#cf-wrapper, #challenge-form, [name='cf-turnstile-response'], .g-recaptcha, .h-captcha")),
+      }))
+      .catch(() => ({ title: "", len: 0, hasChallengeEl: false }));
+    if (
+      (docStatus === 403 || docStatus === 503 || cfProbe.hasChallengeEl || /^just a moment/i.test(cfProbe.title)) &&
+      /just a moment|attention required.*cloudflare|verify you are human|checking your browser/i.test(cfProbe.title) &&
+      cfProbe.len < 900
+    ) {
+      throw new Error(
+        `Blocked by Cloudflare / Website Bot Protection (HTTP ${docStatus || 403} challenge). SiteScope respects security walls and does not bypass CAPTCHAs.`
+      );
+    }
     const xfo = String(docHeaders["x-frame-options"] || "").trim();
     const csp = String(docHeaders["content-security-policy"] || "").trim();
     const faMatch = csp.match(/frame-ancestors\s+([^;]+)/i);
@@ -1480,7 +1519,8 @@ app.post("/audit", async (req, res) => {
             const displayLabel = label || href.slice(0, 40) || `Icon control #${rawItems.length + 1}`;
 
             if (
-              /^(skip|skip intro|accept cookies|close|close window|minimize|maximize|dismiss|trash|×|✕|□|–|—)$/i.test(displayLabel) ||
+              /^(skip|skip intro|accept cookies|accept all|close|close window|minimize|maximize|dismiss|trash|×|✕|□|–|—)$/i.test(displayLabel) ||
+              /^(?:dismiss|close|hide)\s+(?:announcement|banner|notice|alert|cookie|modal|popup)/i.test(displayLabel) ||
               el.classList.contains("window-control") ||
               /^skip to\b/i.test(displayLabel) ||
               /\b(sign out|log out|logout|delete account|unsubscribe)\b/i.test(displayLabel) ||
@@ -1549,7 +1589,9 @@ app.post("/audit", async (req, res) => {
               width: clampPct((r.width / vw) * 100),
               height: clampPct((r.height / vh) * 100),
             };
-            const hitboxPx = { width: Math.round(r.width), height: Math.round(r.height) };
+            const hitTarget = el.closest("button, a[href], [role='button']") || el;
+            const hr = hitTarget.getBoundingClientRect();
+            const hitboxPx = { width: Math.round(Math.max(r.width, hr.width)), height: Math.round(Math.max(r.height, hr.height)) };
             const appAttr = el.getAttribute("data-app-id") || el.getAttribute("data-app");
             const ariaSel = el.getAttribute("aria-label");
             const clsSel = String(el.className || "").trim().split(/\s+/).filter(Boolean).slice(0, 2).join(".");
@@ -1591,7 +1633,17 @@ app.post("/audit", async (req, res) => {
     const functionalButtons = allDiscovered.filter(
       (i) => i.kind === "button" && !i.isResume && !i.isPrimaryMode && !i.isUtility
     );
-    const routeQueue = allDiscovered.filter((i) => i.kind === "route" && !i.isResume).slice(0, isFullAtoZ ? 4 : 2);
+    const nonLegalRoutes = allDiscovered.filter(
+      (i) =>
+        i.kind === "route" &&
+        !i.isResume &&
+        !/\b(privacy|terms|cookie|legal|gdpr|disclaimer|sitemap)\b/i.test(`${i.label} ${i.href}`)
+    );
+    const routeQueue = (
+      nonLegalRoutes.length > 0
+        ? nonLegalRoutes
+        : allDiscovered.filter((i) => i.kind === "route" && !i.isResume)
+    ).slice(0, isFullAtoZ ? 5 : 2);
     const externalQueue = allDiscovered.filter((i) => i.kind === "external").slice(0, isFullAtoZ ? 5 : 2);
     const utilityQueue = allDiscovered.filter((i) => i.isUtility && !i.isResume && !i.isPrimaryMode);
 
@@ -1810,10 +1862,17 @@ app.post("/audit", async (req, res) => {
               .replace(/\s+/g, " ")
               .trim();
           const activeWins = document.querySelectorAll(".app-window").length;
+          const openMenus = Array.from(
+            document.querySelectorAll('[role="menu"], [role="listbox"], [data-state="open"], [aria-expanded="true"], nav ul ul, [class*="dropdown" i][class*="open" i]')
+          ).filter((m) => {
+            const mr = m.getBoundingClientRect();
+            const mst = window.getComputedStyle(m);
+            return mr.width > 40 && mr.height > 20 && mst.display !== "none" && mst.visibility !== "hidden" && parseFloat(mst.opacity || "1") > 0.1;
+          }).length;
           const closeBtns = Array.from(
             document.querySelectorAll('button[title*="close" i], button[aria-label*="close" i]')
           ).filter((b) => b.getBoundingClientRect().width > 0).length;
-          return { url: window.location.href, len: txt.length, sig: `${txt.slice(0, 180)}::${txt.slice(-180)}`, heads, activeTitle, dialogs: openDialogs.length + activeWins, closeBtns };
+          return { url: window.location.href, len: txt.length, sig: `${txt.slice(0, 180)}::${txt.slice(-180)}`, heads, activeTitle, dialogs: openDialogs.length + activeWins, openMenus, closeBtns };
         })
         .catch(() => null);
       if (!beforeSnap) continue;
@@ -1835,42 +1894,59 @@ app.post("/audit", async (req, res) => {
         .catch(() => "");
       const popupPromise = desktopContext.waitForEvent("page", { timeout: 280 }).catch(() => null);
 
-      let hoverFeedback = false;
-      let focusVisible = false;
-      try {
-        const preStyle = await loc
-          .evaluate((el) => {
-            const s = window.getComputedStyle(el);
-            return { cursor: s.cursor, bg: s.backgroundColor, color: s.color, transform: s.transform, shadow: s.boxShadow, border: s.borderColor, opacity: s.opacity };
-          }, undefined, { timeout: 220 })
-          .catch(() => null);
-        if (preStyle) {
-          await loc.hover({ timeout: 200, force: true }).catch(() => {});
-          const postHover = await loc
+      let hoverFeedback = undefined;
+      let focusVisible = undefined;
+      let hoverOpenedDropdown = false;
+      if (Date.now() < aToZDeadline - 3500) {
+        try {
+          const preStyle = await loc
             .evaluate((el) => {
               const s = window.getComputedStyle(el);
               return { cursor: s.cursor, bg: s.backgroundColor, color: s.color, transform: s.transform, shadow: s.boxShadow, border: s.borderColor, opacity: s.opacity };
-            }, undefined, { timeout: 200 })
+            }, undefined, { timeout: 220 })
             .catch(() => null);
-          if (postHover) {
-            hoverFeedback =
-              postHover.cursor === "pointer" ||
-              postHover.bg !== preStyle.bg ||
-              postHover.color !== preStyle.color ||
-              postHover.transform !== preStyle.transform ||
-              postHover.shadow !== preStyle.shadow ||
-              postHover.border !== preStyle.border ||
-              postHover.opacity !== preStyle.opacity;
+          if (preStyle) {
+            await loc.hover({ timeout: 200, force: true }).catch(() => {});
+            const postHover = await loc
+              .evaluate((el) => {
+                const s = window.getComputedStyle(el);
+                const openCount = Array.from(
+                  document.querySelectorAll('[role="menu"], [role="listbox"], [data-state="open"], [aria-expanded="true"], nav ul ul')
+                ).filter((m) => {
+                  const mr = m.getBoundingClientRect();
+                  const mst = window.getComputedStyle(m);
+                  return mr.width > 40 && mr.height > 20 && mst.display !== "none" && mst.visibility !== "hidden" && parseFloat(mst.opacity || "1") > 0.1;
+                }).length;
+                return { cursor: s.cursor, bg: s.backgroundColor, color: s.color, transform: s.transform, shadow: s.boxShadow, border: s.borderColor, opacity: s.opacity, openCount };
+              }, undefined, { timeout: 200 })
+              .catch(() => null);
+            if (postHover) {
+              hoverFeedback =
+                postHover.cursor === "pointer" ||
+                postHover.bg !== preStyle.bg ||
+                postHover.color !== preStyle.color ||
+                postHover.transform !== preStyle.transform ||
+                postHover.shadow !== preStyle.shadow ||
+                postHover.border !== preStyle.border ||
+                postHover.opacity !== preStyle.opacity;
+              if (postHover.openCount > (beforeSnap.openMenus || 0)) {
+                hoverOpenedDropdown = true;
+              }
+            }
+            focusVisible = await loc
+              .evaluate((el, baseShadow) => {
+                el.focus({ preventScroll: true });
+                const fs = window.getComputedStyle(el);
+                return (fs.outlineStyle !== "none" && parseFloat(fs.outlineWidth || "0") >= 1) || fs.boxShadow !== baseShadow;
+              }, preStyle.shadow, { timeout: 200 })
+              .catch(() => false);
+            if (hoverOpenedDropdown) {
+              await page.mouse.move(2, 2).catch(() => {});
+              await page.waitForTimeout(80);
+            }
           }
-          focusVisible = await loc
-            .evaluate((el, baseShadow) => {
-              el.focus({ preventScroll: true });
-              const fs = window.getComputedStyle(el);
-              return (fs.outlineStyle !== "none" && parseFloat(fs.outlineWidth || "0") >= 1) || fs.boxShadow !== baseShadow;
-            }, preStyle.shadow, { timeout: 200 })
-            .catch(() => false);
-        }
-      } catch {}
+        } catch {}
+      }
 
       const clickT0 = Date.now();
       let clickErr = "";
@@ -2012,6 +2088,13 @@ app.post("/audit", async (req, res) => {
               .trim();
           const activeWinText = (activeEl?.textContent || "").replace(/\s+/g, " ").trim();
           const activeWins = document.querySelectorAll(".app-window").length;
+          const openMenus = Array.from(
+            document.querySelectorAll('[role="menu"], [role="listbox"], [data-state="open"], [aria-expanded="true"], nav ul ul, [class*="dropdown" i][class*="open" i]')
+          ).filter((m) => {
+            const mr = m.getBoundingClientRect();
+            const mst = window.getComputedStyle(m);
+            return mr.width > 40 && mr.height > 20 && mst.display !== "none" && mst.visibility !== "hidden" && parseFloat(mst.opacity || "1") > 0.1;
+          }).length;
           const closeBtns = Array.from(
             document.querySelectorAll('button[title*="close" i], button[aria-label*="close" i]')
           ).filter((b) => b.getBoundingClientRect().width > 0).length;
@@ -2026,6 +2109,7 @@ app.post("/audit", async (req, res) => {
             activeTitle: activeTitle.slice(0, 70),
             activeWinText: activeWinText.slice(0, 2400),
             dialogs: openDialogs.length + activeWins,
+            openMenus,
             closeBtns,
           };
         })
@@ -2188,6 +2272,7 @@ app.post("/audit", async (req, res) => {
 
         const windowOpened =
           afterSnap.dialogs > beforeSnap.dialogs ||
+          (afterSnap.openMenus || 0) > (beforeSnap.openMenus || 0) ||
           afterSnap.closeBtns > beforeSnap.closeBtns ||
           (Boolean(afterSnap.activeTitle) && afterSnap.activeTitle !== beforeSnap.activeTitle);
         const modalVisualSig = `${afterSnap.url}::${item.label}::${afterSnap.activeTitle || ""}::${afterSnap.activeWinText.slice(0, 80)}`;
@@ -2198,10 +2283,12 @@ app.post("/audit", async (req, res) => {
           detail = `Switched to ${afterSnap.url.slice(0, 80)}${newHeading ? ` · "${newHeading.slice(0, 48)}"` : ""} (${afterSnap.len} chars)`;
           if (!journeyPages.includes(afterSnap.url)) journeyPages.push(afterSnap.url);
           itemImageKey = await recordAtoZScreenshot(`nav:${item.label}:${afterSnap.url}`);
-        } else if (windowOpened) {
+        } else if (windowOpened || hoverOpenedDropdown) {
           outcome = "opened_view";
           responsive = true;
-          detail = `Opened window (${afterSnap.activeTitle || newHeading || "interactive view"} · ${afterSnap.activeWinText.length || afterSnap.len} chars)`;
+          detail = hoverOpenedDropdown
+            ? `Opened dropdown/popover menu on hover (${afterSnap.openMenus || 1} active panel)`
+            : `Opened window (${afterSnap.activeTitle || newHeading || "interactive view"} · ${afterSnap.activeWinText.length || afterSnap.len} chars)`;
           if (!seenWindowSigs.has(modalVisualSig)) {
             seenWindowSigs.add(modalVisualSig);
             itemImageKey = await recordAtoZScreenshot(`dlg:${item.label}:${modalVisualSig}`);
@@ -2216,6 +2303,10 @@ app.post("/audit", async (req, res) => {
           outcome = "switched_state";
           responsive = true;
           detail = `Updated view (${newHeading?.slice(0, 48) || `${afterSnap.len} chars visible`})`;
+        } else if (beforeAriaSelected === "true") {
+          outcome = "switched_state";
+          responsive = true;
+          detail = "Active tab/slide already selected (aria-selected=true verified)";
         }
 
         if (responsive && !itemImageKey && !seenWindowSigs.has(modalVisualSig)) {
@@ -2499,15 +2590,25 @@ app.post("/audit", async (req, res) => {
 
     const noOpLen = aToZItems.filter((i) => i.outcome === "no_op" || i.outcome === "error").length;
     const trail = ["1. Hero arrival"];
-    const firstOpened = aToZItems.find((i) => i.responsive && (i.kind === "app" || i.kind === "tab"));
+    const firstOpened = aToZItems.find(
+      (i) => i.responsive && (i.kind === "app" || i.kind === "tab" || i.kind === "button") && !/\b(dismiss|cookie|banner|accept all)\b/i.test(i.label)
+    );
+    const firstRoute = aToZItems.find((i) => i.responsive && (i.kind === "route" || i.kind === "external"));
     if (firstOpened) trail.push(`2. Opened "${firstOpened.label}"`);
+    else if (firstRoute) trail.push(`2. Visited "${firstRoute.label}"`);
     if (discoveredResumeUrl || candidatePdfUrls.size > 0 || renderedSignals.hasPricingOrAction) {
-      trail.push(category === "portfolio" ? `${trail.length + 1}. Found Résumé / Work proof` : `${trail.length + 1}. Found Primary CTA / Pricing`);
+      trail.push(
+        category === "portfolio"
+          ? `${trail.length + 1}. Found Résumé / Work proof`
+          : category === "other"
+            ? `${trail.length + 1}. Found Primary Reference Link`
+            : `${trail.length + 1}. Found Primary CTA / Pricing`
+      );
     }
     if (renderedSignals.contactHref || /contact|mailto:/i.test(mergedInteractiveText)) {
       trail.push(`${trail.length + 1}. Reached Contact / Action`);
     }
-    const funnelVerdict = noOpLen === 0 && trail.length >= 3 ? "smooth" : noOpLen <= 2 && trail.length >= 2 ? "moderate_friction" : "high_friction";
+    const funnelVerdict = noOpLen <= 1 && trail.length >= 2 ? "smooth" : noOpLen <= 4 && trail.length >= 2 ? "moderate_friction" : "high_friction";
 
     const aToZAudit = {
       mode: isFullAtoZ ? "full_atoz" : "standard",
@@ -2532,10 +2633,10 @@ app.post("/audit", async (req, res) => {
       formChecks,
       subPagesAudited,
       funnelAudit: {
-        goal: category === "portfolio" ? "Hero -> Work / Project -> Résumé -> Contact" : "Hero -> Value / Demo -> Pricing -> CTA",
+        goal: category === "portfolio" ? "Hero -> Work / Project -> Résumé -> Contact" : category === "other" ? "Hero -> Core Information -> Reference Link" : "Hero -> Value / Demo -> Pricing -> CTA",
         stepsCount: trail.length,
         deadEnds: noOpLen,
-        maxClicksToGoal: trail.length >= 3 ? Math.min(4, trail.length) : 5,
+        maxClicksToGoal: trail.length >= 2 ? Math.min(4, trail.length) : 5,
         verdict: funnelVerdict,
         trail,
         summary:
@@ -3323,6 +3424,18 @@ app.post("/audit", async (req, res) => {
         }
       } catch {}
     }
+    const fallbackResumeLink = await page
+      .evaluate(() => {
+        const links = Array.from(document.querySelectorAll("a[href]"));
+        const hit = links.find((a) => {
+          const txt = `${a.innerText || ""} ${a.getAttribute("aria-label") || ""} ${a.href}`;
+          return /\b(résumé|resume|curriculum)\b|\/cv(?:[/?#.]|$)|(?:resume|cv)[^/]*\.pdf/i.test(txt);
+        });
+        return hit?.href || "";
+      })
+      .catch(() => "");
+    if (fallbackResumeLink && !discoveredResumeUrl) discoveredResumeUrl = fallbackResumeLink;
+
     await desktopCdp?.detach().catch(() => {});
     await page.goto("about:blank").catch(() => {});
     await desktopContext.close();
@@ -3331,15 +3444,13 @@ app.post("/audit", async (req, res) => {
     }
 
     const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
-    if (isRenderEnv) {
-      await mobileContext.route("**/*", async (route) => {
-        const rType = route.request().resourceType();
-        if (rType === "media" || rType === "eventsource" || rType === "websocket") {
-          return route.abort().catch(() => {});
-        }
-        return route.continue().catch(() => {});
-      });
-    }
+    await mobileContext.route("**/*", async (route) => {
+      const req = route.request();
+      if (shouldBlockHeavyAsset(req.url(), req.resourceType())) {
+        return route.abort().catch(() => {});
+      }
+      return route.continue().catch(() => {});
+    });
     if (desktopCookiesAfterLogin.length > 0) {
       await mobileContext.addCookies(desktopCookiesAfterLogin).catch(() => {});
     }
@@ -3381,101 +3492,120 @@ app.post("/audit", async (req, res) => {
       } catch {}
     });
     const mobileStart = Date.now();
-    await mobilePage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 14000 });
-    await mobilePage.waitForLoadState("networkidle", { timeout: 1200 }).catch(() => {});
-    const mobileElapsedMs = Date.now() - mobileStart;
-    const throttledMobileLcpMs = await mobilePage.evaluate((fb) => {
-      const fcp = performance.getEntriesByType("paint").find((p) => p.name === "first-contentful-paint");
-      return (window.__ssMobileLcp > 0 ? window.__ssMobileLcp : Math.round(fcp?.startTime || 0)) || fb;
-    }, mobileElapsedMs).catch(() => mobileElapsedMs);
-    images.mobile3 = await mobilePage.screenshot({ type: "jpeg", quality: isRenderEnv ? 54 : 78, animations: "disabled", timeout: 3500 }).catch(() => images.desktop10);
-
-    const mobileMetrics = await mobilePage.evaluate(() => {
-      const horizontalOverflow = document.documentElement.scrollWidth > window.innerWidth + 4;
-      const visibleTaps = Array.from(document.querySelectorAll('a, button, [role="button"], input[type="submit"]')).filter((el) => {
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0 && r.top >= 0 && r.top < 1600;
-      });
-      const smallTapTargetCount = visibleTaps.filter((el) => {
-        const r = el.getBoundingClientRect();
-        return r.width < 44 || r.height < 44;
-      }).length;
-      const smallTextNodes = Array.from(document.querySelectorAll("p, li, span, a")).filter((el) => {
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0 && (el.innerText || "").trim().length >= 4 && parseFloat(window.getComputedStyle(el).fontSize || "16") < 13;
-      }).length;
-
-      const vw = Math.max(320, window.innerWidth || 390);
-      const vh = Math.max(400, window.innerHeight || 844);
-      const clamp = (n) => Math.max(5, Math.min(95, Math.round(n)));
-      const mobilePins = [];
-      const h1 = document.querySelector("h1, h2");
-      if (h1) {
-        const hr = h1.getBoundingClientRect();
-        if (hr.width > 0 && hr.top < vh) {
-          mobilePins.push({
-            number: mobilePins.length + 1,
-            x: clamp(((hr.left + hr.width / 2) / vw) * 100),
-            y: clamp(((Math.max(12, hr.top) + Math.min(hr.height, 80) / 2) / vh) * 100),
-            label: "Mobile headline framing",
-            issue: hr.right > vw + 2 ? "Headline clips past 390px mobile width." : `Mobile headline renders cleanly (${Math.round(parseFloat(window.getComputedStyle(h1).fontSize || "24"))}px).`,
-            fix: hr.right > vw + 2 ? "Clamp font size (`clamp(1.6rem, 6vw, 3rem)`) and add `break-words`." : "Keep mobile headline concise (<= 2 lines).",
-            selector: h1.tagName.toLowerCase(),
-            severity: hr.right > vw + 2 ? "bad" : "ok",
-          });
-        }
-      }
-      for (const el of visibleTaps.filter((t) => { const r = t.getBoundingClientRect(); return r.top < vh && (r.width < 44 || r.height < 44); }).slice(0, 3)) {
-        const r = el.getBoundingClientRect();
-        const lbl = (el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || "Tap control").trim().slice(0, 26);
-        mobilePins.push({
-          number: mobilePins.length + 1,
-          x: clamp(((r.left + r.width / 2) / vw) * 100),
-          y: clamp(((r.top + r.height / 2) / vh) * 100),
-          label: `Small tap: ${lbl}`,
-          issue: `Touch box is ${Math.round(r.width)}x${Math.round(r.height)}px (< 44x44px target).`,
-          fix: "Add min-h-[44px] min-w-[44px] padding.",
-          selector: el.tagName.toLowerCase(),
-          severity: "warn",
-        });
-      }
-      if (horizontalOverflow) {
-        mobilePins.push({
-          number: mobilePins.length + 1,
-          x: 88,
-          y: 52,
-          label: "Mobile horizontal overflow",
-          issue: `Content extends ${Math.round(document.documentElement.scrollWidth - vw)}px wider than 390px viewport.`,
-          fix: "Add max-w-full overflow-x-clip and min-w-0.",
-          selector: "body",
-          severity: "bad",
-        });
-      }
-      return { horizontalOverflow, smallTapTargetCount, totalTapTargets: visibleTaps.length, smallTextNodes, mobilePins };
-    });
-
-    aToZAudit.mobilePins = mobileMetrics.mobilePins;
-
-    await mobilePage.evaluate(() => window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.35, 700), behavior: "instant" }));
-    await mobilePage.waitForTimeout(180);
-    images.mobilefolders = await mobilePage.screenshot({ type: "jpeg", quality: isRenderEnv ? 48 : 72, animations: "disabled", timeout: 3500 }).catch(() => images.mobile3);
-    await mobilePage.evaluate(() => window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.7, 1400), behavior: "instant" }));
-    await mobilePage.waitForTimeout(180);
-    images.mobilecase = await mobilePage.screenshot({ type: "jpeg", quality: isRenderEnv ? 48 : 72, animations: "disabled", timeout: 3500 }).catch(() => images.mobile3);
-
+    let throttledMobileLcpMs = loadTimeMs;
+    let mobileMetrics = {
+      horizontalOverflow: false,
+      smallTapTargetCount: 0,
+      totalTapTargets: Math.max(1, aToZAudit.testedCount),
+      smallTextNodes: 0,
+      mobilePins: [],
+    };
     let axeMobileViolations = 0;
     const mobileAxeSummary = [];
-    if (!isRenderEnv && Date.now() - startTime < 68000) {
-      try {
-        const axeM = await new AxeBuilder({ page: mobilePage }).options({ resultTypes: ["violations"] }).analyze();
-        axeMobileViolations = axeM.violations.length;
-        for (const v of axeM.violations.slice(0, 6)) {
-          mobileAxeSummary.push({ id: v.id, impact: v.impact || "moderate", description: v.help, nodes: v.nodes.length });
+
+    try {
+      await mobilePage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
+      await mobilePage.waitForLoadState("networkidle", { timeout: 1500 }).catch(() => {});
+      const mobileElapsedMs = Date.now() - mobileStart;
+      throttledMobileLcpMs = await mobilePage
+        .evaluate((fb) => {
+          const fcp = performance.getEntriesByType("paint").find((p) => p.name === "first-contentful-paint");
+          return (window.__ssMobileLcp > 0 ? window.__ssMobileLcp : Math.round(fcp?.startTime || 0)) || fb;
+        }, mobileElapsedMs)
+        .catch(() => mobileElapsedMs);
+      images.mobile3 = await mobilePage
+        .screenshot({ type: "jpeg", quality: isRenderEnv ? 54 : 78, animations: "disabled", timeout: 4000 })
+        .catch(() => images.desktop10);
+
+      mobileMetrics = await mobilePage.evaluate(() => {
+        const horizontalOverflow = document.documentElement.scrollWidth > window.innerWidth + 4;
+        const visibleTaps = Array.from(document.querySelectorAll('a, button, [role="button"], input[type="submit"]')).filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && r.top >= 0 && r.top < 1600;
+        });
+        const smallTapTargetCount = visibleTaps.filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width < 44 || r.height < 44;
+        }).length;
+        const smallTextNodes = Array.from(document.querySelectorAll("p, li, span, a")).filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && (el.innerText || "").trim().length >= 4 && parseFloat(window.getComputedStyle(el).fontSize || "16") < 13;
+        }).length;
+
+        const vw = Math.max(320, window.innerWidth || 390);
+        const vh = Math.max(400, window.innerHeight || 844);
+        const clamp = (n) => Math.max(5, Math.min(95, Math.round(n)));
+        const mobilePins = [];
+        const h1 = document.querySelector("h1, h2");
+        if (h1) {
+          const hr = h1.getBoundingClientRect();
+          if (hr.width > 0 && hr.top < vh) {
+            mobilePins.push({
+              number: mobilePins.length + 1,
+              x: clamp(((hr.left + hr.width / 2) / vw) * 100),
+              y: clamp(((Math.max(12, hr.top) + Math.min(hr.height, 80) / 2) / vh) * 100),
+              label: "Mobile headline framing",
+              issue: hr.right > vw + 2 ? "Headline clips past 390px mobile width." : `Mobile headline renders cleanly (${Math.round(parseFloat(window.getComputedStyle(h1).fontSize || "24"))}px).`,
+              fix: hr.right > vw + 2 ? "Clamp font size (`clamp(1.6rem, 6vw, 3rem)`) and add `break-words`." : "Keep mobile headline concise (<= 2 lines).",
+              selector: h1.tagName.toLowerCase(),
+              severity: hr.right > vw + 2 ? "bad" : "ok",
+            });
+          }
         }
-      } catch {}
+        for (const el of visibleTaps.filter((t) => { const r = t.getBoundingClientRect(); return r.top < vh && (r.width < 44 || r.height < 44); }).slice(0, 3)) {
+          const r = el.getBoundingClientRect();
+          const lbl = (el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || "Tap control").trim().slice(0, 26);
+          mobilePins.push({
+            number: mobilePins.length + 1,
+            x: clamp(((r.left + r.width / 2) / vw) * 100),
+            y: clamp(((r.top + r.height / 2) / vh) * 100),
+            label: `Small tap: ${lbl}`,
+            issue: `Touch box is ${Math.round(r.width)}x${Math.round(r.height)}px (< 44x44px target).`,
+            fix: "Add min-h-[44px] min-w-[44px] padding.",
+            selector: el.tagName.toLowerCase(),
+            severity: "warn",
+          });
+        }
+        if (horizontalOverflow) {
+          mobilePins.push({
+            number: mobilePins.length + 1,
+            x: 88,
+            y: 52,
+            label: "Mobile horizontal overflow",
+            issue: `Content extends ${Math.round(document.documentElement.scrollWidth - vw)}px wider than 390px viewport.`,
+            fix: "Add max-w-full overflow-x-clip and min-w-0.",
+            selector: "body",
+            severity: "bad",
+          });
+        }
+        return { horizontalOverflow, smallTapTargetCount, totalTapTargets: visibleTaps.length, smallTextNodes, mobilePins };
+      });
+
+      aToZAudit.mobilePins = mobileMetrics.mobilePins;
+
+      await mobilePage.evaluate(() => window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.35, 700), behavior: "instant" }));
+      await mobilePage.waitForTimeout(180);
+      images.mobilefolders = await mobilePage.screenshot({ type: "jpeg", quality: isRenderEnv ? 48 : 72, animations: "disabled", timeout: 3500 }).catch(() => images.mobile3);
+      await mobilePage.evaluate(() => window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.7, 1400), behavior: "instant" }));
+      await mobilePage.waitForTimeout(180);
+      images.mobilecase = await mobilePage.screenshot({ type: "jpeg", quality: isRenderEnv ? 48 : 72, animations: "disabled", timeout: 3500 }).catch(() => images.mobile3);
+
+      if (!isRenderEnv && Date.now() - startTime < 68000) {
+        try {
+          const axeM = await new AxeBuilder({ page: mobilePage }).options({ resultTypes: ["violations"] }).analyze();
+          axeMobileViolations = axeM.violations.length;
+          for (const v of axeM.violations.slice(0, 6)) {
+            mobileAxeSummary.push({ id: v.id, impact: v.impact || "moderate", description: v.help, nodes: v.nodes.length });
+          }
+        } catch {}
+      }
+    } catch {
+      images.mobile3 = images.mobile3 || images.desktop10;
+      images.mobilefolders = images.mobilefolders || images.mobile3;
+      images.mobilecase = images.mobilecase || images.mobile3;
     }
     await mobilePage.goto("about:blank").catch(() => {});
-    await mobileContext.close();
+    await mobileContext.close().catch(() => {});
     if (typeof global.gc === "function") {
       try { global.gc(); } catch {}
     }
@@ -3486,18 +3616,6 @@ app.post("/audit", async (req, res) => {
       rendered: buildModeData("rendered", "Loaded page", category, renderedSignals, "Link discovery", renderedSignals.directProjectLinks < 3 ? "Key details depend on in-page clicks rather than direct <a href> routes." : `After scripts execute, ${renderedSignals.directProjectLinks} navigable links and primary headings are exposed.`, aiDiscovery),
       interactive: buildModeData("interactive", "Interactive browser", category, interactiveSignals, "Shareability", "Navigating into primary links and scrolled sections surfaces the deepest context.", aiDiscovery),
     };
-
-    const fallbackResumeLink = await page
-      .evaluate(() => {
-        const links = Array.from(document.querySelectorAll("a[href]"));
-        const hit = links.find((a) => {
-          const txt = `${a.innerText || ""} ${a.getAttribute("aria-label") || ""} ${a.href}`;
-          return /\b(résumé|resume|curriculum)\b|\/cv(?:[/?#.]|$)|(?:resume|cv)[^/]*\.pdf/i.test(txt);
-        });
-        return hit?.href || "";
-      })
-      .catch(() => "");
-    if (fallbackResumeLink && !discoveredResumeUrl) discoveredResumeUrl = fallbackResumeLink;
 
     let resumeArtifacts = {
       found: false,
@@ -3662,7 +3780,9 @@ app.post("/audit", async (req, res) => {
       imagesBase64,
     });
   } catch (error) {
-    res.status(500).json({ error: error instanceof Error ? error.message : "Worker audit error" });
+    const errMsg = error instanceof Error ? error.message : "Worker audit error";
+    const statusCode = /blocked by cloudflare|captcha|bot protection/i.test(errMsg) ? 403 : 500;
+    res.status(statusCode).json({ error: errMsg });
   } finally {
     await browser?.close().catch(() => {});
   }

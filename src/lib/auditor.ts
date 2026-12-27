@@ -864,22 +864,23 @@ function buildModeData(
 
 async function extractFromPage(page: Page): Promise<{ html: string; signals: ExtractedFactsSignals }> {
   const payload = await page.evaluate(() => {
-    const readClean = (el: Element | null) => {
-      if (!el) return "";
-      const h = el as HTMLElement;
-      return (h.innerText || h.textContent || "").replace(/\s+/g, " ").trim();
-    };
     const html = document.documentElement.outerHTML || "";
     const title = document.title || "";
     const metaDesc =
       document.querySelector('meta[name="description"]')?.getAttribute("content") || "";
     const headings = Array.from(document.querySelectorAll("h1, h2, h3"))
-      .map((el) => readClean(el))
+      .map((el) => {
+        const h = el as HTMLElement;
+        return (h.innerText || h.textContent || "").replace(/\s+/g, " ").trim();
+      })
       .filter(Boolean);
-    const links = Array.from(document.querySelectorAll("a[href]")).map((a) => ({
-      href: a.getAttribute("href") || "",
-      text: readClean(a),
-    }));
+    const links = Array.from(document.querySelectorAll("a[href]")).map((a) => {
+      const el = a as HTMLElement;
+      return {
+        href: a.getAttribute("href") || "",
+        text: (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim(),
+      };
+    });
     const visibleText = document.body?.innerText || "";
     return { html, title, metaDesc, headings, links, visibleText };
   });
@@ -1029,7 +1030,7 @@ export async function runPlaywrightAudit(
     const noJsPage = await noJsContext.newPage();
     let noJsSignals: ExtractedFactsSignals;
     try {
-      await noJsPage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 6000 });
+      await noJsPage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 10000 });
       const res = await extractFromPage(noJsPage);
       noJsSignals = res.signals;
     } catch {
@@ -1049,6 +1050,28 @@ export async function runPlaywrightAudit(
       reducedMotion: "no-preference",
       acceptDownloads: true,
     });
+    const isServerlessRuntime = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+    const shouldBlockHeavyAsset = (reqUrl: string, rType: string) => {
+      if (rType === "media" || rType === "eventsource" || rType === "websocket") return true;
+      if (
+        rType === "script" &&
+        /(googletagmanager|google-analytics|hotjar|clarity\.ms|intercom|segment\.io|fullstory|mixpanel|doubleclick\.net|connect\.facebook\.net)/i.test(
+          reqUrl
+        )
+      ) {
+        return true;
+      }
+      return false;
+    };
+    if (isServerlessRuntime) {
+      await desktopContext.route("**/*", async (route) => {
+        const req = route.request();
+        if (shouldBlockHeavyAsset(req.url(), req.resourceType())) {
+          return route.abort().catch(() => {});
+        }
+        return route.continue().catch(() => {});
+      });
+    }
 
     let appliedCookieCount = 0;
     if (authConfig?.mode === "cookie" && authConfig.cookieHeader?.trim()) {
@@ -1237,11 +1260,44 @@ export async function runPlaywrightAudit(
     });
 
     const startTime = Date.now();
-    const docResponse = await page.goto(normalizedUrl, {
-      waitUntil: "domcontentloaded",
-      timeout: 25000,
-    });
+    let docResponse = null;
+    try {
+      docResponse = await page.goto(normalizedUrl, {
+        waitUntil: "domcontentloaded",
+        timeout: 38000,
+      });
+    } catch (gotoErr) {
+      const partialLen = await page
+        .evaluate(() => (document.body?.innerText || "").trim().length)
+        .catch(() => 0);
+      if (partialLen < 60) {
+        throw gotoErr;
+      }
+    }
     const docHeaders = docResponse?.headers() ?? {};
+    const docStatus = docResponse?.status() ?? 200;
+    const cfProbe = await page
+      .evaluate(() => ({
+        title: (document.title || "").trim(),
+        len: (document.body?.innerText || "").trim().length,
+        hasChallengeEl: Boolean(
+          document.querySelector(
+            "#cf-wrapper, #challenge-form, [name='cf-turnstile-response'], .g-recaptcha, .h-captcha"
+          )
+        ),
+      }))
+      .catch(() => ({ title: "", len: 0, hasChallengeEl: false }));
+    if (
+      (docStatus === 403 || docStatus === 503 || cfProbe.hasChallengeEl || /^just a moment/i.test(cfProbe.title)) &&
+      /just a moment|attention required.*cloudflare|verify you are human|checking your browser/i.test(
+        cfProbe.title
+      ) &&
+      cfProbe.len < 900
+    ) {
+      throw new Error(
+        `Blocked by Cloudflare / Website Bot Protection (HTTP ${docStatus || 403} challenge). SiteScope respects security walls and does not bypass CAPTCHAs.`
+      );
+    }
     const iframeCheck = detectIframeBlockFromHeaders({
       xFrameOptions: docHeaders["x-frame-options"],
       csp: docHeaders["content-security-policy"],
@@ -1753,22 +1809,6 @@ export async function runPlaywrightAudit(
           const seenKeys = new Map<string, number>();
           const vw = Math.max(320, window.innerWidth || 1440);
           const vh = Math.max(400, window.innerHeight || 900);
-          const clampPct = (n: number) => Math.max(0, Math.min(100, Math.round(n * 10) / 10));
-          const describeSelector = (node: HTMLElement): string => {
-            const tag = node.tagName.toLowerCase();
-            if (node.id) return `${tag}#${node.id.slice(0, 32)}`;
-            const appId = node.getAttribute("data-app-id") || node.getAttribute("data-app");
-            if (appId) return `${tag}[data-app-id="${appId.slice(0, 28)}"]`;
-            const aria = node.getAttribute("aria-label");
-            if (aria) return `${tag}[aria-label="${aria.slice(0, 28)}"]`;
-            const cls = String(node.className || "")
-              .trim()
-              .split(/\s+/)
-              .filter((c) => c && !/^data-/.test(c))
-              .slice(0, 2)
-              .join(".");
-            return cls ? `${tag}.${cls.slice(0, 38)}` : tag;
-          };
 
           for (const el of els) {
             if ((el as HTMLButtonElement).disabled) continue;
@@ -1813,7 +1853,8 @@ export async function runPlaywrightAudit(
             const displayLabel = label || href.slice(0, 40) || `Icon control #${rawItems.length + 1}`;
 
             if (
-              /^(skip|skip intro|accept cookies|close|close window|minimize|maximize|dismiss|trash|×|✕|□|–|—)$/i.test(displayLabel) ||
+              /^(skip|skip intro|accept cookies|accept all|close|close window|minimize|maximize|dismiss|trash|×|✕|□|–|—)$/i.test(displayLabel) ||
+              /^(?:dismiss|close|hide)\s+(?:announcement|banner|notice|alert|cookie|modal|popup)/i.test(displayLabel) ||
               el.classList.contains("window-control") ||
               /^skip to\b/i.test(displayLabel) ||
               /\b(sign out|log out|logout|delete account|unsubscribe)\b/i.test(displayLabel) ||
@@ -1875,16 +1916,35 @@ export async function runPlaywrightAudit(
             const stableKey = `${kind}:${displayLabel.toLowerCase().replace(/[^a-z0-9:/._-]+/g, "_").slice(0, 40)}:${href.replace(/[^a-z0-9:/._-]+/g, "_").slice(0, 40)}`;
             el.setAttribute("data-ss-probe", stableKey);
             const boundsPct = {
-              x: clampPct((r.left / vw) * 100),
-              y: clampPct((Math.max(0, r.top) / vh) * 100),
-              width: clampPct((r.width / vw) * 100),
-              height: clampPct((r.height / vh) * 100),
+              x: Math.max(0, Math.min(100, Math.round(((r.left / vw) * 100) * 10) / 10)),
+              y: Math.max(0, Math.min(100, Math.round(((Math.max(0, r.top) / vh) * 100) * 10) / 10)),
+              width: Math.max(0, Math.min(100, Math.round(((r.width / vw) * 100) * 10) / 10)),
+              height: Math.max(0, Math.min(100, Math.round(((r.height / vh) * 100) * 10) / 10)),
             };
+            const hitTarget = (el.closest("button, a[href], [role='button']") as HTMLElement | null) || el;
+            const hr = hitTarget.getBoundingClientRect();
             const hitboxPx = {
-              width: Math.round(r.width),
-              height: Math.round(r.height),
+              width: Math.round(Math.max(r.width, hr.width)),
+              height: Math.round(Math.max(r.height, hr.height)),
             };
-            const selector = describeSelector(el);
+            const elTag = el.tagName.toLowerCase();
+            const appIdSel = el.getAttribute("data-app-id") || el.getAttribute("data-app");
+            const ariaSelVal = el.getAttribute("aria-label");
+            const clsSelVal = String(el.className || "")
+              .trim()
+              .split(/\s+/)
+              .filter((c) => c && !/^data-/.test(c))
+              .slice(0, 2)
+              .join(".");
+            const selector = el.id
+              ? `${elTag}#${el.id.slice(0, 32)}`
+              : appIdSel
+                ? `${elTag}[data-app-id="${appIdSel.slice(0, 28)}"]`
+                : ariaSelVal
+                  ? `${elTag}[aria-label="${ariaSelVal.slice(0, 28)}"]`
+                  : clsSelVal
+                    ? `${elTag}.${clsSelVal.slice(0, 38)}`
+                    : elTag;
             rawItems.push({
               probeKey: stableKey,
               label: displayLabel,
@@ -1947,7 +2007,17 @@ export async function runPlaywrightAudit(
     const functionalButtons = allDiscovered.filter(
       (i) => i.kind === "button" && !i.isResume && !i.isPrimaryMode && !i.isUtility
     );
-    const routeQueue = allDiscovered.filter((i) => i.kind === "route" && !i.isResume).slice(0, isFullAtoZ ? 4 : 2);
+    const nonLegalRoutes = allDiscovered.filter(
+      (i) =>
+        i.kind === "route" &&
+        !i.isResume &&
+        !/\b(privacy|terms|cookie|legal|gdpr|disclaimer|sitemap)\b/i.test(`${i.label} ${i.href}`)
+    );
+    const routeQueue = (
+      nonLegalRoutes.length > 0
+        ? nonLegalRoutes
+        : allDiscovered.filter((i) => i.kind === "route" && !i.isResume)
+    ).slice(0, isFullAtoZ ? 5 : 2);
     const externalQueue = allDiscovered.filter((i) => i.kind === "external").slice(0, isFullAtoZ ? 5 : 2);
     const utilityQueue = allDiscovered.filter((i) => i.isUtility && !i.isResume && !i.isPrimaryMode);
 
@@ -2183,6 +2253,13 @@ export async function runPlaywrightAudit(
               .replace(/\s+/g, " ")
               .trim();
           const activeWins = document.querySelectorAll(".app-window").length;
+          const openMenus = Array.from(
+            document.querySelectorAll('[role="menu"], [role="listbox"], [data-state="open"], [aria-expanded="true"], nav ul ul, [class*="dropdown" i][class*="open" i]')
+          ).filter((m) => {
+            const mr = m.getBoundingClientRect();
+            const mst = window.getComputedStyle(m);
+            return mr.width > 40 && mr.height > 20 && mst.display !== "none" && mst.visibility !== "hidden" && parseFloat(mst.opacity || "1") > 0.1;
+          }).length;
           const closeBtns = Array.from(
             document.querySelectorAll('button[title*="close" i], button[aria-label*="close" i]')
           ).filter((b) => b.getBoundingClientRect().width > 0).length;
@@ -2193,6 +2270,7 @@ export async function runPlaywrightAudit(
             heads,
             activeTitle,
             dialogs: openDialogs.length + activeWins,
+            openMenus,
             closeBtns,
           };
         })
@@ -2220,27 +2298,13 @@ export async function runPlaywrightAudit(
         .catch(() => "");
       const popupPromise = desktopContext.waitForEvent("page", { timeout: 280 }).catch(() => null);
 
-      // Fast point-to-point Hover & Focus ring probe right before clicking
-      let hoverFeedback = false;
-      let focusVisible = false;
-      try {
-        const preStyle = await loc
-          .evaluate((el) => {
-            const s = window.getComputedStyle(el);
-            return {
-              cursor: s.cursor,
-              bg: s.backgroundColor,
-              color: s.color,
-              transform: s.transform,
-              shadow: s.boxShadow,
-              border: s.borderColor,
-              opacity: s.opacity,
-            };
-          }, undefined, { timeout: 250 })
-          .catch(() => null);
-        if (preStyle) {
-          await loc.hover({ timeout: 220, force: true }).catch(() => {});
-          const postHover = await loc
+      // Fast point-to-point Hover & Focus ring probe right before clicking (skip if budget nearly exhausted)
+      let hoverFeedback: boolean | undefined = undefined;
+      let focusVisible: boolean | undefined = undefined;
+      let hoverOpenedDropdown = false;
+      if (Date.now() < aToZDeadline - 3500) {
+        try {
+          const preStyle = await loc
             .evaluate((el) => {
               const s = window.getComputedStyle(el);
               return {
@@ -2254,26 +2318,58 @@ export async function runPlaywrightAudit(
               };
             }, undefined, { timeout: 220 })
             .catch(() => null);
-          if (postHover) {
-            hoverFeedback =
-              postHover.cursor === "pointer" ||
-              postHover.bg !== preStyle.bg ||
-              postHover.color !== preStyle.color ||
-              postHover.transform !== preStyle.transform ||
-              postHover.shadow !== preStyle.shadow ||
-              postHover.border !== preStyle.border ||
-              postHover.opacity !== preStyle.opacity;
+          if (preStyle) {
+            await loc.hover({ timeout: 200, force: true }).catch(() => {});
+            const postHover = await loc
+              .evaluate((el) => {
+                const s = window.getComputedStyle(el);
+                const openCount = Array.from(
+                  document.querySelectorAll('[role="menu"], [role="listbox"], [data-state="open"], [aria-expanded="true"], nav ul ul')
+                ).filter((m) => {
+                  const mr = m.getBoundingClientRect();
+                  const mst = window.getComputedStyle(m);
+                  return mr.width > 40 && mr.height > 20 && mst.display !== "none" && mst.visibility !== "hidden" && parseFloat(mst.opacity || "1") > 0.1;
+                }).length;
+                return {
+                  cursor: s.cursor,
+                  bg: s.backgroundColor,
+                  color: s.color,
+                  transform: s.transform,
+                  shadow: s.boxShadow,
+                  border: s.borderColor,
+                  opacity: s.opacity,
+                  openCount,
+                };
+              }, undefined, { timeout: 200 })
+              .catch(() => null);
+            if (postHover) {
+              hoverFeedback =
+                postHover.cursor === "pointer" ||
+                postHover.bg !== preStyle.bg ||
+                postHover.color !== preStyle.color ||
+                postHover.transform !== preStyle.transform ||
+                postHover.shadow !== preStyle.shadow ||
+                postHover.border !== preStyle.border ||
+                postHover.opacity !== preStyle.opacity;
+              if (postHover.openCount > (beforeSnap.openMenus || 0)) {
+                hoverOpenedDropdown = true;
+              }
+            }
+            focusVisible = await loc
+              .evaluate((el, baseShadow) => {
+                (el as HTMLElement).focus({ preventScroll: true });
+                const fs = window.getComputedStyle(el);
+                const hasOutline = fs.outlineStyle !== "none" && parseFloat(fs.outlineWidth || "0") >= 1;
+                return hasOutline || fs.boxShadow !== baseShadow;
+              }, preStyle.shadow, { timeout: 200 })
+              .catch(() => false);
+            if (hoverOpenedDropdown) {
+              await page.mouse.move(2, 2).catch(() => {});
+              await page.waitForTimeout(80);
+            }
           }
-          focusVisible = await loc
-            .evaluate((el, baseShadow) => {
-              (el as HTMLElement).focus({ preventScroll: true });
-              const fs = window.getComputedStyle(el);
-              const hasOutline = fs.outlineStyle !== "none" && parseFloat(fs.outlineWidth || "0") >= 1;
-              return hasOutline || fs.boxShadow !== baseShadow;
-            }, preStyle.shadow, { timeout: 220 })
-            .catch(() => false);
-        }
-      } catch {}
+        } catch {}
+      }
 
       const clickT0 = Date.now();
       let clickErr = "";
@@ -2424,6 +2520,13 @@ export async function runPlaywrightAudit(
               .trim();
           const activeWinText = (activeEl?.textContent || "").replace(/\s+/g, " ").trim();
           const activeWins = document.querySelectorAll(".app-window").length;
+          const openMenus = Array.from(
+            document.querySelectorAll('[role="menu"], [role="listbox"], [data-state="open"], [aria-expanded="true"], nav ul ul, [class*="dropdown" i][class*="open" i]')
+          ).filter((m) => {
+            const mr = m.getBoundingClientRect();
+            const mst = window.getComputedStyle(m);
+            return mr.width > 40 && mr.height > 20 && mst.display !== "none" && mst.visibility !== "hidden" && parseFloat(mst.opacity || "1") > 0.1;
+          }).length;
           const closeBtns = Array.from(
             document.querySelectorAll('button[title*="close" i], button[aria-label*="close" i]')
           ).filter((b) => b.getBoundingClientRect().width > 0).length;
@@ -2438,6 +2541,7 @@ export async function runPlaywrightAudit(
             activeTitle: activeTitle.slice(0, 70),
             activeWinText: activeWinText.slice(0, 2400),
             dialogs: openDialogs.length + activeWins,
+            openMenus,
             closeBtns,
           };
         })
@@ -2600,6 +2704,7 @@ export async function runPlaywrightAudit(
 
         const windowOpened =
           afterSnap.dialogs > beforeSnap.dialogs ||
+          (afterSnap.openMenus || 0) > (beforeSnap.openMenus || 0) ||
           afterSnap.closeBtns > beforeSnap.closeBtns ||
           (Boolean(afterSnap.activeTitle) && afterSnap.activeTitle !== beforeSnap.activeTitle);
         const modalVisualSig = `${afterSnap.url}::${item.label}::${afterSnap.activeTitle || ""}::${afterSnap.activeWinText.slice(0, 80)}`;
@@ -2610,10 +2715,12 @@ export async function runPlaywrightAudit(
           detail = `Switched to ${afterSnap.url.slice(0, 80)}${newHeading ? ` · "${newHeading.slice(0, 48)}"` : ""} (${afterSnap.len} chars)`;
           if (!journeyPages.includes(afterSnap.url)) journeyPages.push(afterSnap.url);
           itemImageKey = await recordAtoZScreenshot(`nav:${item.label}:${afterSnap.url}`);
-        } else if (windowOpened) {
+        } else if (windowOpened || hoverOpenedDropdown) {
           outcome = "opened_view";
           responsive = true;
-          detail = `Opened window (${afterSnap.activeTitle || newHeading || "interactive view"} · ${afterSnap.activeWinText.length || afterSnap.len} chars)`;
+          detail = hoverOpenedDropdown
+            ? `Opened dropdown/popover menu on hover (${afterSnap.openMenus || 1} active panel)`
+            : `Opened window (${afterSnap.activeTitle || newHeading || "interactive view"} · ${afterSnap.activeWinText.length || afterSnap.len} chars)`;
           if (!seenWindowSigs.has(modalVisualSig)) {
             seenWindowSigs.add(modalVisualSig);
             itemImageKey = await recordAtoZScreenshot(`dlg:${item.label}:${modalVisualSig}`);
@@ -2628,6 +2735,10 @@ export async function runPlaywrightAudit(
           outcome = "switched_state";
           responsive = true;
           detail = `Updated view (${newHeading?.slice(0, 48) || `${afterSnap.len} chars visible`})`;
+        } else if (beforeAriaSelected === "true") {
+          outcome = "switched_state";
+          responsive = true;
+          detail = "Active tab/slide already selected (aria-selected=true verified)";
         }
 
         if (responsive && !itemImageKey && !seenWindowSigs.has(modalVisualSig)) {
@@ -3542,9 +3653,8 @@ export async function runPlaywrightAudit(
       const lcpMs = w.__ssLcp && w.__ssLcp > 0 ? w.__ssLcp : fcpMs;
       const cls = w.__ssCls ? Math.round(w.__ssCls * 1000) / 1000 : 0;
 
-      const meta = (selector: string) =>
-        document.querySelector(selector)?.getAttribute("content")?.trim() || "";
-      const ogImgRaw = meta('meta[property="og:image"]');
+      const ogImgRaw =
+        document.querySelector('meta[property="og:image"]')?.getAttribute("content")?.trim() || "";
       let ogImage = ogImgRaw;
       if (ogImgRaw) {
         try {
@@ -3556,11 +3666,15 @@ export async function runPlaywrightAudit(
 
       const seoOg = {
         title: document.title?.trim() || "",
-        description: meta('meta[name="description"]'),
-        ogTitle: meta('meta[property="og:title"]'),
-        ogDescription: meta('meta[property="og:description"]'),
+        description:
+          document.querySelector('meta[name="description"]')?.getAttribute("content")?.trim() || "",
+        ogTitle:
+          document.querySelector('meta[property="og:title"]')?.getAttribute("content")?.trim() || "",
+        ogDescription:
+          document.querySelector('meta[property="og:description"]')?.getAttribute("content")?.trim() || "",
         ogImage,
-        twitterCard: meta('meta[name="twitter:card"]'),
+        twitterCard:
+          document.querySelector('meta[name="twitter:card"]')?.getAttribute("content")?.trim() || "",
         canonicalUrl:
           document
             .querySelector('link[rel="canonical"]')
@@ -3602,7 +3716,8 @@ export async function runPlaywrightAudit(
         100,
         Math.round((mainOrArticleTextLen / bodyTextLen) * 100)
       );
-      const metaRobots = meta('meta[name="robots"]');
+      const metaRobots =
+        document.querySelector('meta[name="robots"]')?.getAttribute("content")?.trim() || "";
       const clickableDivCount = document.querySelectorAll(
         'div[onclick], span[onclick], div[role="button"], span[role="button"]'
       ).length;
@@ -3721,16 +3836,6 @@ export async function runPlaywrightAudit(
       // Grounded bounding boxes (%) for pin placement accuracy
       const vw = window.innerWidth || 1440;
       const vh = window.innerHeight || 900;
-      const boxFor = (el: Element | null, role: string, label: string) => {
-        if (!el) return null;
-        const st = window.getComputedStyle(el);
-        if (st.display === "none" || st.visibility === "hidden" || st.opacity === "0") return null;
-        const r = el.getBoundingClientRect();
-        if (r.width < 10 || r.height < 10 || r.bottom < 0 || r.top > vh) return null;
-        const xPct = Math.max(6, Math.min(94, Math.round(((r.left + r.width / 2) / vw) * 100)));
-        const yPct = Math.max(6, Math.min(94, Math.round(((r.top + r.height / 2) / vh) * 100)));
-        return { role, label: label.slice(0, 40), xPct, yPct };
-      };
 
       const visualHeadingEl =
         Array.from(document.querySelectorAll('h1, h2, h3, [role="heading"]')).find((el) => {
@@ -3742,36 +3847,54 @@ export async function runPlaywrightAudit(
         document.querySelector('[role="tablist"] button, [role="tablist"] a, aside button, aside a, .dock-item, header nav a, header nav button, nav a, nav button') ||
         document.querySelector("header a, header button");
 
-      const elementBoxes = [
-        boxFor(
-          visualHeadingEl,
-          "h1",
-          ((visualHeadingEl as HTMLElement | null)?.innerText || visualHeadingEl?.textContent || "")
-            .replace(/\s+/g, " ")
-            .trim() || "Primary heading"
-        ),
-        boxFor(
-          interactiveEls.find((el) => {
-            const r = el.getBoundingClientRect();
-            return r.width > 40 && r.height > 20 && r.top > 80 && r.top < vh - 40;
-          }) || null,
-          "cta",
-          aboveFoldCtaLabels[0] || "Primary CTA"
-        ),
-        boxFor(
-          navTargetEl,
-          "nav",
-          ((navTargetEl as HTMLElement | null)?.innerText ||
-            navTargetEl?.getAttribute?.("aria-label") ||
-            "Navigation / Dock").replace(/\s+/g, " ").trim()
-        ),
-        boxFor(
-          document.querySelector("main article, main section:nth-of-type(2), .card, [data-card]") ||
+      const elementBoxSpecs: Array<{ el: Element | null; role: string; label: string }> = [
+        {
+          el: visualHeadingEl,
+          role: "h1",
+          label:
+            ((visualHeadingEl as HTMLElement | null)?.innerText || visualHeadingEl?.textContent || "")
+              .replace(/\s+/g, " ")
+              .trim() || "Primary heading",
+        },
+        {
+          el:
+            interactiveEls.find((el) => {
+              const r = el.getBoundingClientRect();
+              return r.width > 40 && r.height > 20 && r.top > 80 && r.top < vh - 40;
+            }) || null,
+          role: "cta",
+          label: aboveFoldCtaLabels[0] || "Primary CTA",
+        },
+        {
+          el: navTargetEl,
+          role: "nav",
+          label:
+            ((navTargetEl as HTMLElement | null)?.innerText ||
+              navTargetEl?.getAttribute?.("aria-label") ||
+              "Navigation / Dock").replace(/\s+/g, " ").trim(),
+        },
+        {
+          el:
+            document.querySelector("main article, main section:nth-of-type(2), .card, [data-card]") ||
             document.querySelector(".app-window.active, main"),
-          "featured",
-          "Featured content region"
-        ),
-      ].filter((b): b is { role: string; label: string; xPct: number; yPct: number } => Boolean(b));
+          role: "featured",
+          label: "Featured content region",
+        },
+      ];
+      const elementBoxes: Array<{ role: string; label: string; xPct: number; yPct: number }> = [];
+      for (const spec of elementBoxSpecs) {
+        if (!spec.el) continue;
+        const st = window.getComputedStyle(spec.el);
+        if (st.display === "none" || st.visibility === "hidden" || st.opacity === "0") continue;
+        const r = spec.el.getBoundingClientRect();
+        if (r.width < 10 || r.height < 10 || r.bottom < 0 || r.top > vh) continue;
+        elementBoxes.push({
+          role: spec.role,
+          label: spec.label.slice(0, 40),
+          xPct: Math.max(6, Math.min(94, Math.round(((r.left + r.width / 2) / vw) * 100))),
+          yPct: Math.max(6, Math.min(94, Math.round(((r.top + r.height / 2) / vh) * 100))),
+        });
+      }
 
       return {
         webVitals: { ttfbMs, fcpMs, lcpMs, cls },
@@ -3963,6 +4086,18 @@ export async function runPlaywrightAudit(
     } catch {
       // ignore if CSP blocks axe script injection
     }
+    const fallbackLink = await page
+      .evaluate(() => {
+        const links = Array.from(document.querySelectorAll("a[href]")) as HTMLAnchorElement[];
+        const hit = links.find((a) => {
+          const txt = `${a.innerText || ""} ${a.getAttribute("aria-label") || ""} ${a.href}`;
+          return /\b(résumé|resume|curriculum)\b|\/cv(?:[/?#.]|$)|(?:resume|cv)[^/]*\.pdf/i.test(txt);
+        });
+        return hit?.href || "";
+      })
+      .catch(() => "");
+    if (fallbackLink && !discoveredResumeUrl) discoveredResumeUrl = fallbackLink;
+
     await desktopContext.close();
 
     // 3. Mobile 390x844 context (with realistic 4x CPU throttling probe + synced auth state)
@@ -3971,6 +4106,13 @@ export async function runPlaywrightAudit(
       viewport: { width: 390, height: 844 },
       hasTouch: true,
       isMobile: true,
+    });
+    await mobileContext.route("**/*", async (route) => {
+      const req = route.request();
+      if (shouldBlockHeavyAsset(req.url(), req.resourceType())) {
+        return route.abort().catch(() => {});
+      }
+      return route.continue().catch(() => {});
     });
     if (desktopCookiesAfterLogin.length > 0) {
       await mobileContext.addCookies(desktopCookiesAfterLogin).catch(() => {});
@@ -4025,158 +4167,171 @@ export async function runPlaywrightAudit(
       }
     });
     const mobileStart = Date.now();
-    await mobilePage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 14000 });
-    await mobilePage.waitForLoadState("networkidle", { timeout: 1200 }).catch(() => {});
-    const mobileElapsedMs = Date.now() - mobileStart;
-    const throttledMobileLcpMs = await mobilePage
-      .evaluate((fallbackMs) => {
-        const w = window as unknown as { __ssMobileLcp?: number };
-        const fcp = performance
-          .getEntriesByType("paint")
-          .find((p) => p.name === "first-contentful-paint");
-        return (w.__ssMobileLcp && w.__ssMobileLcp > 0 ? w.__ssMobileLcp : Math.round(fcp?.startTime || 0)) || fallbackMs;
-      }, mobileElapsedMs)
-      .catch(() => mobileElapsedMs);
-    images.mobile3 = await mobilePage
-      .screenshot({ type: "jpeg", quality: 78, animations: "disabled", timeout: 3500 })
-      .catch(() => images.desktop10);
-
-    const mobileAudit = await mobilePage.evaluate(() => {
-      const horizontalOverflow =
-        document.documentElement.scrollWidth > window.innerWidth + 4;
-      const tapTargets = Array.from(
-        document.querySelectorAll('a, button, [role="button"], input[type="submit"]')
-      ) as HTMLElement[];
-      const visibleTaps = tapTargets.filter((el) => {
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0 && r.top >= 0 && r.top < 1600;
-      });
-      const smallTapTargetCount = visibleTaps.filter((el) => {
-        const r = el.getBoundingClientRect();
-        return r.width < 44 || r.height < 44;
-      }).length;
-
-      const textEls = Array.from(document.querySelectorAll("p, li, span, a")) as HTMLElement[];
-      const smallTextNodes = textEls.filter((el) => {
-        const r = el.getBoundingClientRect();
-        if (r.width === 0 || r.height === 0 || (el.innerText || "").trim().length < 4) {
-          return false;
-        }
-        const fs = parseFloat(window.getComputedStyle(el).fontSize) || 16;
-        return fs < 13;
-      }).length;
-
-      // Capture exact Mobile Pin-to-Pin coordinates on opening 844px mobile screen
-      const vw = Math.max(320, window.innerWidth || 390);
-      const vh = Math.max(400, window.innerHeight || 844);
-      const clamp = (n: number) => Math.max(5, Math.min(95, Math.round(n)));
-      const mobilePins: MobilePinPoint[] = [];
-
-      const h1 = document.querySelector("h1, h2") as HTMLElement | null;
-      if (h1) {
-        const hr = h1.getBoundingClientRect();
-        if (hr.width > 0 && hr.top < vh) {
-          mobilePins.push({
-            number: mobilePins.length + 1,
-            x: clamp(((hr.left + hr.width / 2) / vw) * 100),
-            y: clamp(((Math.max(12, hr.top) + Math.min(hr.height, 80) / 2) / vh) * 100),
-            label: "Mobile headline framing",
-            issue:
-              hr.right > vw + 2
-                ? "Headline clips past 390px mobile width."
-                : `Mobile headline renders cleanly (${Math.round(parseFloat(window.getComputedStyle(h1).fontSize || "24"))}px).`,
-            fix: hr.right > vw + 2 ? "Clamp font size (`clamp(1.6rem, 6vw, 3rem)`) and add `break-words`." : "Keep above-the-fold headline concise (<= 2 lines on mobile).",
-            selector: h1.tagName.toLowerCase(),
-            severity: hr.right > vw + 2 ? "bad" : "ok",
-          });
-        }
-      }
-
-      const smallSample = visibleTaps
-        .filter((el) => {
-          const r = el.getBoundingClientRect();
-          return r.top < vh && (r.width < 44 || r.height < 44);
-        })
-        .slice(0, 3);
-      for (const el of smallSample) {
-        const r = el.getBoundingClientRect();
-        const lbl = ((el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || "Tap control").trim()).slice(0, 26);
-        mobilePins.push({
-          number: mobilePins.length + 1,
-          x: clamp(((r.left + r.width / 2) / vw) * 100),
-          y: clamp(((r.top + r.height / 2) / vh) * 100),
-          label: `Small tap: ${lbl}`,
-          issue: `Touch box is ${Math.round(r.width)}×${Math.round(r.height)}px (below Apple/Google 44×44px target).`,
-          fix: "Add `min-h-[44px] min-w-[44px]` padding so thumbs tap comfortably.",
-          selector: el.tagName.toLowerCase(),
-          severity: "warn",
-        });
-      }
-
-      if (horizontalOverflow) {
-        const overflowEl = Array.from(document.querySelectorAll("body *")).find((el) => {
-          const r = (el as HTMLElement).getBoundingClientRect();
-          return r.width > 0 && r.right > vw + 6;
-        }) as HTMLElement | undefined;
-        const or = overflowEl?.getBoundingClientRect();
-        mobilePins.push({
-          number: mobilePins.length + 1,
-          x: 88,
-          y: or ? clamp(((Math.max(20, or.top) + 20) / vh) * 100) : 52,
-          label: "Mobile horizontal overflow",
-          issue: `Content extends ${Math.round(document.documentElement.scrollWidth - vw)}px wider than the 390px viewport.`,
-          fix: "Add `max-w-full overflow-x-clip` and `min-w-0` on flex/grid containers.",
-          selector: overflowEl ? overflowEl.tagName.toLowerCase() : "body",
-          severity: "bad",
-        });
-      }
-
-      return {
-        horizontalOverflow,
-        smallTapTargetCount,
-        totalTapTargets: visibleTaps.length,
-        smallTextNodes,
-        mobilePins,
-      };
-    });
-
-    aToZAudit.mobilePins = mobileAudit.mobilePins;
-
-    const horizontalOverflowMobile = mobileAudit.horizontalOverflow;
-
-    await mobilePage.evaluate(() => {
-      window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.35, 700), behavior: "instant" });
-    });
-    await mobilePage.waitForTimeout(220);
-    images.mobilefolders = await mobilePage
-      .screenshot({ type: "jpeg", quality: 74, animations: "disabled", timeout: 3500 })
-      .catch(() => images.mobile3);
-
-    await mobilePage.evaluate(() => {
-      window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.7, 1400), behavior: "instant" });
-    });
-    await mobilePage.waitForTimeout(220);
-    images.mobilecase = await mobilePage
-      .screenshot({ type: "jpeg", quality: 74, animations: "disabled", timeout: 3500 })
-      .catch(() => images.mobile3);
-
+    let throttledMobileLcpMs = loadTimeMs;
+    let mobileAudit: MobileUxMetrics & { mobilePins: MobilePinPoint[] } = {
+      horizontalOverflow: false,
+      smallTapTargetCount: 0,
+      totalTapTargets: Math.max(1, aToZAudit.testedCount),
+      smallTextNodes: 0,
+      mobilePins: [],
+    };
     let axeMobileViolations = 0;
     const mobileAxeSummary: AxeViolationSummary[] = [];
+
     try {
-      const axeMobile = await new AxeBuilder({ page: mobilePage }).analyze();
-      axeMobileViolations = axeMobile.violations.length;
-      for (const v of axeMobile.violations.slice(0, 6)) {
-        mobileAxeSummary.push({
-          id: v.id,
-          impact: v.impact || "moderate",
-          description: v.help,
-          nodes: v.nodes.length,
+      await mobilePage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
+      await mobilePage.waitForLoadState("networkidle", { timeout: 1500 }).catch(() => {});
+      const mobileElapsedMs = Date.now() - mobileStart;
+      throttledMobileLcpMs = await mobilePage
+        .evaluate((fallbackMs) => {
+          const w = window as unknown as { __ssMobileLcp?: number };
+          const fcp = performance
+            .getEntriesByType("paint")
+            .find((p) => p.name === "first-contentful-paint");
+          return (w.__ssMobileLcp && w.__ssMobileLcp > 0 ? w.__ssMobileLcp : Math.round(fcp?.startTime || 0)) || fallbackMs;
+        }, mobileElapsedMs)
+        .catch(() => mobileElapsedMs);
+      images.mobile3 = await mobilePage
+        .screenshot({ type: "jpeg", quality: 78, animations: "disabled", timeout: 4000 })
+        .catch(() => images.desktop10);
+
+      mobileAudit = await mobilePage.evaluate(() => {
+        const horizontalOverflow =
+          document.documentElement.scrollWidth > window.innerWidth + 4;
+        const tapTargets = Array.from(
+          document.querySelectorAll('a, button, [role="button"], input[type="submit"]')
+        ) as HTMLElement[];
+        const visibleTaps = tapTargets.filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && r.top >= 0 && r.top < 1600;
         });
+        const smallTapTargetCount = visibleTaps.filter((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width < 44 || r.height < 44;
+        }).length;
+
+        const textEls = Array.from(document.querySelectorAll("p, li, span, a")) as HTMLElement[];
+        const smallTextNodes = textEls.filter((el) => {
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0 || (el.innerText || "").trim().length < 4) {
+            return false;
+          }
+          const fs = parseFloat(window.getComputedStyle(el).fontSize) || 16;
+          return fs < 13;
+        }).length;
+
+        // Capture exact Mobile Pin-to-Pin coordinates on opening 844px mobile screen
+        const vw = Math.max(320, window.innerWidth || 390);
+        const vh = Math.max(400, window.innerHeight || 844);
+        const mobilePins: MobilePinPoint[] = [];
+
+        const h1 = document.querySelector("h1, h2") as HTMLElement | null;
+        if (h1) {
+          const hr = h1.getBoundingClientRect();
+          if (hr.width > 0 && hr.top < vh) {
+            mobilePins.push({
+              number: mobilePins.length + 1,
+              x: Math.max(5, Math.min(95, Math.round(((hr.left + hr.width / 2) / vw) * 100))),
+              y: Math.max(5, Math.min(95, Math.round(((Math.max(12, hr.top) + Math.min(hr.height, 80) / 2) / vh) * 100))),
+              label: "Mobile headline framing",
+              issue:
+                hr.right > vw + 2
+                  ? "Headline clips past 390px mobile width."
+                  : `Mobile headline renders cleanly (${Math.round(parseFloat(window.getComputedStyle(h1).fontSize || "24"))}px).`,
+              fix: hr.right > vw + 2 ? "Clamp font size (`clamp(1.6rem, 6vw, 3rem)`) and add `break-words`." : "Keep above-the-fold headline concise (<= 2 lines on mobile).",
+              selector: h1.tagName.toLowerCase(),
+              severity: hr.right > vw + 2 ? "bad" : "ok",
+            });
+          }
+        }
+
+        const smallSample = visibleTaps
+          .filter((el) => {
+            const r = el.getBoundingClientRect();
+            return r.top < vh && (r.width < 44 || r.height < 44);
+          })
+          .slice(0, 3);
+        for (const el of smallSample) {
+          const r = el.getBoundingClientRect();
+          const lbl = ((el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || "Tap control").trim()).slice(0, 26);
+          mobilePins.push({
+            number: mobilePins.length + 1,
+            x: Math.max(5, Math.min(95, Math.round(((r.left + r.width / 2) / vw) * 100))),
+            y: Math.max(5, Math.min(95, Math.round(((r.top + r.height / 2) / vh) * 100))),
+            label: `Small tap: ${lbl}`,
+            issue: `Touch box is ${Math.round(r.width)}×${Math.round(r.height)}px (below Apple/Google 44×44px target).`,
+            fix: "Add `min-h-[44px] min-w-[44px]` padding so thumbs tap comfortably.",
+            selector: el.tagName.toLowerCase(),
+            severity: "warn",
+          });
+        }
+
+        if (horizontalOverflow) {
+          const overflowEl = Array.from(document.querySelectorAll("body *")).find((el) => {
+            const r = (el as HTMLElement).getBoundingClientRect();
+            return r.width > 0 && r.right > vw + 6;
+          }) as HTMLElement | undefined;
+          const or = overflowEl?.getBoundingClientRect();
+          mobilePins.push({
+            number: mobilePins.length + 1,
+            x: 88,
+            y: or ? Math.max(5, Math.min(95, Math.round(((Math.max(20, or.top) + 20) / vh) * 100))) : 52,
+            label: "Mobile horizontal overflow",
+            issue: `Content extends ${Math.round(document.documentElement.scrollWidth - vw)}px wider than the 390px viewport.`,
+            fix: "Add `max-w-full overflow-x-clip` and `min-w-0` on flex/grid containers.",
+            selector: overflowEl ? overflowEl.tagName.toLowerCase() : "body",
+            severity: "bad",
+          });
+        }
+
+        return {
+          horizontalOverflow,
+          smallTapTargetCount,
+          totalTapTargets: visibleTaps.length,
+          smallTextNodes,
+          mobilePins,
+        };
+      });
+
+      aToZAudit.mobilePins = mobileAudit.mobilePins;
+
+      await mobilePage.evaluate(() => {
+        window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.35, 700), behavior: "instant" });
+      });
+      await mobilePage.waitForTimeout(220);
+      images.mobilefolders = await mobilePage
+        .screenshot({ type: "jpeg", quality: 74, animations: "disabled", timeout: 3500 })
+        .catch(() => images.mobile3);
+
+      await mobilePage.evaluate(() => {
+        window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.7, 1400), behavior: "instant" });
+      });
+      await mobilePage.waitForTimeout(220);
+      images.mobilecase = await mobilePage
+        .screenshot({ type: "jpeg", quality: 74, animations: "disabled", timeout: 3500 })
+        .catch(() => images.mobile3);
+
+      try {
+        const axeMobile = await new AxeBuilder({ page: mobilePage }).analyze();
+        axeMobileViolations = axeMobile.violations.length;
+        for (const v of axeMobile.violations.slice(0, 6)) {
+          mobileAxeSummary.push({
+            id: v.id,
+            impact: v.impact || "moderate",
+            description: v.help,
+            nodes: v.nodes.length,
+          });
+        }
+      } catch {
+        // ignore
       }
     } catch {
-      // ignore
+      images.mobile3 = images.mobile3 || images.desktop10;
+      images.mobilefolders = images.mobilefolders || images.mobile3;
+      images.mobilecase = images.mobilecase || images.mobile3;
     }
-    await mobileContext.close();
+    const horizontalOverflowMobile = mobileAudit.horizontalOverflow;
+    await mobileContext.close().catch(() => {});
 
     // Build 4-mode AI readability data
     const modes: Record<AgentModeKey, AgentModeData> = {
@@ -4223,18 +4378,6 @@ export async function runPlaywrightAudit(
         aiDiscovery
       ),
     };
-
-      const fallbackLink = await page
-        .evaluate(() => {
-          const links = Array.from(document.querySelectorAll("a[href]")) as HTMLAnchorElement[];
-          const hit = links.find((a) => {
-            const txt = `${a.innerText || ""} ${a.getAttribute("aria-label") || ""} ${a.href}`;
-            return /\b(résumé|resume|curriculum)\b|\/cv(?:[/?#.]|$)|(?:resume|cv)[^/]*\.pdf/i.test(txt);
-          });
-          return hit?.href || "";
-        })
-        .catch(() => "");
-      if (fallbackLink && !discoveredResumeUrl) discoveredResumeUrl = fallbackLink;
 
       let resumeArtifacts: ResumeArtifacts = {
         found: false,
