@@ -450,7 +450,13 @@ function buildHeuristicCritique(
         linkHealth.brokenLinks.length > 0
           ? `Broken link detected (${linkHealth.brokenLinks[0].url} → HTTP ${linkHealth.brokenLinks[0].status}).`
           : aToZ
-            ? `Tested ${aToZ.testedCount} interactive apps, tabs & buttons: ${aToZ.workingCount} opened/switched cleanly${aToZ.noOpCount > 0 ? `, ${aToZ.noOpCount} unresponsive` : ""}.`
+            ? (() => {
+                const appsOpened = aToZ.items
+                  .filter((i) => i.outcome === "opened_view" || i.outcome === "navigated")
+                  .map((i) => i.label)
+                  .slice(0, 6);
+                return `Tested ${aToZ.testedCount} interactive apps, tabs & modes (${aToZ.workingCount} responsive${appsOpened.length ? `, verified: ${appsOpened.join(", ")}` : ""}${aToZ.noOpCount > 0 ? `, ${aToZ.noOpCount} unresponsive` : ""}).`;
+              })()
             : `${renderedSignals.directProjectLinks} direct <a href> routes guide visitors deeper.`,
       mobileGrade: mobileMetrics.smallTapTargetCount <= 3 ? 2 : 1,
       mobileNote:
@@ -654,7 +660,7 @@ Measured telemetry (CITE REAL NUMBERS, TEXT & SELECTORS):
 - Web Vitals: TTFB=${artifacts.webVitals.ttfbMs}ms, FCP=${artifacts.webVitals.fcpMs}ms, LCP=${artifacts.webVitals.lcpMs}ms, CLS=${artifacts.webVitals.cls}
 - Arrival hydration delta: 1s early text=${artifacts.earlyTextLength} chars -> settled=${artifacts.renderedSignals.textLength} chars
 - Typography & Desktop UX: H1="${artifacts.renderedSignals.h1}" (${artifacts.uxSignals.h1FontSizePx}px), Body=${artifacts.uxSignals.bodyFontSizePx}px (Ratio ${artifacts.uxSignals.h1BodyRatio}x), Visual Largest Heading="${artifacts.uxSignals.visualHeadingText || artifacts.renderedSignals.h1}" (${artifacts.uxSignals.visualHeadingPx || artifacts.uxSignals.h1FontSizePx}px, Ratio ${artifacts.uxSignals.visualHeadingRatio || artifacts.uxSignals.h1BodyRatio}x), Has Existing Subtitle=${Boolean(artifacts.uxSignals.hasHeroSubtitle)} (${JSON.stringify(artifacts.uxSignals.heroSubtitleSample || "")}), above-fold CTAs=${artifacts.uxSignals.aboveFoldCtaCount} (${JSON.stringify(artifacts.uxSignals.aboveFoldCtaLabels)})
-- Interactive A-to-Z App/Tab/Button Crawl: ${artifacts.aToZAudit ? `mode=${artifacts.aToZAudit.mode}, discovered=${artifacts.aToZAudit.discoveredCount}, tested=${artifacts.aToZAudit.testedCount} (apps=${artifacts.aToZAudit.appsTested}, tabs=${artifacts.aToZAudit.tabsTested}, buttons=${artifacts.aToZAudit.buttonsTested}, routes=${artifacts.aToZAudit.routesTested}), working=${artifacts.aToZAudit.workingCount}, noOp=${artifacts.aToZAudit.noOpCount}, errors=${artifacts.aToZAudit.errorCount}, sample=${JSON.stringify(artifacts.aToZAudit.items.slice(0, 10).map((i) => `${i.kind}:${i.label}->${i.outcome}`))}` : "not run"}
+- Interactive A-to-Z App/Tab/Button Crawl: ${artifacts.aToZAudit ? `mode=${artifacts.aToZAudit.mode}, discovered=${artifacts.aToZAudit.discoveredCount}, tested=${artifacts.aToZAudit.testedCount} (apps=${artifacts.aToZAudit.appsTested}, tabs=${artifacts.aToZAudit.tabsTested}, buttons=${artifacts.aToZAudit.buttonsTested}, routes=${artifacts.aToZAudit.routesTested}), working=${artifacts.aToZAudit.workingCount}, noOp=${artifacts.aToZAudit.noOpCount}, errors=${artifacts.aToZAudit.errorCount}, controls=${JSON.stringify(artifacts.aToZAudit.items.slice(0, 26).map((i) => ({ kind: i.kind, label: i.label, outcome: i.outcome, detail: i.detail.slice(0, 75), ...(i.urlAfter ? { urlAfter: i.urlAfter } : {}) })))}, extractedAppAndModeText=${JSON.stringify((artifacts.aToZAudit.discoveredAppTextSample || "").slice(0, 1400))}` : "not run"}
 - Extracted Résumé / CV & Skills text (${artifacts.resumeArtifacts?.source ?? "portfolio_fallback"}): ${(artifacts.resumeArtifacts?.text || artifacts.interactiveSignals.textSample).slice(0, 1800)}
 - Mobile (390x844) UX: overflow=${artifacts.horizontalOverflowMobile}, smallTapTargets(<44px)=${artifacts.mobileMetrics.smallTapTargetCount}/${artifacts.mobileMetrics.totalTapTargets}, smallText(<13px)=${artifacts.mobileMetrics.smallTextNodes}
 - Grounded DOM bounding-box coordinates (% x/y on Desktop 1440x900): ${JSON.stringify(artifacts.elementBoxes)}
@@ -684,7 +690,7 @@ Scoring anchors (BE CONSISTENT AND FAIR across Desktop & Mobile):
 Critical grounding rules:
 - Use the attached screenshots as visual truth for layout, spacing, and typography. NEVER claim missing word spaces when the screenshot shows normal spaces.
 - Respect creative/OS/card layouts: if Has Existing Subtitle=true OR Visual Largest Heading is larger than H1, do NOT ask the user to add a subtitle beside their name badge or invent a generic slogan; acknowledge the existing visual headline and bio/subtitle and only recommend moving the semantic <h1> tag if needed.
-- Reference what actually opened or failed during the Interactive A-to-Z crawl (apps, tabs, folders, buttons).
+- Reference what actually opened or failed during the Interactive A-to-Z crawl (dock/workspace apps, tabs, folders, buttons, and alternate views/modes such as Recruiter Brief or ?mode=recruiter). Explicitly evaluate both the main interactive site and those opened apps/alternate views in your design notes and rubric notes.
 - Only cite contrast failures if axe-core reports a contrast violation (${artifacts.axeDesktopViolations} desktop / ${artifacts.axeMobileViolations} mobile axe findings currently). If axe contrast issues are 0, focus your critique on information hierarchy, conversion clarity, proof, or interactive UX instead of inventing WCAG AAA or contrast nitpicks.
 - In codeFix snippets, write standard concrete CSS/HTML/ARIA properties—NEVER invent unverified CSS variables like var(--color-ink).
 - Only include rewriteBefore/rewriteAfter when proposing a genuinely stronger headline or CTA message—never for minor punctuation/spacing tweaks.

@@ -41,7 +41,7 @@ async function tryRenderWorkerAudit(
         ...(authConfig ? { authConfig } : {}),
         ...(resumeInput?.resumeUrl || resumeInput?.resumeText ? { resumeInput } : {}),
       }),
-      signal: AbortSignal.timeout(150000),
+      signal: AbortSignal.timeout(185000),
     });
     if (!res.ok) return null;
 
