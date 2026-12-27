@@ -103,6 +103,165 @@ function buildMarkdownReport(report: ReportData): string {
   return lines.join("\n");
 }
 
+interface ArrivalAssessment {
+  status: "good" | "needs_work" | "bad";
+  badge: string;
+  why: string;
+  whatToImprove: string[];
+  howToFix: string[];
+}
+
+function evaluateArrivalStepAssessment(params: {
+  deviceKey: "desktop" | "skip" | "mobile";
+  step: { label: string; time: string; title: string; caption: string };
+  report: ReportData;
+}): ArrivalAssessment {
+  const { deviceKey, step, report } = params;
+  const vitals = report.diagnostics.webVitals;
+  const lcpMs = vitals?.lcpMs ?? report.diagnostics.loadTimeMs ?? 0;
+  const cls = vitals?.cls ?? 0;
+  const mobile = report.diagnostics.mobileMetrics;
+  const rawScore = report.agents.modes.raw.score;
+  const hasIntroGate =
+    /intro|splash|overlay|skip/i.test(`${step.title} ${step.caption}`) &&
+    !/without intro|no intro|no blocking/i.test(`${step.title} ${step.caption}`);
+
+  if (deviceKey === "mobile") {
+    const mobLcp =
+      report.diagnostics.runtimeHealth?.throttledMobileLcpMs ?? lcpMs;
+    const overflow = Boolean(mobile?.horizontalOverflow);
+    const smallTaps = mobile?.smallTapTargetCount ?? 0;
+
+    if (overflow || mobLcp > 4200 || smallTaps > 6) {
+      return {
+        status: mobLcp > 4500 || overflow ? "bad" : "needs_work",
+        badge: mobLcp > 4500 || overflow ? "BAD · FIX NEEDED ✕" : "NEEDS WORK ⚠",
+        why: overflow
+          ? `Content overflows horizontally on a 390px mobile screen and took ${mobLcp}ms to reach main paint, causing awkward side-scrolling or slow arrival.`
+          : `Mobile first-paint took ${mobLcp}ms with ${smallTaps} small touch target(s) (<44px), which slows thumb navigation on phones.`,
+        whatToImprove: [
+          ...(mobLcp > 2500 ? [`Cut mobile LCP from ${mobLcp}ms down below 2,500ms.`] : []),
+          ...(smallTaps > 3 ? [`Enlarge ${smallTaps} mobile buttons/links to at least 44×44px.`] : []),
+          ...(overflow ? ["Eliminate horizontal overflow at 390px viewport width."] : []),
+        ],
+        howToFix: [
+          "Server-render the primary headline and summary before client hydration and defer non-critical scripts/iframes.",
+          "Add `min-h-[44px] px-4` to dock/toolbar buttons and constrain wide wrappers with `max-w-full overflow-x-clip`.",
+        ],
+      };
+    }
+
+    return {
+      status: "good",
+      badge: "GOOD · MOBILE READY ✓",
+      why: `Mobile viewport stacks without horizontal overflow and keeps touch friction low (${smallTaps} small tap targets, ${mobLcp}ms paint).`,
+      whatToImprove:
+        mobLcp > 2200
+          ? [`Optional: Trim mobile LCP (${mobLcp}ms) closer to 1,800ms on 4G connections.`]
+          : ["Maintain responsive layout and 44×44px touch targets across new features."],
+      howToFix: [
+        "Lazy-load below-the-fold screenshots (`loading=\"lazy\"`) and compress hero images as WebP/AVIF.",
+      ],
+    };
+  }
+
+  if (deviceKey === "skip") {
+    if (hasIntroGate) {
+      return {
+        status: "needs_work",
+        badge: "NEEDS WORK · INTRO GATE ⚠",
+        why: "Visitors hit a splash/intro overlay before reading your actual work, adding friction and extra clicks on first arrival.",
+        whatToImprove: [
+          "Show core headline, role summary, and primary CTA immediately without requiring a Skip click.",
+        ],
+        howToFix: [
+          "Replace blocking boot/splash modals with an immediate hero view or an optional non-blocking entrance animation (<400ms).",
+        ],
+      };
+    }
+
+    if (lcpMs > 3000) {
+      return {
+        status: "needs_work",
+        badge: `GOOD ENTRY · SLOW LOAD (${lcpMs}ms) ⚠`,
+        why: `No intro modal blocks visitors (good!), but initial main content still took ${lcpMs}ms to paint — recruiters often drop off if a page feels slow past 3 seconds.`,
+        whatToImprove: [
+          `Reduce desktop LCP from ${lcpMs}ms to under 2,500ms while preserving direct entry.`,
+          ...(rawScore <= 3 ? [`Expose hero copy in initial HTML (currently ${rawScore}/9 raw signals).`] : []),
+        ],
+        howToFix: [
+          "Preload critical fonts/background art (`<link rel=\"preload\">`), inline initial hero copy via SSR/SSG, and defer heavy app modals/iframes until clicked.",
+        ],
+      };
+    }
+
+    return {
+      status: "good",
+      badge: "GOOD · DIRECT ENTRY ✓",
+      why: `Visitors enter straight into readable content in ${lcpMs}ms without any blocking splash overlay.`,
+      whatToImprove: [
+        "Keep above-the-fold headline, CTA, and navigation immediately interactive on arrival.",
+      ],
+      howToFix: [
+        "Continue avoiding mandatory intro gates or heavy full-screen preloaders.",
+      ],
+    };
+  }
+
+  // Desktop arrival frames (1s / 3s / 10s)
+  const isEarlyFrame = /1\s*s|3\s*s/i.test(step.time);
+  const stillBlankEarly =
+    isEarlyFrame &&
+    (/blank|loading|empty|waiting|settling|hydrat/i.test(`${step.title} ${step.caption}`) ||
+      lcpMs > 3500);
+
+  if (stillBlankEarly || lcpMs > 4000) {
+    return {
+      status: lcpMs > 5000 ? "bad" : "needs_work",
+      badge: lcpMs > 5000 ? `BAD · VERY SLOW (${lcpMs}ms LCP) ✕` : `NEEDS WORK · SLOW (${lcpMs}ms) ⚠`,
+      why: `At ${step.time}, visitors are still waiting on heavy scripts/assets (measured LCP ${lcpMs}ms, CLS ${cls}). Over ~3s wait causes noticeable first-visit bounce.`,
+      whatToImprove: [
+        `Speed up Largest Contentful Paint from ${lcpMs}ms to <= 2,500ms.`,
+        ...(rawScore <= 4 ? ["Ensure hero text renders before JS executes so 1s screenshot isn't empty."] : []),
+      ],
+      howToFix: [
+        "Render the hero headline and summary directly in initial server HTML (SSR/SSG) with `font-display: swap`.",
+        "Lazy-load secondary windows/embeds (`Figma`, third-party widgets) and use lighter compressed background assets.",
+      ],
+    };
+  }
+
+  if (cls > 0.1 || lcpMs > 2500) {
+    return {
+      status: "needs_work",
+      badge: `NEEDS WORK · ${cls > 0.1 ? `CLS ${cls}` : `${lcpMs}ms LCP`} ⚠`,
+      why:
+        cls > 0.1
+          ? `Visible elements shifted during load (CLS ${cls} > 0.10), making buttons jump under the cursor.`
+          : `Page became usable cleanly, though LCP (${lcpMs}ms) sits slightly above the 2,500ms fast threshold.`,
+      whatToImprove: [
+        ...(cls > 0.1 ? ["Reserve explicit width/height/aspect-ratio on banners, avatars, and cards."] : []),
+        ...(lcpMs > 2500 ? ["Trim initial JS/image payload to hit sub-2,500ms LCP."] : []),
+      ],
+      howToFix: [
+        "Add explicit dimensions to images/cards and avoid late-injecting banners above existing content.",
+      ],
+    };
+  }
+
+  return {
+    status: "good",
+    badge: `GOOD · FAST & STABLE (${lcpMs}ms) ✓`,
+    why: `Desktop paints cleanly by ${step.time} with ${lcpMs}ms LCP and calm motion (CLS ${cls}). Visitors immediately understand what the site offers.`,
+    whatToImprove: [
+      "Keep initial bundle lightweight as you add new portfolio projects or features.",
+    ],
+    howToFix: [
+      "Preserve SSR/static hero rendering and automated regression monitoring.",
+    ],
+  };
+}
+
 export function ReportView({
   report,
   userEmail,
@@ -1100,17 +1259,57 @@ export function ReportView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#d4d8e4]">
-                  {report.hero.glance.map((row) => (
-                    <tr key={row.focus} className="align-top">
-                      <td className="py-3 px-4 font-medium text-[#141b33] sm:whitespace-nowrap">
-                        {row.focus}
-                      </td>
-                      <td className="py-3 px-4 text-[#4a5572]">{row.human}</td>
-                      <td className="py-3 px-4 text-[#141b33] bg-[#eef1f8]">
-                        {row.ai}
-                      </td>
-                    </tr>
-                  ))}
+                  {report.hero.glance.map((row, rowIdx) => {
+                    const showBrokenDetails =
+                      rowIdx === 1 && linkHealth && linkHealth.brokenLinks.length > 0;
+                    return (
+                      <tr key={row.focus} className="align-top">
+                        <td className="py-3 px-4 font-medium text-[#141b33] sm:whitespace-nowrap">
+                          {row.focus}
+                        </td>
+                        <td className="py-3 px-4 text-[#4a5572]">{row.human}</td>
+                        <td className="py-3 px-4 text-[#141b33] bg-[#eef1f8] space-y-2">
+                          <div>{row.ai}</div>
+                          {showBrokenDetails && (
+                            <div className="rounded-[8px] border border-[#e6beb7] bg-[#fffefa] p-2.5 space-y-1.5 text-[12px]">
+                              <div className="font-mono-meta text-[10px] uppercase tracking-wider text-[#963c29] font-semibold">
+                                Broken links found &amp; exact location on site
+                              </div>
+                              <ul className="space-y-1.5">
+                                {linkHealth.brokenLinks.map((b) => (
+                                  <li key={`${b.url}-${b.status}`} className="border-t border-[#f3deda] first:border-t-0 pt-1 first:pt-0">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="rounded bg-[#fce8e6] text-[#963c29] px-1.5 py-0.5 font-mono-meta text-[10px] font-semibold">
+                                        HTTP {b.status}
+                                      </span>
+                                      {b.anchorText && (
+                                        <span className="font-medium text-[#141b33]">
+                                          “{b.anchorText}”
+                                        </span>
+                                      )}
+                                      {b.sourcePath && (
+                                        <span className="rounded bg-[#eef1f8] text-[#394982] px-1.5 py-0.5 font-mono-meta text-[10px]">
+                                          Site path: {b.sourcePath}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <a
+                                      href={b.url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="block mt-0.5 font-mono-meta text-[11px] text-[#963c29] underline break-all"
+                                    >
+                                      {b.url}
+                                    </a>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1262,22 +1461,77 @@ export function ReportView({
                 </div>
               </div>
 
-              <div className="lg:col-span-5 space-y-6 pt-2">
-                <div className="font-mono-meta text-[12px] text-[#c2cbe0]">
-                  {currentDevice.meta}
+              <div className="lg:col-span-5 space-y-5 pt-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-mono-meta text-[12px] text-[#c2cbe0]">
+                    {currentDevice.meta}
+                  </div>
                 </div>
 
-                <div className="space-y-3">
-                  <div className="font-editorial text-[48px] sm:text-[58px] leading-none text-[#f5d565]">
-                    {activeStep.time}
-                  </div>
-                  <h3 className="font-editorial text-[26px] text-[#faf9f4]">
-                    {activeStep.title}
-                  </h3>
-                  <p className="text-[15px] leading-[1.65] text-[#d5dcf0]">
-                    {activeStep.caption}
-                  </p>
-                </div>
+                {(() => {
+                  const assessment = evaluateArrivalStepAssessment({
+                    deviceKey,
+                    step: activeStep,
+                    report,
+                  });
+                  const pillStyle =
+                    assessment.status === "good"
+                      ? "bg-[#245c4b] text-[#e3f2ec] border-[#4ca68a]"
+                      : assessment.status === "bad"
+                        ? "bg-[#963c29] text-[#faf9f4] border-[#e36d43]"
+                        : "bg-[#f5d565] text-[#141b33] border-[#e7c246]";
+                  return (
+                    <>
+                      <div className="space-y-3">
+                        <span
+                          className={`inline-block rounded-full border px-3 py-1 font-mono-meta text-[11px] font-semibold uppercase tracking-wider ${pillStyle}`}
+                        >
+                          {assessment.badge}
+                        </span>
+                        <div className="font-editorial text-[44px] sm:text-[54px] leading-none text-[#f5d565]">
+                          {activeStep.time}
+                        </div>
+                        <h3 className="font-editorial text-[24px] sm:text-[26px] text-[#faf9f4]">
+                          {activeStep.title}
+                        </h3>
+                        <p className="text-[15px] leading-[1.6] text-[#d5dcf0]">
+                          {activeStep.caption}
+                        </p>
+                      </div>
+
+                      <div className="rounded-[12px] border border-[#333f69] bg-[#1e2645] p-4 space-y-3 text-[13px]">
+                        <div>
+                          <div className="font-mono-meta text-[10px] uppercase tracking-wider text-[#f5d565] mb-1">
+                            {assessment.status === "good"
+                              ? "Why this works well"
+                              : "Why this needs improvement"}
+                          </div>
+                          <p className="text-[#e8ecf5] leading-relaxed">
+                            {assessment.why}
+                          </p>
+                        </div>
+
+                        <div className="border-t border-[#333f69] pt-2.5 space-y-1.5">
+                          <div className="font-mono-meta text-[10px] uppercase tracking-wider text-[#9db0e0]">
+                            What &amp; how to improve
+                          </div>
+                          <ul className="space-y-1 text-[#cad2e6] list-disc pl-4">
+                            {assessment.whatToImprove.map((item, i) => (
+                              <li key={`w-${i}`}>
+                                <strong className="text-[#faf9f4]">What:</strong> {item}
+                              </li>
+                            ))}
+                            {assessment.howToFix.map((tip, i) => (
+                              <li key={`h-${i}`}>
+                                <strong className="text-[#f5d565]">How:</strong> {tip}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
 
                 {currentDevice.steps.length > 1 && (
                   <div className="no-print flex flex-wrap gap-2 pt-2">
@@ -2080,10 +2334,31 @@ export function ReportView({
                         )}
                       </div>
                       {linkHealth.brokenLinks.length > 0 && (
-                        <ul className="space-y-1 text-[12px] text-[#963c29] font-mono-meta">
+                        <ul className="space-y-2 text-[12px] text-[#963c29] font-mono-meta pt-1">
                           {linkHealth.brokenLinks.map((b) => (
-                            <li key={b.url}>
-                              HTTP {b.status}: {b.url}
+                            <li
+                              key={`${b.url}-${b.status}`}
+                              className="rounded-[8px] border border-[#e6beb7] bg-[#fce8e6]/60 p-2.5 space-y-1"
+                            >
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-semibold">HTTP {b.status}</span>
+                                {b.anchorText && (
+                                  <span className="text-[#141b33]">· Label: “{b.anchorText}”</span>
+                                )}
+                                {b.sourcePath && (
+                                  <span className="rounded bg-[#fffefa] border border-[#cbd0de] px-1.5 py-0.5 text-[10px] text-[#394982]">
+                                    Path on site: {b.sourcePath}
+                                  </span>
+                                )}
+                              </div>
+                              <a
+                                href={b.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="block underline break-all"
+                              >
+                                {b.url}
+                              </a>
                             </li>
                           ))}
                         </ul>

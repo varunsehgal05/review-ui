@@ -405,7 +405,13 @@ function buildHeuristicCritique(
           : `Minimal top navigation; ${mobileMetrics.smallTapTargetCount} tap targets under 44px on mobile.`,
       ai:
         linkHealth.brokenLinks.length > 0
-          ? `Detected ${linkHealth.brokenLinks.length} broken link(s) out of ${linkHealth.totalChecked} sampled URLs.`
+          ? `Detected ${linkHealth.brokenLinks.length} broken link(s) out of ${linkHealth.totalChecked}: ${linkHealth.brokenLinks
+              .slice(0, 2)
+              .map(
+                (b) =>
+                  `${b.url} (HTTP ${b.status}${b.sourcePath ? ` on ${b.sourcePath}` : ""})`
+              )
+              .join("; ")}.`
           : `${renderedSignals.directProjectLinks} direct links discovered (${linkHealth.totalChecked} sampled, 0 broken).`,
     },
     {
@@ -457,7 +463,11 @@ function buildHeuristicCritique(
           : 1,
       desktopNote:
         linkHealth.brokenLinks.length > 0
-          ? `Broken link detected (${linkHealth.brokenLinks[0].url} → HTTP ${linkHealth.brokenLinks[0].status}).`
+          ? `Broken link detected: ${linkHealth.brokenLinks[0].url} (HTTP ${linkHealth.brokenLinks[0].status}${
+              linkHealth.brokenLinks[0].sourcePath
+                ? ` · found at ${linkHealth.brokenLinks[0].sourcePath}`
+                : ""
+            }).`
           : aToZ
             ? (() => {
                 const appsOpened = aToZ.items
@@ -588,7 +598,11 @@ function buildHeuristicCritique(
       }`,
       recommendation:
         linkHealth.brokenLinks.length > 0
-          ? `Repair broken URL ${linkHealth.brokenLinks[0].url} (HTTP ${linkHealth.brokenLinks[0].status}) and preload the hero LCP element.`
+          ? `Repair broken URL ${linkHealth.brokenLinks[0].url} (HTTP ${linkHealth.brokenLinks[0].status}${
+              linkHealth.brokenLinks[0].sourcePath
+                ? ` on ${linkHealth.brokenLinks[0].sourcePath}`
+                : ""
+            }) and preload the hero LCP element.`
           : aToZ && aToZ.noOpCount > 0
             ? `Wire active feedback/transitions for the ${aToZ.noOpCount} unresponsive control(s) and add missing aria-labels where flagged (${aToZ.missingA11yLabelsCount ?? 0}).`
             : webVitals.lcpMs > 2500

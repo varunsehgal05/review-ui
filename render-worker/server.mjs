@@ -2031,9 +2031,36 @@ app.post("/audit", async (req, res) => {
         'div[onclick], span[onclick], div[role="button"], span[role="button"]'
       ).length;
 
-      const uniqueHrefs = Array.from(
-        new Set(Array.from(document.querySelectorAll("a[href]")).map((a) => a.href).filter((h) => h.startsWith("http")))
-      ).slice(0, 8);
+      const seenHrefSet = new Set();
+      const uniqueHrefs = [];
+      for (const a of Array.from(document.querySelectorAll("a[href]"))) {
+        const href = a.href || "";
+        if (!href.startsWith("http://") && !href.startsWith("https://")) continue;
+        if (seenHrefSet.has(href)) continue;
+        seenHrefSet.add(href);
+        const anchorText = (a.innerText || a.getAttribute("aria-label") || a.getAttribute("title") || "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 48);
+        const winEl = a.closest(".app-window, [role='dialog'], [data-window]");
+        const secEl = a.closest("header, nav, footer, aside, section, article, main");
+        const regionName =
+          (winEl?.querySelector(".window-title, .titlebar, header, h2, h3")?.textContent ||
+            secEl?.getAttribute("aria-label") ||
+            secEl?.querySelector("h1, h2, h3")?.textContent ||
+            secEl?.tagName?.toLowerCase() ||
+            "page")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 44);
+        const pathPart = `${window.location.pathname || "/"}${window.location.search || ""}`;
+        uniqueHrefs.push({
+          url: href,
+          anchorText: anchorText || href.slice(0, 36),
+          sourcePath: regionName ? `${pathPart} · ${regionName}` : pathPart,
+        });
+        if (uniqueHrefs.length >= 10) break;
+      }
 
       const h1El = document.querySelector("h1");
       const h1FontSizePx = h1El ? Math.round(parseFloat(window.getComputedStyle(h1El).fontSize) || 0) : 0;
@@ -2158,7 +2185,8 @@ app.post("/audit", async (req, res) => {
 
     const [, llmsRes, robotsRes, sitemapRes] = await Promise.all([
       Promise.all(
-        extraAudit.uniqueHrefs.map(async (linkUrl) => {
+        extraAudit.uniqueHrefs.map(async (linkEntry) => {
+          const linkUrl = typeof linkEntry === "string" ? linkEntry : linkEntry.url;
           try {
             const reqHeaders = {
               "User-Agent":
@@ -2180,7 +2208,12 @@ app.post("/audit", async (req, res) => {
               });
             }
             if (isBrokenExternalResponse(linkUrl, lr.status, lr.headers.get("cf-mitigated"))) {
-              brokenLinks.push({ url: linkUrl, status: lr.status });
+              brokenLinks.push({
+                url: linkUrl,
+                status: lr.status,
+                sourcePath: typeof linkEntry === "string" ? undefined : linkEntry.sourcePath,
+                anchorText: typeof linkEntry === "string" ? undefined : linkEntry.anchorText,
+              });
             }
           } catch {}
         })

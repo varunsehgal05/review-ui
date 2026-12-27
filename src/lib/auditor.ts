@@ -2425,10 +2425,40 @@ export async function runPlaywrightAudit(
         'div[onclick], span[onclick], div[role="button"], span[role="button"]'
       ).length;
 
-      const hrefs = Array.from(document.querySelectorAll("a[href]"))
-        .map((a) => (a as HTMLAnchorElement).href)
-        .filter((h) => h.startsWith("http://") || h.startsWith("https://"));
-      const uniqueHrefs = Array.from(new Set(hrefs)).slice(0, 8);
+      const seenHrefSet = new Set<string>();
+      const uniqueHrefs: Array<{
+        url: string;
+        sourcePath: string;
+        anchorText: string;
+      }> = [];
+      for (const a of Array.from(document.querySelectorAll("a[href]")) as HTMLAnchorElement[]) {
+        const href = a.href || "";
+        if (!href.startsWith("http://") && !href.startsWith("https://")) continue;
+        if (seenHrefSet.has(href)) continue;
+        seenHrefSet.add(href);
+        const anchorText = (a.innerText || a.getAttribute("aria-label") || a.getAttribute("title") || "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 48);
+        const winEl = a.closest(".app-window, [role='dialog'], [data-window]");
+        const secEl = a.closest("header, nav, footer, aside, section, article, main");
+        const regionName =
+          (winEl?.querySelector(".window-title, .titlebar, header, h2, h3")?.textContent ||
+            secEl?.getAttribute("aria-label") ||
+            secEl?.querySelector("h1, h2, h3")?.textContent ||
+            secEl?.tagName?.toLowerCase() ||
+            "page")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 44);
+        const pathPart = `${window.location.pathname || "/"}${window.location.search || ""}`;
+        uniqueHrefs.push({
+          url: href,
+          anchorText: anchorText || href.slice(0, 36),
+          sourcePath: regionName ? `${pathPart} · ${regionName}` : pathPart,
+        });
+        if (uniqueHrefs.length >= 10) break;
+      }
 
       // UX quality metrics (typography ratio, visual display heading, nearby subtitle, CTAs, lang/viewport)
       const h1El = document.querySelector("h1");
@@ -2592,8 +2622,13 @@ export async function runPlaywrightAudit(
       };
     }, normalizedUrl);
 
-    // Check up to 8 sampled links + AI discovery files (/llms.txt, /robots.txt, /sitemap.xml)
-    const brokenLinks: Array<{ url: string; status: number }> = [];
+    // Check up to 10 sampled links + AI discovery files (/llms.txt, /robots.txt, /sitemap.xml)
+    const brokenLinks: Array<{
+      url: string;
+      status: number;
+      sourcePath?: string;
+      anchorText?: string;
+    }> = [];
     const probeTextFile = async (filePath: string): Promise<{ ok: boolean; text: string }> => {
       try {
         const res = await fetch(`${parsed.origin}${filePath}`, {
@@ -2610,7 +2645,8 @@ export async function runPlaywrightAudit(
 
     const [, llmsRes, robotsRes, sitemapRes] = await Promise.all([
       Promise.all(
-        extraAudit.uniqueHrefs.map(async (linkUrl) => {
+        extraAudit.uniqueHrefs.map(async (linkEntry) => {
+          const linkUrl = typeof linkEntry === "string" ? linkEntry : linkEntry.url;
           try {
             const reqHeaders = {
               "User-Agent":
@@ -2638,7 +2674,12 @@ export async function runPlaywrightAudit(
                 res.headers.get("cf-mitigated")
               )
             ) {
-              brokenLinks.push({ url: linkUrl, status: res.status });
+              brokenLinks.push({
+                url: linkUrl,
+                status: res.status,
+                sourcePath: typeof linkEntry === "string" ? undefined : linkEntry.sourcePath,
+                anchorText: typeof linkEntry === "string" ? undefined : linkEntry.anchorText,
+              });
             }
           } catch {
             // ignore transient timeouts on third-party social links

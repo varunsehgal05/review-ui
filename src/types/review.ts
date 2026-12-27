@@ -292,7 +292,12 @@ export interface OverallScores {
 }
 export interface LinkHealthMetrics {
   totalChecked: number;
-  brokenLinks: Array<{ url: string; status: number }>;
+  brokenLinks: Array<{
+    url: string;
+    status: number;
+    sourcePath?: string;
+    anchorText?: string;
+  }>;
   missingAltImages: number;
   totalImages: number;
 }
