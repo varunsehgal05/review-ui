@@ -70,7 +70,7 @@ async function tryRenderWorkerAudit(
 export async function runReviewPipeline(
   record: ReviewRequestRecord,
   authConfig?: AuditAuthConfig,
-  resumeInput?: { resumeUrl?: string; resumeText?: string }
+  resumeInput?: { resumeUrl?: string; resumeText?: string; jobDescription?: string }
 ): Promise<ReportData | null> {
   const completedStages: string[] = [];
   let currentStage = "Launching headless browser";
@@ -161,6 +161,7 @@ export async function runReviewPipeline(
       reviewLevel: record.reviewLevel,
       targetRole: record.targetRole,
       focusQuestion: record.focusQuestion,
+      jobDescription: resumeInput?.jobDescription,
       version: record.version,
       previousReportSlug: record.previousReportSlug,
       artifacts,

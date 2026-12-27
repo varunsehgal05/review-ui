@@ -7,6 +7,7 @@ import { signOut } from "next-auth/react";
 import type {
   AgentModeKey,
   AtoZElementCheck,
+  AtsMatchResult,
   DesignNote,
   GradeLevel,
   NoteComment,
@@ -248,6 +249,52 @@ export function ReportView({
   } | null>(null);
   const [aiBusy, setAiBusy] = useState(false);
   const [aiAskError, setAiAskError] = useState<string | null>(null);
+
+  // Interactive ATS vs Job Description state (STRICT: never shown without a JD)
+  const [jdText, setJdText] = useState("");
+  const [atsBusy, setAtsBusy] = useState(false);
+  const [atsError, setAtsError] = useState<string | null>(null);
+  const [atsResult, setAtsResult] = useState<AtsMatchResult | undefined>(
+    report.diagnostics.resumeReview?.atsReview
+  );
+  const [showAtsRecheckForm, setShowAtsRecheckForm] = useState(false);
+
+  async function handleRunAtsMatch(e: React.FormEvent) {
+    e.preventDefault();
+    setAtsError(null);
+    const cleaned = jdText.trim();
+    if (cleaned.length < 25) {
+      setAtsError(
+        "Paste a real Job Description (at least 25 characters) to compute an ATS match score."
+      );
+      return;
+    }
+    setAtsBusy(true);
+    try {
+      const res = await fetch(
+        `/api/reports/${encodeURIComponent(report.slug)}/ats`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jobDescription: cleaned }),
+        }
+      );
+      const data = (await res.json()) as {
+        error?: string;
+        atsReview?: AtsMatchResult;
+      };
+      if (!res.ok || !data.atsReview) {
+        setAtsError(data.error || "Could not compute ATS match.");
+        return;
+      }
+      setAtsResult(data.atsReview);
+      setShowAtsRecheckForm(false);
+    } catch {
+      setAtsError("Network error while checking ATS score against Job Description.");
+    } finally {
+      setAtsBusy(false);
+    }
+  }
 
   const storageKey = `sitescope:${report.id}:v2`;
   const [checkedTasks, setCheckedTasks] = useState<boolean[]>(() =>
@@ -2554,7 +2601,9 @@ export function ReportView({
                   <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-5 space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="font-mono-meta text-[11px] uppercase text-[#4a5572]">
-                        Résumé &amp; Core Fit
+                        {resumeReview.source === "site_pdf"
+                          ? "Downloaded PDF · Core Fit"
+                          : "Résumé & Core Fit"}
                       </span>
                       <span className="font-editorial text-[28px] text-[#141b33]">
                         {resumeReview.resumeScore}/100
@@ -2584,6 +2633,243 @@ export function ReportView({
                       />
                     </div>
                   </div>
+                </div>
+
+                {resumeReview.inSiteResumeNote && (
+                  <div className="rounded-[12px] border border-[#cbd0de] bg-[#faf9f4] px-4 py-3 text-[12px] text-[#4a5572] flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      <strong className="text-[#141b33]">Site Preview Note:</strong>{" "}
+                      {resumeReview.inSiteResumeNote}
+                    </span>
+                    <span className="rounded-full bg-[#eef7f3] border border-[#b9decb] px-2.5 py-0.5 font-mono-meta text-[10px] text-[#245c4b]">
+                      PDF-ONLY AUDIT ACTIVE ✓
+                    </span>
+                  </div>
+                )}
+
+                {/* ATS Match vs Job Description (STRICT: never generated without a JD) */}
+                <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-6 space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="font-eyebrow text-[#394982]">
+                        ATS MATCH VS JOB DESCRIPTION ·{" "}
+                        {resumeReview.source === "site_pdf"
+                          ? "DOWNLOADED PDF ONLY"
+                          : resumeReview.source.replace("_", " ").toUpperCase()}
+                      </div>
+                      <h3 className="font-editorial text-[22px] text-[#141b33]">
+                        {atsResult
+                          ? `${atsResult.verdictLabel} (${atsResult.atsScore}/100)`
+                          : "Job Description required to run ATS check"}
+                      </h3>
+                    </div>
+
+                    {atsResult ? (
+                      <div className="flex items-center gap-2">
+                        {atsResult.checkedPdfUrl && (
+                          <a
+                            href={atsResult.checkedPdfUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="rounded-full border border-[#cbd0de] bg-[#faf9f4] px-3 py-1.5 font-mono-meta text-[11px] text-[#141b33] hover:bg-[#eef1f8]"
+                          >
+                            PDF Checked ↗
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setShowAtsRecheckForm((v) => !v)}
+                          className="btn-interactive rounded-full border border-[#141b33] bg-[#eef1f8] px-3.5 py-1.5 text-[12px] font-medium text-[#141b33] hover:bg-[#dfe6f5] cursor-pointer"
+                        >
+                          {showAtsRecheckForm ? "Close JD form" : "Test another JD"}
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="rounded-full border border-[#ebd28a] bg-[#fdf6e2] px-3 py-1 font-mono-meta text-[10px] uppercase text-[#78530b]">
+                        No ATS Score Without JD
+                      </span>
+                    )}
+                  </div>
+
+                  {!atsResult && (
+                    <div className="rounded-[10px] border border-[#dce1ee] bg-[#faf9f4] p-4 text-[13px] text-[#4a5572]">
+                      ATS scores only measure keyword, seniority, PDF parsability, and quantified impact alignment against a specific target Job Description. SiteScope never fabricates an ATS percentage without a JD — paste a Job Description below to check your{" "}
+                      <strong className="text-[#141b33]">
+                        {resumeReview.source === "site_pdf"
+                          ? "downloaded PDF résumé file"
+                          : "attached résumé"}
+                      </strong>
+                      .
+                    </div>
+                  )}
+
+                  {atsResult && (
+                    <div className="space-y-5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        {[
+                          { label: "Keyword Match · 45%", val: atsResult.breakdown.keywordMatchPct },
+                          { label: "Role & Seniority · 20%", val: atsResult.breakdown.roleSeniorityPct },
+                          { label: "PDF Parsability · 20%", val: atsResult.breakdown.atsParsabilityPct },
+                          { label: "Impact Evidence · 15%", val: atsResult.breakdown.impactEvidencePct },
+                        ].map((metric) => (
+                          <div
+                            key={metric.label}
+                            className="rounded-[10px] border border-[#dce1ee] bg-[#faf9f4] p-3.5 space-y-2"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono-meta text-[10px] uppercase text-[#4a5572]">
+                                {metric.label}
+                              </span>
+                              <span className="font-editorial text-[20px] text-[#141b33]">
+                                {metric.val}%
+                              </span>
+                            </div>
+                            <div className="h-1.5 rounded-full bg-[#eef1f8] overflow-hidden">
+                              <div
+                                className="h-full bg-[#141b33]"
+                                style={{ width: `${metric.val}%` }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                        <div className="rounded-[10px] border border-[#dce1ee] bg-[#faf9f4] p-4 space-y-2">
+                          <div className="font-mono-meta text-[10px] uppercase text-[#245c4b]">
+                            Matched JD Keywords ({atsResult.matchedKeywords.length})
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {atsResult.matchedKeywords.length > 0 ? (
+                              atsResult.matchedKeywords.map((kw) => (
+                                <span
+                                  key={kw}
+                                  className="rounded-full border border-[#b9decb] bg-[#eef7f3] px-2.5 py-0.5 font-mono-meta text-[10px] text-[#245c4b]"
+                                >
+                                  ✓ {kw}
+                                </span>
+                              ))
+                            ) : (
+                              <span className="text-[12px] text-[#4a5572]">
+                                No exact JD keywords matched.
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="rounded-[10px] border border-[#dce1ee] bg-[#faf9f4] p-4 space-y-2">
+                          <div className="font-mono-meta text-[10px] uppercase text-[#963c29]">
+                            Missing Required Keywords ({atsResult.missingRequiredKeywords.length})
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {atsResult.missingRequiredKeywords.length > 0 ? (
+                              atsResult.missingRequiredKeywords.map((kw) => (
+                                <span
+                                  key={kw}
+                                  className="rounded-full border border-[#e6beb7] bg-[#fce8e6] px-2.5 py-0.5 font-mono-meta text-[10px] text-[#963c29]"
+                                >
+                                  + {kw}
+                                </span>
+                              ))
+                            ) : (
+                              <span className="text-[12px] text-[#245c4b]">
+                                All required JD terms covered ✓
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="rounded-[10px] border border-[#dce1ee] bg-[#faf9f4] p-4 space-y-2">
+                          <div className="font-mono-meta text-[10px] uppercase text-[#78530b]">
+                            Missing Preferred / Bonus ({atsResult.missingPreferredKeywords.length})
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {atsResult.missingPreferredKeywords.length > 0 ? (
+                              atsResult.missingPreferredKeywords.map((kw) => (
+                                <span
+                                  key={kw}
+                                  className="rounded-full border border-[#ebd28a] bg-[#fdf6e2] px-2.5 py-0.5 font-mono-meta text-[10px] text-[#78530b]"
+                                >
+                                  {kw}
+                                </span>
+                              ))
+                            ) : (
+                              <span className="text-[12px] text-[#4a5572]">
+                                No additional preferred keywords missing.
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                        <div className="rounded-[10px] border border-[#dce1ee] bg-[#faf9f4] p-4 space-y-2.5">
+                          <div className="font-mono-meta text-[10px] uppercase text-[#394982]">
+                            PDF &amp; ATS Parsability Checks
+                          </div>
+                          <div className="space-y-2">
+                            {atsResult.parsabilityChecks.map((chk) => (
+                              <div key={chk.label} className="text-[12px] flex items-start gap-2">
+                                <span
+                                  className={`font-mono-meta text-[11px] shrink-0 ${
+                                    chk.passed ? "text-[#245c4b]" : "text-[#963c29]"
+                                  }`}
+                                >
+                                  {chk.passed ? "PASS ✓" : "FIX ✕"}
+                                </span>
+                                <div>
+                                  <span className="font-medium text-[#141b33]">{chk.label}: </span>
+                                  <span className="text-[#4a5572]">{chk.detail}</span>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="rounded-[10px] border border-[#dce1ee] bg-[#faf9f4] p-4 space-y-2.5">
+                          <div className="font-mono-meta text-[10px] uppercase text-[#394982]">
+                            Tailoring Actions{atsResult.jobTitleDetected ? ` · ${atsResult.jobTitleDetected}` : ""}
+                          </div>
+                          <ul className="space-y-1.5 text-[12px] text-[#4a5572] list-disc pl-4">
+                            {atsResult.tailoringSuggestions.map((tip, i) => (
+                              <li key={i}>{tip}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {(!atsResult || showAtsRecheckForm) && (
+                    <form onSubmit={handleRunAtsMatch} className="space-y-3 pt-1">
+                      <textarea
+                        rows={4}
+                        value={jdText}
+                        onChange={(e) => setJdText(e.target.value)}
+                        placeholder="Paste the complete Job Description here (title, responsibilities, required skills, preferred qualifications)..."
+                        className="w-full rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-3.5 py-2.5 text-[13px] text-[#141b33] focus:outline-none focus:border-[#141b33]"
+                      />
+                      {atsError && (
+                        <div className="rounded-[8px] border border-[#e6beb7] bg-[#fce8e6] px-3 py-2 text-[12px] text-[#963c29]">
+                          {atsError}
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <span className="font-mono-meta text-[11px] text-[#4a5572]">
+                          Checks {resumeReview.extractedCharCount} extracted chars strictly from{" "}
+                          {resumeReview.source.replace("_", " ")}
+                        </span>
+                        <button
+                          type="submit"
+                          disabled={atsBusy}
+                          className="btn-interactive inline-flex items-center gap-2 rounded-full bg-[#141b33] px-5 py-2 text-[13px] font-medium text-[#faf9f4] hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-60"
+                        >
+                          {atsBusy && <ButtonSpinner className="w-3.5 h-3.5 text-[#f5d565]" />}
+                          <span>{atsBusy ? "Checking ATS..." : "Run ATS Match against JD"}</span>
+                        </button>
+                      </div>
+                    </form>
+                  )}
                 </div>
 
                 {/* Detected Skills Badges */}

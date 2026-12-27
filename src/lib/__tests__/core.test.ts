@@ -21,6 +21,7 @@ import {
 import {
   buildBaselineResumeReview,
   detectCandidateRole,
+  evaluateAtsAgainstJobDescription,
   extractResumeTextFromPdfBytes,
   extractSkillsFromText,
   normalizeResumeUrl,
@@ -362,11 +363,85 @@ Allow: /
 
     expect(review.found).toBe(true);
     expect(review.source).toBe("site_pdf");
+    expect(review.atsReview).toBeUndefined();
     expect(review.resumeScore).toBeGreaterThanOrEqual(70);
     expect(review.aiSkillsScore).toBeGreaterThanOrEqual(60);
     expect(review.skillComparison.some((s) => s.category === "ai" && s.status === "matched")).toBe(
       true
     );
+  });
+
+  it("never outputs an ATS score without a Job Description and isolates downloaded PDF from site copy", () => {
+    const pdfOnlyText = [
+      "VARUN SEHGAL",
+      "UI/UX Designer & Product Designer — 3 years experience",
+      "Professional Experience: Designed 32 SaaS screens, increased conversion by 40% and cut drop-off by 30%.",
+      "Skills: Figma, Design Systems, Prototyping, React, Next.js, TypeScript, Tailwind CSS.",
+      "Education: B.Tech Computer Science. Contact: varun@example.com | linkedin.com/in/varun",
+    ].join("\n");
+    const noisySiteText = "Ubuntu desktop terminal Python Docker Kubernetes GraphQL WebGL portfolio widget.";
+
+    // Without JD -> atsReview MUST be undefined; site copy skills must NOT leak into PDF audit
+    const noJdReview = buildBaselineResumeReview({
+      resumeArtifacts: {
+        found: true,
+        source: "site_pdf",
+        resumeUrl: "https://varunsehgal.runs-on.dev/Varun_Sehgal_Resume.pdf",
+        text: pdfOnlyText,
+        charCount: pdfOnlyText.length,
+        siteInfoText: noisySiteText,
+      },
+      siteText: noisySiteText,
+      targetRole: "Product Designer",
+      category: "portfolio",
+    });
+
+    expect(noJdReview.atsReview).toBeUndefined();
+    expect(noJdReview.extractedResumeText).toBe(pdfOnlyText);
+    expect(noJdReview.inSiteResumeNote).toContain("downloaded PDF");
+    expect(noJdReview.detectedSkills).toContain("Figma");
+    expect(noJdReview.detectedSkills).not.toContain("Docker");
+    expect(noJdReview.detectedSkills).not.toContain("Kubernetes");
+
+    expect(
+      evaluateAtsAgainstJobDescription({
+        resumeText: pdfOnlyText,
+        resumeSource: "site_pdf",
+        jobDescription: "short jd",
+      })
+    ).toBeUndefined();
+
+    // With a real JD -> full ATS breakdown, matched & missing required vs preferred keywords
+    const jd = `
+      Senior Product Designer (3+ years experience)
+      Required: Figma, Design Systems, Prototyping, React, TypeScript, WCAG Accessibility.
+      Preferred: GraphQL, Cursor.
+    `;
+    const withJd = buildBaselineResumeReview({
+      resumeArtifacts: {
+        found: true,
+        source: "site_pdf",
+        resumeUrl: "https://varunsehgal.runs-on.dev/Varun_Sehgal_Resume.pdf",
+        text: pdfOnlyText,
+        charCount: pdfOnlyText.length,
+      },
+      siteText: noisySiteText,
+      targetRole: "Product Designer",
+      category: "portfolio",
+      jobDescription: jd,
+    });
+
+    expect(withJd.atsReview).toBeDefined();
+    expect(withJd.atsReview!.hasJobDescription).toBe(true);
+    expect(withJd.atsReview!.checkedSource).toBe("site_pdf");
+    expect(withJd.atsReview!.atsScore).toBeGreaterThan(55);
+    expect(withJd.atsReview!.matchedKeywords).toContain("Figma");
+    expect(withJd.atsReview!.matchedKeywords).toContain("TypeScript");
+    expect(withJd.atsReview!.missingRequiredKeywords).toContain("WCAG / Accessibility (a11y)");
+    expect(withJd.atsReview!.missingPreferredKeywords).toContain("GraphQL");
+    expect(
+      withJd.atsReview!.parsabilityChecks.find((c) => c.label.includes("Downloaded PDF"))?.passed
+    ).toBe(true);
   });
 
   it("rejects invalid tiny or oversized PDF uploads cleanly", async () => {

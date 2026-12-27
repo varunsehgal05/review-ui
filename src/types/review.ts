@@ -207,6 +207,39 @@ export interface ResumeSkillComparison {
   note: string;
 }
 
+export interface AtsParsabilityCheck {
+  label: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface AtsMatchResult {
+  hasJobDescription: true;
+  atsScore: number; // 0..100
+  verdictLabel: string;
+  checkedSource:
+    | "site_pdf"
+    | "site_page"
+    | "site_modal"
+    | "user_provided"
+    | "portfolio_fallback";
+  checkedPdfUrl?: string;
+  jobTitleDetected?: string;
+  jobDescriptionPreview: string;
+  breakdown: {
+    keywordMatchPct: number;
+    roleSeniorityPct: number;
+    atsParsabilityPct: number;
+    impactEvidencePct: number;
+  };
+  matchedKeywords: string[];
+  missingRequiredKeywords: string[];
+  missingPreferredKeywords: string[];
+  parsabilityChecks: AtsParsabilityCheck[];
+  tailoringSuggestions: string[];
+  analyzedAt: string;
+}
+
 export interface ResumeReviewData {
   found: boolean;
   source:
@@ -216,6 +249,8 @@ export interface ResumeReviewData {
     | "user_provided"
     | "portfolio_fallback";
   resumeUrl?: string;
+  extractedResumeText?: string;
+  inSiteResumeNote?: string;
   candidateRole: string;
   experienceLevelLabel: string;
   resumeScore: number;
@@ -232,6 +267,7 @@ export interface ResumeReviewData {
   strengths: string[];
   improvements: string[];
   extractedCharCount: number;
+  atsReview?: AtsMatchResult;
 }
 
 export interface MobileUxMetrics {

@@ -142,6 +142,7 @@ export function SubmitClient({
   const [useResumeBenchmark, setUseResumeBenchmark] = useState(false);
   const [resumeUrlInput, setResumeUrlInput] = useState("");
   const [resumeTextInput, setResumeTextInput] = useState("");
+  const [jobDescriptionInput, setJobDescriptionInput] = useState("");
   const [resumeFileName, setResumeFileName] = useState<string | null>(null);
   const [resumeUploading, setResumeUploading] = useState(false);
   const [resumeUploadError, setResumeUploadError] = useState<string | null>(null);
@@ -509,6 +510,7 @@ export function SubmitClient({
           previousReportSlug: initialRereviewSlug,
           ...(useResumeBenchmark && resumeUrlInput.trim() ? { resumeUrl: resumeUrlInput.trim() } : {}),
           ...(useResumeBenchmark && resumeTextInput.trim() ? { resumeText: resumeTextInput.trim() } : {}),
+          ...(jobDescriptionInput.trim() ? { jobDescription: jobDescriptionInput.trim() } : {}),
           ...(authConfig ? { authConfig } : {}),
         }),
       });
@@ -1773,6 +1775,27 @@ export function SubmitClient({
                           placeholder="Or paste Résumé skills, experience & projects text directly (optional)"
                           className="w-full rounded-[8px] border border-[#cbd0de] bg-[#fffefa] px-3 py-2 text-[13px]"
                         />
+                        <div className="space-y-1.5 pt-2 border-t border-[#e5e8f1]">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <label
+                              htmlFor="job-description-input"
+                              className="font-mono-meta text-[11px] uppercase text-[#394982]"
+                            >
+                              Target Job Description (Required for ATS Score)
+                            </label>
+                            <span className="font-mono-meta text-[10px] text-[#4a5572]">
+                              No ATS score without JD · Checks downloaded PDF only
+                            </span>
+                          </div>
+                          <textarea
+                            id="job-description-input"
+                            rows={3}
+                            value={jobDescriptionInput}
+                            onChange={(e) => setJobDescriptionInput(e.target.value)}
+                            placeholder="Paste a real Job Description here to compute an ATS match score strictly against your downloadable PDF résumé (leave blank to skip ATS scoring)..."
+                            className="w-full rounded-[8px] border border-[#cbd0de] bg-[#fffefa] px-3 py-2 text-[13px]"
+                          />
+                        </div>
                       </div>
                     )}
                   </div>

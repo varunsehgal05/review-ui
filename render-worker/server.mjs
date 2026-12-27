@@ -787,6 +787,7 @@ app.post("/audit", async (req, res) => {
     const desktopContext = await browser.newContext({
       viewport: { width: 1440, height: 900 },
       reducedMotion: "reduce",
+      acceptDownloads: true,
     });
 
     let appliedCookieCount = 0;
@@ -1307,6 +1308,9 @@ app.post("/audit", async (req, res) => {
     const aggregatedHeadings = new Set(renderedSignals.headings);
     const aggregatedLinks = [];
     let discoveredResumeUrl = "";
+    const candidatePdfUrls = new Set();
+    let downloadedPdfText = "";
+    let downloadedPdfUrl = "";
     let resumeModalText = "";
     const aToZDeadline = Date.now() + (isFullAtoZ ? 76000 : 14000);
     const maxAtoZScreenshots = isFullAtoZ ? 24 : 6;
@@ -1595,7 +1599,7 @@ app.post("/audit", async (req, res) => {
             : afterSnap.headings.find((h) => !baselineHeadingSet.has(h)) || afterSnap.headings[0];
 
         const modalResumeProbe = await page
-          .evaluate(() => {
+          .evaluate((baseOrigin) => {
             const activeWin = document.querySelector(".app-window.active");
             const modalEls = activeWin
               ? [activeWin]
@@ -1607,40 +1611,84 @@ app.post("/audit", async (req, res) => {
                   return rect.width > 0 && rect.height > 0 && st.display !== "none" && st.visibility !== "hidden";
                 });
             const modalText = modalEls.map((m) => m.textContent || m.innerText || "").join(" ").replace(/\s+/g, " ").trim();
-            const pdfEl = Array.from(document.querySelectorAll("iframe[src], embed[src], object[data], a[href]"))
-              .find((el) => {
+            const pdfUrls = [];
+            const pdfLinks = Array.from(document.querySelectorAll("iframe[src], embed[src], object[data], a[href]"))
+              .filter((el) => {
                 const u = el.getAttribute("href") || el.getAttribute("src") || el.getAttribute("data") || "";
                 const txt = el.innerText || "";
                 return /\.pdf(?:$|[?#])/i.test(u) || /drive\.google\.com\/file/i.test(u) || /\b(download resume|download pdf|view pdf|resume pdf)\b/i.test(`${u} ${txt}`);
               });
-            const rawAttr = pdfEl?.getAttribute("href") || pdfEl?.getAttribute("src") || pdfEl?.getAttribute("data") || "";
-            let pdfUrl = "";
-            if (rawAttr) {
-              try {
-                pdfUrl = new URL(rawAttr, window.location.href).toString();
-              } catch {
-                pdfUrl = rawAttr;
+            for (const el of pdfLinks) {
+              const rawAttr = el.getAttribute("href") || el.getAttribute("src") || el.getAttribute("data") || "";
+              if (rawAttr) {
+                try {
+                  pdfUrls.push(new URL(rawAttr, window.location.href).toString());
+                } catch {}
               }
             }
-            return { modalText, pdfUrl };
-          })
-          .catch(() => ({ modalText: "", pdfUrl: "" }));
+            const filenameMatches = modalText.match(/\b([A-Za-z0-9_.-]{3,80}\.pdf)\b/gi) || [];
+            for (const fn of filenameMatches) {
+              try {
+                pdfUrls.push(new URL(`/${fn.replace(/^\/+/, "")}`, baseOrigin).toString());
+              } catch {}
+            }
+            return { modalText, pdfUrl: pdfUrls[0] || "", pdfUrls: Array.from(new Set(pdfUrls)) };
+          }, parsed.origin)
+          .catch(() => ({ modalText: "", pdfUrl: "", pdfUrls: [] }));
         const rawDialogTxt = modalResumeProbe.modalText || afterSnap.activeWinText;
+        for (const u of modalResumeProbe.pdfUrls) candidatePdfUrls.add(u);
         if (modalResumeProbe.pdfUrl && !discoveredResumeUrl) {
           discoveredResumeUrl = modalResumeProbe.pdfUrl;
         }
         if (item.isResume) {
+          if (!downloadedPdfText) {
+            const dlTrigger = page
+              .locator(
+                '.app-window.active a[download], .app-window.active button[aria-label*="Download" i], .app-window.active button:has-text("Download PDF"), .app-window.active a:has-text("Download PDF"), [role="dialog"] button[aria-label*="Download" i], [role="dialog"] a:has-text("Download")'
+              )
+              .first();
+            if (await dlTrigger.isVisible().catch(() => false)) {
+              const [dl] = await Promise.all([
+                page.waitForEvent("download", { timeout: 1400 }).catch(() => null),
+                dlTrigger.evaluate((el) => el.click()).catch(() => null),
+              ]);
+              if (dl) {
+                try {
+                  const stream = await dl.createReadStream();
+                  if (stream) {
+                    const chunks = [];
+                    for await (const chunk of stream) chunks.push(Buffer.from(chunk));
+                    const bytes = new Uint8Array(Buffer.concat(chunks));
+                    const extracted = await extractText(bytes, { mergePages: true });
+                    const parsedPdf = String(extracted.text || "").replace(/\s+/g, " ").trim().slice(0, 12000);
+                    if (parsedPdf.length >= 60) {
+                      downloadedPdfText = parsedPdf;
+                      downloadedPdfUrl = dl.url()?.startsWith("http")
+                        ? dl.url()
+                        : `${parsed.origin}/${dl.suggestedFilename()}`;
+                    }
+                  }
+                } catch {}
+              }
+            }
+          }
+
           const freshResumeChunks = (rawDialogTxt || afterSnap.txtSample)
             .split(/(?<=[.!?])\s+|\n+/)
             .map((s) => s.trim())
             .filter((s) => s.length >= 6 && !baselineLines.has(s));
-          const capturedResume = rawDialogTxt.length >= 120
+          const cleanedModal = (rawDialogTxt.length >= 120
             ? rawDialogTxt
             : freshResumeChunks.join(" ").length >= 100
               ? freshResumeChunks.join(" ")
-              : afterSnap.txtSample;
-          if (capturedResume.length > resumeModalText.length) {
-            resumeModalText = capturedResume.slice(0, 8000);
+              : afterSnap.txtSample)
+            .replace(/Preview\s*[—–-]\s*[A-Za-z0-9_.-]+\.pdf/gi, "")
+            .replace(/\bPage \d+\s*\/\s*\d+\b/gi, "")
+            .replace(/\bDownload PDF\b/gi, "")
+            .replace(/\s+/g, " ")
+            .trim();
+          if (cleanedModal.length > resumeModalText.length) {
+            resumeModalText = cleanedModal.slice(0, 8000);
           }
           if (afterSnap.url !== beforeSnap.url && !discoveredResumeUrl) {
             discoveredResumeUrl = afterSnap.url;
@@ -2250,6 +2298,7 @@ app.post("/audit", async (req, res) => {
       source: "portfolio_fallback",
       text: "",
       charCount: 0,
+      ...(resumeModalText.length >= 80 ? { siteInfoText: resumeModalText } : {}),
     };
     if (resumeInput?.resumeText?.trim()) {
       const clean = String(resumeInput.resumeText).trim().slice(0, 12000);
@@ -2259,27 +2308,75 @@ app.post("/audit", async (req, res) => {
         resumeUrl: resumeInput.resumeUrl,
         text: clean,
         charCount: clean.length,
+        ...(resumeModalText.length >= 80 ? { siteInfoText: resumeModalText } : {}),
       };
+    } else if (resumeInput?.resumeUrl?.trim()) {
+      const fetchedUser = await fetchResumeTextFromUrl(String(resumeInput.resumeUrl).trim());
+      if (fetchedUser && fetchedUser.text.length >= 60) {
+        resumeArtifacts = {
+          found: true,
+          source: "user_provided",
+          resumeUrl: fetchedUser.finalUrl,
+          text: fetchedUser.text,
+          charCount: fetchedUser.text.length,
+          ...(resumeModalText.length >= 80 ? { siteInfoText: resumeModalText } : {}),
+        };
+      }
     } else {
-      const targetResumeUrl = String(resumeInput?.resumeUrl || "").trim() || discoveredResumeUrl;
-      if (targetResumeUrl) {
-        const fetchedResume = await fetchResumeTextFromUrl(targetResumeUrl);
-        if (fetchedResume && fetchedResume.text.length >= 60) {
-          resumeArtifacts = {
-            found: true,
-            source: String(resumeInput?.resumeUrl || "").trim()
-              ? "user_provided"
-              : fetchedResume.isPdf
-                ? "site_pdf"
-                : "site_page",
-            resumeUrl: fetchedResume.finalUrl,
-            text: fetchedResume.text,
-            charCount: fetchedResume.text.length,
-          };
-        } else {
-          resumeArtifacts.resumeUrl = targetResumeUrl;
+      if (downloadedPdfText.length >= 60) {
+        resumeArtifacts = {
+          found: true,
+          source: "site_pdf",
+          resumeUrl: downloadedPdfUrl || `${parsed.origin}/resume.pdf`,
+          text: downloadedPdfText,
+          charCount: downloadedPdfText.length,
+          ...(resumeModalText.length >= 80 ? { siteInfoText: resumeModalText } : {}),
+        };
+      }
+
+      if (!resumeArtifacts.found) {
+        const pdfProbeOrder = Array.from(
+          new Set([
+            ...Array.from(candidatePdfUrls),
+            ...(discoveredResumeUrl ? [discoveredResumeUrl] : []),
+            `${parsed.origin}/resume.pdf`,
+            `${parsed.origin}/cv.pdf`,
+            `${parsed.origin}/Resume.pdf`,
+          ])
+        ).slice(0, 6);
+
+        for (const candidateUrl of pdfProbeOrder) {
+          const fetched = await fetchResumeTextFromUrl(candidateUrl);
+          if (fetched && fetched.isPdf && fetched.text.length >= 60) {
+            resumeArtifacts = {
+              found: true,
+              source: "site_pdf",
+              resumeUrl: fetched.finalUrl,
+              text: fetched.text,
+              charCount: fetched.text.length,
+              ...(resumeModalText.length >= 80 ? { siteInfoText: resumeModalText } : {}),
+            };
+            break;
+          }
         }
       }
+
+      if (!resumeArtifacts.found && discoveredResumeUrl) {
+        const fetchedPage = await fetchResumeTextFromUrl(discoveredResumeUrl);
+        if (fetchedPage && fetchedPage.text.length >= 60) {
+          resumeArtifacts = {
+            found: true,
+            source: fetchedPage.isPdf ? "site_pdf" : "site_page",
+            resumeUrl: fetchedPage.finalUrl,
+            text: fetchedPage.text,
+            charCount: fetchedPage.text.length,
+            ...(resumeModalText.length >= 80 ? { siteInfoText: resumeModalText } : {}),
+          };
+        } else {
+          resumeArtifacts.resumeUrl = discoveredResumeUrl;
+        }
+      }
+
       if (!resumeArtifacts.found && resumeModalText.length >= 80) {
         resumeArtifacts = {
           found: true,
@@ -2287,6 +2384,7 @@ app.post("/audit", async (req, res) => {
           resumeUrl: resumeArtifacts.resumeUrl,
           text: resumeModalText,
           charCount: resumeModalText.length,
+          siteInfoText: resumeModalText,
         };
       }
     }

@@ -68,12 +68,16 @@ export async function POST(request: Request) {
       previousReportSlug?: string;
       resumeUrl?: string;
       resumeText?: string;
+      jobDescription?: string;
       authConfig?: AuditAuthConfig;
     };
 
     const normalizedUrl = validateTargetUrl(body.url || "");
     const resumeUrl = body.resumeUrl?.trim() ? validateTargetUrl(body.resumeUrl) : undefined;
     const resumeText = body.resumeText?.trim() ? body.resumeText.trim().slice(0, 12000) : undefined;
+    const jobDescription = body.jobDescription?.trim()
+      ? body.jobDescription.trim().slice(0, 10000)
+      : undefined;
     const siteCategory: SiteCategory = VALID_CATEGORIES.includes(body.siteCategory as SiteCategory)
       ? (body.siteCategory as SiteCategory)
       : "portfolio";
@@ -176,6 +180,7 @@ export async function POST(request: Request) {
       await runReviewPipeline(record, sanitizedAuth, {
         ...(resumeUrl ? { resumeUrl } : {}),
         ...(resumeText ? { resumeText } : {}),
+        ...(jobDescription ? { jobDescription } : {}),
       });
     });
 

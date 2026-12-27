@@ -789,6 +789,7 @@ export async function generateReportFromAudit(params: {
   reviewLevel?: ReviewLevel;
   targetRole: string;
   focusQuestion: string;
+  jobDescription?: string;
   version: number;
   previousReportSlug?: string;
   artifacts: AuditArtifacts;
@@ -802,6 +803,7 @@ export async function generateReportFromAudit(params: {
     reviewLevel = "intermediate",
     targetRole,
     focusQuestion,
+    jobDescription,
     version,
     previousReportSlug,
     artifacts,
@@ -1004,6 +1006,7 @@ export async function generateReportFromAudit(params: {
     targetRole,
     category,
     reviewLevel,
+    jobDescription,
   });
 
   const resumeReview: ResumeReviewData = {
