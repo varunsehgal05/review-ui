@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { signOut } from "next-auth/react";
 import type {
   AgentModeKey,
+  AtoZElementCheck,
   DesignNote,
   GradeLevel,
   NoteComment,
@@ -121,8 +122,18 @@ export function ReportView({
 
   const [notesState, setNotesState] = useState<DesignNote[]>(report.review.notes);
   const [aToZFilter, setAToZFilter] = useState<
-    "all" | "app" | "tab" | "button" | "route" | "issues"
+    "all" | "with_shots" | "app" | "tab" | "button" | "route" | "issues"
   >("all");
+  const [lightboxItem, setLightboxItem] = useState<AtoZElementCheck | null>(null);
+
+  useEffect(() => {
+    if (!lightboxItem) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLightboxItem(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [lightboxItem]);
   const [activeNoteIndex, setActiveNoteIndex] = useState<number>(0);
   const [stageMode, setStageMode] = useState<"screenshot" | "full" | "live">(
     "screenshot"
@@ -2139,19 +2150,69 @@ export function ReportView({
             </div>
 
             {aToZAudit && aToZAudit.items.length > 0 ? (
-              <div className="space-y-4">
+              <div className="space-y-6">
+                {/* Advanced KPI Summary Strip */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                  {[
+                    {
+                      label: "Controls tested",
+                      value: `${aToZAudit.testedCount}/${aToZAudit.discoveredCount}`,
+                    },
+                    {
+                      label: "Pass rate",
+                      value: `${aToZAudit.testedCount > 0 ? Math.round((aToZAudit.workingCount / aToZAudit.testedCount) * 100) : 100}%`,
+                    },
+                    {
+                      label: "Screens captured",
+                      value: String(
+                        aToZAudit.items.filter((i) => Boolean(i.image)).length ||
+                          aToZAudit.screenshotsCount ||
+                          0
+                      ),
+                    },
+                    {
+                      label: "Avg response",
+                      value: `${aToZAudit.avgLatencyMs ?? 0}ms`,
+                    },
+                    {
+                      label: "Nested sub-views",
+                      value: String(aToZAudit.nestedSubScreensTested ?? 0),
+                    },
+                    {
+                      label: "Dead / missing a11y",
+                      value: `${aToZAudit.noOpCount + aToZAudit.errorCount} · ${aToZAudit.missingA11yLabelsCount ?? 0}`,
+                    },
+                  ].map((stat) => (
+                    <div
+                      key={stat.label}
+                      className="rounded-[12px] border border-[#cbd0de] bg-[#fffefa] px-3.5 py-3"
+                    >
+                      <div className="font-mono-meta text-[10px] uppercase text-[#4a5572]">
+                        {stat.label}
+                      </div>
+                      <div className="font-editorial text-[22px] text-[#141b33]">
+                        {stat.value}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap gap-2">
                     {(
                       [
                         { key: "all", label: `All (${aToZAudit.items.length})` },
+                        {
+                          key: "with_shots",
+                          label: `With Screenshots (${aToZAudit.items.filter((i) => Boolean(i.image)).length})`,
+                        },
                         { key: "app", label: `Apps & Folders (${aToZAudit.appsTested})` },
                         { key: "tab", label: `Tabs (${aToZAudit.tabsTested})` },
                         { key: "button", label: `Buttons (${aToZAudit.buttonsTested})` },
-                        { key: "route", label: `Routes (${aToZAudit.routesTested})` },
+                        { key: "route", label: `Routes & Links (${aToZAudit.routesTested})` },
                         {
                           key: "issues",
-                          label: `No-op / Errors (${aToZAudit.noOpCount + aToZAudit.errorCount})`,
+                          label: `Needs Fix (${aToZAudit.noOpCount + aToZAudit.errorCount + (aToZAudit.missingA11yLabelsCount ?? 0)})`,
                         },
                       ] as const
                     ).map((f) => (
@@ -2175,11 +2236,13 @@ export function ReportView({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                   {aToZAudit.items
                     .filter((item) => {
                       if (aToZFilter === "all") return true;
-                      if (aToZFilter === "issues") return !item.responsive;
+                      if (aToZFilter === "with_shots") return Boolean(item.image);
+                      if (aToZFilter === "route") return item.kind === "route" || item.kind === "external";
+                      if (aToZFilter === "issues") return !item.responsive || Boolean(item.missingA11yLabel);
                       return item.kind === aToZFilter;
                     })
                     .map((item, idx) => {
@@ -2197,37 +2260,154 @@ export function ReportView({
                             : item.outcome === "navigated"
                               ? "NAVIGATED"
                               : item.outcome === "external_tab"
-                                ? "NEW TAB"
+                                ? "EXTERNAL OK"
                                 : item.outcome === "error"
                                   ? "ERROR"
                                   : "NO-OP";
                       return (
                         <div
                           key={`${item.kind}-${item.label}-${idx}`}
-                          className="rounded-[12px] border border-[#cbd0de] bg-[#fffefa] p-4 flex items-start justify-between gap-3"
+                          className="card-lift rounded-[14px] border border-[#cbd0de] bg-[#fffefa] overflow-hidden flex flex-col justify-between"
                         >
-                          <div className="min-w-0 space-y-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="rounded bg-[#eef1f8] px-1.5 py-0.5 font-mono-meta text-[10px] uppercase text-[#394982]">
-                                {item.kind}
+                          {item.image ? (
+                            <button
+                              type="button"
+                              onClick={() => setLightboxItem(item)}
+                              className="group relative aspect-[16/10] w-full overflow-hidden bg-[#eef1f8] border-b border-[#e5e8f1] cursor-pointer text-left"
+                              title={`Click to enlarge ${item.label} capture`}
+                            >
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={item.image}
+                                alt={`Screenshot captured after clicking ${item.label}`}
+                                className="w-full h-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.03]"
+                              />
+                              <span className="absolute bottom-2 right-2 rounded-full bg-[#141b33]/85 text-[#f5d565] px-2.5 py-0.5 font-mono-meta text-[10px]">
+                                Expand ⤢
                               </span>
-                              <span className="font-medium text-[14px] text-[#141b33] truncate">
-                                {item.label}
-                              </span>
+                            </button>
+                          ) : (
+                            <div className="px-4 pt-3.5 pb-1 flex items-center justify-between border-b border-[#f0f2f8] bg-[#faf9f4] font-mono-meta text-[10px] text-[#6d7894]">
+                              <span>{item.urlAfter ? "EXTERNAL / LINK CHECK" : "STATE PROBE"}</span>
+                              {typeof item.latencyMs === "number" && <span>{item.latencyMs}ms</span>}
                             </div>
-                            <p className="text-[12px] leading-[1.45] text-[#4a5572]">
-                              {item.detail}
-                            </p>
+                          )}
+
+                          <div className="p-4 space-y-2.5 flex-1 flex flex-col justify-between">
+                            <div className="space-y-1.5">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                  <span className="rounded bg-[#eef1f8] px-1.5 py-0.5 font-mono-meta text-[10px] uppercase text-[#394982]">
+                                    {item.kind}
+                                  </span>
+                                  <span className="font-medium text-[14px] text-[#141b33] truncate">
+                                    {item.label}
+                                  </span>
+                                </div>
+                                <span
+                                  className={`rounded-full border px-2 py-0.5 font-mono-meta text-[10px] shrink-0 ${badgeStyle}`}
+                                >
+                                  {badgeLabel}
+                                </span>
+                              </div>
+
+                              {item.parentApp && (
+                                <div className="font-mono-meta text-[10px] text-[#394982]">
+                                  Nested inside: {item.parentApp}
+                                </div>
+                              )}
+
+                              <p className="text-[12px] leading-[1.45] text-[#4a5572]">
+                                {item.detail}
+                              </p>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[#eceef5] font-mono-meta text-[10px] text-[#4a5572]">
+                              {typeof item.latencyMs === "number" && (
+                                <span className="rounded bg-[#faf9f4] border border-[#dce1ee] px-1.5 py-0.5">
+                                  {item.latencyMs}ms
+                                </span>
+                              )}
+                              {typeof item.textDelta === "number" && item.textDelta > 0 && (
+                                <span className="rounded bg-[#eef7f3] text-[#245c4b] px-1.5 py-0.5">
+                                  +{item.textDelta} chars
+                                </span>
+                              )}
+                              {item.missingA11yLabel && (
+                                <span className="rounded bg-[#fef4d6] text-[#8a5612] border border-[#f0d890] px-1.5 py-0.5">
+                                  Missing aria-label
+                                </span>
+                              )}
+                              {item.urlAfter && (
+                                <a
+                                  href={item.urlAfter}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="ml-auto text-[#394982] underline underline-offset-2"
+                                >
+                                  Open ↗
+                                </a>
+                              )}
+                            </div>
                           </div>
-                          <span
-                            className={`rounded-full border px-2.5 py-0.5 font-mono-meta text-[10px] shrink-0 ${badgeStyle}`}
-                          >
-                            {badgeLabel}
-                          </span>
                         </div>
                       );
                     })}
                 </div>
+
+                {/* Lightbox Modal for Enlarged A–Z Capture */}
+                {lightboxItem && lightboxItem.image && (
+                  <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label={`${lightboxItem.label} capture`}
+                    onClick={() => setLightboxItem(null)}
+                    className="fixed inset-0 z-50 bg-[#141b33]/80 backdrop-blur-xs flex items-center justify-center p-4 sm:p-8"
+                  >
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="max-w-5xl w-full rounded-[16px] border border-[#cbd0de] bg-[#fffefa] overflow-hidden shadow-2xl"
+                    >
+                      <div className="px-5 py-3.5 border-b border-[#e5e8f1] flex items-center justify-between gap-4 bg-[#faf9f4]">
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                          <span className="rounded bg-[#141b33] text-[#f5d565] px-2 py-0.5 font-mono-meta text-[10px] uppercase">
+                            {lightboxItem.kind}
+                          </span>
+                          <h3 className="font-editorial text-[20px] text-[#141b33] truncate">
+                            {lightboxItem.label}
+                          </h3>
+                          {lightboxItem.newHeading && (
+                            <span className="font-mono-meta text-[11px] text-[#4a5572] truncate">
+                              · {lightboxItem.newHeading}
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setLightboxItem(null)}
+                          className="rounded-full border border-[#cbd0de] bg-[#fffefa] px-3 py-1 font-mono-meta text-[12px] text-[#141b33] hover:bg-[#eef1f8] cursor-pointer"
+                        >
+                          Close ✕
+                        </button>
+                      </div>
+                      <div className="bg-[#eef1f8] max-h-[75vh] overflow-auto p-3 flex justify-center">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={lightboxItem.image}
+                          alt={`Full screenshot of ${lightboxItem.label}`}
+                          className="max-w-full h-auto rounded-[8px] border border-[#cbd0de]"
+                        />
+                      </div>
+                      <div className="px-5 py-3 text-[13px] text-[#4a5572] flex flex-wrap items-center justify-between gap-2 bg-[#faf9f4] border-t border-[#e5e8f1]">
+                        <span>{lightboxItem.detail}</span>
+                        <span className="font-mono-meta text-[11px]">
+                          {lightboxItem.latencyMs ? `${lightboxItem.latencyMs}ms · ` : ""}
+                          {lightboxItem.outcome}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="rounded-[12px] border border-[#cbd0de] bg-[#fffefa] p-6 text-[14px] text-[#4a5572]">

@@ -1007,6 +1007,16 @@ export async function generateReportFromAudit(params: {
     },
   };
 
+  const enrichedAtoZAudit = artifacts.aToZAudit
+    ? {
+        ...artifacts.aToZAudit,
+        items: artifacts.aToZAudit.items.map((item) => ({
+          ...item,
+          image: item.imageKey ? imageUrls[item.imageKey] || item.image : item.image,
+        })),
+      }
+    : undefined;
+
   return {
     id,
     slug,
@@ -1187,7 +1197,7 @@ export async function generateReportFromAudit(params: {
       iframeBlockReason: artifacts.iframeBlockReason,
       authenticatedVisit: artifacts.authenticatedVisit,
       authVerification: artifacts.authVerification,
-      aToZAudit: artifacts.aToZAudit,
+      aToZAudit: enrichedAtoZAudit,
       resumeReview,
     },
   };

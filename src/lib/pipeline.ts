@@ -36,7 +36,7 @@ async function tryRenderWorkerAudit(
         ...(authConfig ? { authConfig } : {}),
         ...(resumeInput?.resumeUrl || resumeInput?.resumeText ? { resumeInput } : {}),
       }),
-      signal: AbortSignal.timeout(120000),
+      signal: AbortSignal.timeout(150000),
     });
     if (!res.ok) return null;
 
@@ -130,12 +130,18 @@ export async function runReviewPipeline(
     await advanceStage("Saving captured screenshots");
 
     const imageUrls: Record<string, string> = {};
-    for (const [key, buffer] of Object.entries(artifacts.images)) {
-      if (key === "desktop10" && earlyHeroUrl) {
-        imageUrls[key] = earlyHeroUrl;
-      } else {
-        imageUrls[key] = await saveReportImage(record.id, key, buffer);
-      }
+    const imageEntries = Object.entries(artifacts.images);
+    for (let i = 0; i < imageEntries.length; i += 5) {
+      const batch = imageEntries.slice(i, i + 5);
+      await Promise.all(
+        batch.map(async ([key, buffer]) => {
+          if (key === "desktop10" && earlyHeroUrl) {
+            imageUrls[key] = earlyHeroUrl;
+          } else {
+            imageUrls[key] = await saveReportImage(record.id, key, buffer);
+          }
+        })
+      );
     }
 
     await advanceStage("Synthesizing UX & AI readability critique");

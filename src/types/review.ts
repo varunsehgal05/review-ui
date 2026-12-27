@@ -167,11 +167,18 @@ export interface UxQualitySignals {
 
 export interface AtoZElementCheck {
   label: string;
-  kind: "app" | "tab" | "button" | "route";
+  kind: "app" | "tab" | "button" | "route" | "external";
   outcome: "opened_view" | "switched_state" | "navigated" | "external_tab" | "no_op" | "error";
   detail: string;
   urlAfter?: string;
   responsive: boolean;
+  latencyMs?: number;
+  textDelta?: number;
+  newHeading?: string;
+  image?: string;
+  imageKey?: string;
+  missingA11yLabel?: boolean;
+  parentApp?: string;
 }
 
 export interface AtoZAuditSummary {
@@ -185,6 +192,10 @@ export interface AtoZAuditSummary {
   tabsTested: number;
   buttonsTested: number;
   routesTested: number;
+  screenshotsCount?: number;
+  avgLatencyMs?: number;
+  missingA11yLabelsCount?: number;
+  nestedSubScreensTested?: number;
   discoveredAppTextSample?: string;
   items: AtoZElementCheck[];
 }

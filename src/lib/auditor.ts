@@ -1429,8 +1429,9 @@ export async function runPlaywrightAudit(
           const rawItems: Array<{
             probeId: number;
             label: string;
-            kind: "app" | "tab" | "button" | "route";
+            kind: "app" | "tab" | "button" | "route" | "external";
             href: string;
+            missingA11yLabel: boolean;
           }> = [];
           const seenKeys = new Set<string>();
 
@@ -1446,10 +1447,11 @@ export async function runPlaywrightAudit(
 
             const imgAlt = el.querySelector("img")?.getAttribute("alt") || "";
             const svgTitle = el.querySelector("svg title")?.textContent || "";
+            const ariaOrTitle = el.getAttribute("aria-label") || el.getAttribute("title") || "";
+            const innerTxt = (el.innerText || "").replace(/\s+/g, " ").trim();
             const rawText =
-              el.innerText ||
-              el.getAttribute("aria-label") ||
-              el.getAttribute("title") ||
+              innerTxt ||
+              ariaOrTitle ||
               el.getAttribute("data-app") ||
               el.getAttribute("data-tab") ||
               imgAlt ||
@@ -1457,7 +1459,8 @@ export async function runPlaywrightAudit(
               "";
             const label = rawText.replace(/\s+/g, " ").trim().slice(0, 46);
             if (!label && !href) continue;
-            const displayLabel = label || href.slice(0, 40) || "Icon control";
+            const missingA11yLabel = !innerTxt && !ariaOrTitle && !imgAlt && !svgTitle;
+            const displayLabel = label || href.slice(0, 40) || `Icon control #${rawItems.length + 1}`;
 
             if (
               /^(skip|skip intro|accept cookies)$/i.test(displayLabel) ||
@@ -1466,12 +1469,19 @@ export async function runPlaywrightAudit(
               continue;
             }
 
-            let kind: "app" | "tab" | "button" | "route" = "button";
+            let kind: "app" | "tab" | "button" | "route" | "external" = "button";
             const role = (el.getAttribute("role") || "").toLowerCase();
             const inTabList = Boolean(el.closest('[role="tablist"], aside, [class*="sidebar" i]'));
             const inDock = Boolean(el.closest('[class*="dock" i], [class*="taskbar" i], [data-dock]'));
 
-            if (
+            if (el.tagName === "A" && href && href !== "#") {
+              const abs = (el as HTMLAnchorElement).href;
+              if (abs.startsWith(baseOrigin)) {
+                kind = "route";
+              } else {
+                kind = "external";
+              }
+            } else if (
               el.hasAttribute("data-app") ||
               inDock ||
               /\b(open|inspect|code|vscode|terminal|figma|notepad|resume|pdf|folder|project|brief|music|mail|explorer|app|showcase)\b/i.test(
@@ -1486,13 +1496,6 @@ export async function runPlaywrightAudit(
               (el.tagName === "BUTTON" && inTabList)
             ) {
               kind = "tab";
-            } else if (el.tagName === "A" && href && href !== "#") {
-              const abs = (el as HTMLAnchorElement).href;
-              if (abs.startsWith(baseOrigin)) {
-                kind = "route";
-              } else {
-                kind = "button";
-              }
             }
 
             const dedupeKey = `${kind}:${displayLabel.toLowerCase()}:${href.slice(0, 80)}`;
@@ -1501,37 +1504,39 @@ export async function runPlaywrightAudit(
 
             const probeId = rawItems.length;
             el.setAttribute("data-ss-probe", String(probeId));
-            rawItems.push({ probeId, label: displayLabel, kind, href });
+            rawItems.push({ probeId, label: displayLabel, kind, href, missingA11yLabel });
           }
 
           return rawItems;
         }, parsed.origin)
-        .catch(() => [] as Array<{ probeId: number; label: string; kind: "app" | "tab" | "button" | "route"; href: string }>);
+        .catch(() => [] as Array<{ probeId: number; label: string; kind: "app" | "tab" | "button" | "route" | "external"; href: string; missingA11yLabel: boolean }>);
     };
 
     const allDiscovered = await discoverInteractiveControls();
 
-    // Round-robin pick across apps, tabs, buttons, and routes so OS/app portfolios get full breadth
-    const buckets: Record<"app" | "tab" | "button" | "route", typeof allDiscovered> = {
+    // Test in-page UI controls first (apps -> tabs -> buttons), then internal routes, then external links cleanly
+    const inPageBuckets = {
       app: allDiscovered.filter((i) => i.kind === "app"),
       tab: allDiscovered.filter((i) => i.kind === "tab"),
       button: allDiscovered.filter((i) => i.kind === "button"),
-      route: allDiscovered.filter((i) => i.kind === "route"),
     };
     const orderedQueue: typeof allDiscovered = [];
-    const maxItems = isFullAtoZ ? 22 : 10;
-    while (orderedQueue.length < maxItems) {
+    const maxItems = isFullAtoZ ? 28 : 11;
+    while (orderedQueue.length < (isFullAtoZ ? 20 : 8)) {
       let addedAny = false;
-      for (const k of ["app", "tab", "button", "route"] as const) {
-        const next = buckets[k].shift();
+      for (const k of ["app", "tab", "button"] as const) {
+        const next = inPageBuckets[k].shift();
         if (next) {
           orderedQueue.push(next);
           addedAny = true;
-          if (orderedQueue.length >= maxItems) break;
+          if (orderedQueue.length >= (isFullAtoZ ? 20 : 8)) break;
         }
       }
       if (!addedAny) break;
     }
+    const routeQueue = allDiscovered.filter((i) => i.kind === "route").slice(0, isFullAtoZ ? 5 : 2);
+    const externalQueue = allDiscovered.filter((i) => i.kind === "external").slice(0, isFullAtoZ ? 5 : 2);
+    orderedQueue.push(...routeQueue, ...externalQueue);
 
     const aToZItems: AtoZElementCheck[] = [];
     const baselineLines = new Set(
@@ -1540,22 +1545,85 @@ export async function runPlaywrightAudit(
         .map((s) => s.trim())
         .filter((s) => s.length >= 6)
     );
+    const baselineHeadingSet = new Set(renderedSignals.headings);
     const aggregatedTexts: string[] = [renderedSignals.textSample.slice(0, 900)];
     const seenNewChunks = new Set<string>();
     const aggregatedHeadings = new Set<string>(renderedSignals.headings);
     const aggregatedLinks: Array<{ href: string; text: string }> = [];
     let discoveredResumeUrl = "";
     let resumeModalText = "";
-    const aToZDeadline = Date.now() + (isFullAtoZ ? 24000 : 11000);
+    const aToZDeadline = Date.now() + (isFullAtoZ ? 34000 : 12000);
+    const maxAtoZScreenshots = isFullAtoZ ? 14 : 6;
+    let aToZScreenshotIdx = 0;
+    let lastScreenshotSig = "";
+    let nestedSubScreensTested = 0;
     let capturedProjectShot = false;
     let capturedDeepShot = false;
 
-    for (const item of orderedQueue) {
+    const recordAtoZScreenshot = async (sig: string): Promise<string | undefined> => {
+      if (aToZScreenshotIdx >= maxAtoZScreenshots || sig === lastScreenshotSig) return undefined;
+      try {
+        const shotBuf = await page.screenshot({ type: "jpeg", quality: 68 });
+        const key = `atoz_${aToZScreenshotIdx++}`;
+        images[key] = shotBuf;
+        lastScreenshotSig = sig;
+        return key;
+      } catch {
+        return undefined;
+      }
+    };
+
+    for (const item of orderedQueue.slice(0, maxItems)) {
       if (Date.now() > aToZDeadline) break;
+
+      // Verify external links non-destructively via HTTP check so we never tear down SPA state
+      if (item.kind === "external" && item.href) {
+        const t0 = Date.now();
+        let status = 0;
+        let okExt = false;
+        try {
+          const absUrl = new URL(item.href, normalizedUrl).toString();
+          const extRes = await fetch(absUrl, {
+            method: "HEAD",
+            signal: AbortSignal.timeout(2500),
+            redirect: "follow",
+            headers: { "User-Agent": "Mozilla/5.0 (compatible; SiteScopeChecker/1.0)" },
+          });
+          status = extRes.status;
+          okExt = status < 400 || !isBrokenExternalResponse(absUrl, status, extRes.headers.get("cf-mitigated"));
+          if (/\b(résumé|resume|cv)\b|\.pdf(?:$|[?#])/i.test(`${item.label} ${absUrl}`) && !discoveredResumeUrl) {
+            discoveredResumeUrl = absUrl;
+          }
+          aToZItems.push({
+            label: item.label,
+            kind: "external",
+            outcome: okExt ? "external_tab" : "error",
+            detail: okExt
+              ? `External link verified (${absUrl.slice(0, 68)} · HTTP ${status || 200})`
+              : `External link returned HTTP ${status} (${absUrl.slice(0, 64)})`,
+            urlAfter: absUrl,
+            responsive: okExt,
+            latencyMs: Date.now() - t0,
+            missingA11yLabel: item.missingA11yLabel,
+          });
+        } catch {
+          aToZItems.push({
+            label: item.label,
+            kind: "external",
+            outcome: "external_tab",
+            detail: `External target queued (${item.href.slice(0, 68)})`,
+            urlAfter: item.href,
+            responsive: true,
+            latencyMs: Date.now() - t0,
+            missingA11yLabel: item.missingA11yLabel,
+          });
+        }
+        continue;
+      }
 
       if (page.url() !== normalizedUrl) {
         await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 12000 }).catch(() => {});
-        await page.waitForTimeout(350);
+        await page.waitForTimeout(300);
         await discoverInteractiveControls();
       }
 
@@ -1564,8 +1632,8 @@ export async function runPlaywrightAudit(
         .locator('[role="dialog"] button[aria-label*="close" i], [role="dialog"] button:has-text("Close"), [role="dialog"] button:has-text("×"), dialog[open] button:has-text("Close")')
         .first();
       if (await openModalClose.isVisible().catch(() => false)) {
-        await openModalClose.click({ timeout: 1200 }).catch(() => {});
-        await page.waitForTimeout(200);
+        await openModalClose.click({ timeout: 1000 }).catch(() => {});
+        await page.waitForTimeout(150);
       }
 
       const loc = page.locator(`[data-ss-probe="${item.probeId}"]`).first();
@@ -1573,7 +1641,7 @@ export async function runPlaywrightAudit(
         continue;
       }
 
-      await loc.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => {});
+      await loc.scrollIntoViewIfNeeded({ timeout: 1200 }).catch(() => {});
 
       const beforeSnap = await page
         .evaluate(() => {
@@ -1604,18 +1672,20 @@ export async function runPlaywrightAudit(
       if (!beforeSnap) continue;
 
       const beforeErrCount = consoleErrors.length + failedRequests.length;
-      const beforeAriaSelected = await loc.getAttribute("aria-selected", { timeout: 200 }).catch(() => null);
-      const beforeAriaExpanded = await loc.getAttribute("aria-expanded", { timeout: 200 }).catch(() => null);
-      const popupPromise = desktopContext.waitForEvent("page", { timeout: 650 }).catch(() => null);
+      const beforeAriaSelected = await loc.getAttribute("aria-selected", { timeout: 180 }).catch(() => null);
+      const beforeAriaExpanded = await loc.getAttribute("aria-expanded", { timeout: 180 }).catch(() => null);
+      const popupPromise = desktopContext.waitForEvent("page", { timeout: 350 }).catch(() => null);
 
+      const clickT0 = Date.now();
       let clickErr = "";
       try {
-        await loc.click({ timeout: 2200 });
+        await loc.click({ timeout: 2000 });
       } catch (err) {
         clickErr = err instanceof Error ? err.message.slice(0, 80) : "click intercepted";
       }
 
-      await page.waitForTimeout(380);
+      await page.waitForTimeout(260);
+      const latencyMs = Math.max(15, Date.now() - clickT0);
       const popupPage = await popupPromise;
 
       if (popupPage) {
@@ -1631,6 +1701,8 @@ export async function runPlaywrightAudit(
           detail: popUrl ? `Opened new tab → ${popUrl.slice(0, 80)}` : "Opened external browser tab",
           urlAfter: popUrl || undefined,
           responsive: true,
+          latencyMs,
+          missingA11yLabel: item.missingA11yLabel,
         });
         continue;
       }
@@ -1670,15 +1742,18 @@ export async function runPlaywrightAudit(
       const afterErrCount = consoleErrors.length + failedRequests.length;
       const sameOriginUrl = afterSnap && afterSnap.url === beforeSnap.url;
       const afterAriaSelected = sameOriginUrl
-        ? await loc.getAttribute("aria-selected", { timeout: 200 }).catch(() => null)
+        ? await loc.getAttribute("aria-selected", { timeout: 180 }).catch(() => null)
         : null;
       const afterAriaExpanded = sameOriginUrl
-        ? await loc.getAttribute("aria-expanded", { timeout: 200 }).catch(() => null)
+        ? await loc.getAttribute("aria-expanded", { timeout: 180 }).catch(() => null)
         : null;
 
       let outcome: AtoZElementCheck["outcome"] = "no_op";
       let detail = "Clicked without observable URL, dialog, or text change";
       let responsive = false;
+      let newHeading: string | undefined;
+      let textDelta = 0;
+      let itemImageKey: string | undefined;
 
       if (clickErr && (!afterSnap || (afterSnap.url === beforeSnap.url && afterSnap.sig === beforeSnap.sig))) {
         outcome = "error";
@@ -1687,6 +1762,9 @@ export async function runPlaywrightAudit(
         outcome = "error";
         detail = "Triggered a console or network >=400 error on click";
       } else if (afterSnap) {
+        textDelta = Math.max(0, afterSnap.len - beforeSnap.len);
+        newHeading = afterSnap.headings.find((h) => !baselineHeadingSet.has(h)) || afterSnap.headings[0];
+
         const modalResumeProbe = await page
           .evaluate(() => {
             const modalEls = Array.from(
@@ -1755,22 +1833,13 @@ export async function runPlaywrightAudit(
         if (afterSnap.url !== beforeSnap.url) {
           outcome = "navigated";
           responsive = true;
-          detail = `Navigated to ${afterSnap.url.slice(0, 80)}`;
+          detail = `Navigated to ${afterSnap.url.slice(0, 80)}${newHeading ? ` · Heading: "${newHeading.slice(0, 42)}"` : ""}`;
           if (!journeyPages.includes(afterSnap.url)) journeyPages.push(afterSnap.url);
         } else if (afterSnap.dialogs > beforeSnap.dialogs) {
           outcome = "opened_view";
           responsive = true;
-          detail = `Opened dialog/window (${afterSnap.headings[0] || "interactive overlay"})`;
-          if (escapeClosedModal === null) {
-            await page.keyboard.press("Escape").catch(() => {});
-            await page.waitForTimeout(250);
-            const stillOpen = await page
-              .locator('[role="dialog"], dialog[open], [aria-modal="true"]')
-              .first()
-              .isVisible()
-              .catch(() => false);
-            escapeClosedModal = !stillOpen;
-          }
+          detail = `Opened dialog/window (${newHeading || "interactive overlay"})`;
+          itemImageKey = await recordAtoZScreenshot(`dlg:${item.label}:${afterSnap.sig}`);
         } else if (
           afterSnap.headsJoined !== beforeSnap.heads ||
           afterSnap.sig !== beforeSnap.sig ||
@@ -1780,14 +1849,18 @@ export async function runPlaywrightAudit(
         ) {
           outcome = "switched_state";
           responsive = true;
-          detail = `Updated view (${afterSnap.headings[0]?.slice(0, 44) || `${afterSnap.len} chars visible`})`;
+          detail = `Updated view (${newHeading?.slice(0, 44) || `${afterSnap.len} chars visible`})`;
+        }
+
+        if (responsive && !itemImageKey) {
+          itemImageKey = await recordAtoZScreenshot(`${item.kind}:${afterSnap.url}:${afterSnap.sig}`);
         }
 
         if (responsive && !capturedProjectShot && (item.kind === "app" || item.kind === "tab")) {
-          images.desktopproject = await page.screenshot({ type: "jpeg", quality: 84 }).catch(() => images.desktop20);
+          images.desktopproject = itemImageKey ? images[itemImageKey] : await page.screenshot({ type: "jpeg", quality: 84 }).catch(() => images.desktop20);
           capturedProjectShot = true;
         } else if (responsive && capturedProjectShot && !capturedDeepShot && aToZItems.length >= 2) {
-          images.desktop30 = await page.screenshot({ type: "jpeg", quality: 82 }).catch(() => images.desktopproject);
+          images.desktop30 = itemImageKey ? images[itemImageKey] : await page.screenshot({ type: "jpeg", quality: 82 }).catch(() => images.desktopproject);
           images.desktopcase = images.desktop30;
           capturedDeepShot = true;
         }
@@ -1800,11 +1873,100 @@ export async function runPlaywrightAudit(
         detail,
         urlAfter: afterSnap?.url && afterSnap.url !== beforeSnap.url ? afterSnap.url : undefined,
         responsive,
+        latencyMs,
+        textDelta,
+        newHeading: newHeading?.slice(0, 64),
+        imageKey: itemImageKey,
+        missingA11yLabel: item.missingA11yLabel,
       });
+
+      // Nested sub-control exploration inside an opened app / folder / tab view (level 2)
+      if (
+        isFullAtoZ &&
+        responsive &&
+        (item.kind === "app" || item.kind === "tab") &&
+        nestedSubScreensTested < 4 &&
+        Date.now() < aToZDeadline - 2500 &&
+        sameOriginUrl
+      ) {
+        const subControls = await page
+          .evaluate(() => {
+            const scopes = Array.from(
+              document.querySelectorAll('[role="dialog"], dialog[open], [aria-modal="true"], [data-window], [role="tabpanel"]')
+            ).filter((d) => {
+              const rect = d.getBoundingClientRect();
+              const st = window.getComputedStyle(d);
+              return rect.width > 0 && rect.height > 0 && st.display !== "none" && st.visibility !== "hidden";
+            });
+            const container = scopes[0];
+            if (!container) return [];
+            const candidates = Array.from(container.querySelectorAll("button, a[href], [role='tab']")) as HTMLElement[];
+            const out: Array<{ idx: number; label: string }> = [];
+            container.querySelectorAll("[data-ss-sub]").forEach((e) => e.removeAttribute("data-ss-sub"));
+            for (const c of candidates) {
+              const r = c.getBoundingClientRect();
+              if (r.width < 12 || r.height < 12) continue;
+              const lbl = (c.innerText || c.getAttribute("aria-label") || c.getAttribute("title") || "")
+                .replace(/\s+/g, " ")
+                .trim()
+                .slice(0, 38);
+              if (!lbl || /^(close|×|x|dismiss|cancel)$/i.test(lbl)) continue;
+              const idx = out.length;
+              c.setAttribute("data-ss-sub", String(idx));
+              out.push({ idx, label: lbl });
+              if (out.length >= 2) break;
+            }
+            return out;
+          })
+          .catch(() => [] as Array<{ idx: number; label: string }>);
+
+        for (const sub of subControls) {
+          if (Date.now() > aToZDeadline - 1500) break;
+          const subLoc = page.locator(`[data-ss-sub="${sub.idx}"]`).first();
+          if (!(await subLoc.isVisible().catch(() => false))) continue;
+          const subPreUrl = page.url();
+          const subT0 = Date.now();
+          await subLoc.click({ timeout: 1400 }).catch(() => {});
+          await page.waitForTimeout(240);
+          const subPostSnap = await page
+            .evaluate(() => {
+              const txt = (document.body?.innerText || "").replace(/\s+/g, " ").trim();
+              const h = (document.querySelector('[role="dialog"] h2, [role="dialog"] h3, h1, h2') as HTMLElement | null)?.innerText?.trim() || "";
+              return { url: window.location.href, len: txt.length, sig: `${txt.slice(0, 160)}::${txt.slice(-160)}`, h, sample: txt.slice(0, 800) };
+            })
+            .catch(() => null);
+          if (subPostSnap) {
+            const subShotKey = await recordAtoZScreenshot(`sub:${item.label}:${sub.label}:${subPostSnap.sig}`);
+            const subChanged = subPostSnap.url !== subPreUrl || subPostSnap.sig !== afterSnap?.sig;
+            aToZItems.push({
+              label: sub.label,
+              kind: "button",
+              outcome: subPostSnap.url !== subPreUrl ? "navigated" : subChanged ? "opened_view" : "no_op",
+              detail: `Inside "${item.label}": ${subChanged ? subPostSnap.h || "Revealed sub-view content" : "No visible state change"}`,
+              urlAfter: subPostSnap.url !== subPreUrl ? subPostSnap.url : undefined,
+              responsive: subChanged,
+              latencyMs: Math.max(15, Date.now() - subT0),
+              imageKey: subShotKey,
+              newHeading: subPostSnap.h?.slice(0, 60) || undefined,
+              parentApp: item.label,
+            });
+            nestedSubScreensTested++;
+            if (subPostSnap.url !== normalizedUrl) break;
+          }
+        }
+      }
 
       if (afterSnap && afterSnap.dialogs > beforeSnap.dialogs) {
         await page.keyboard.press("Escape").catch(() => {});
         await page.waitForTimeout(180);
+        if (escapeClosedModal === null) {
+          const stillOpen = await page
+            .locator('[role="dialog"], dialog[open], [aria-modal="true"]')
+            .first()
+            .isVisible()
+            .catch(() => false);
+          escapeClosedModal = !stillOpen;
+        }
       }
     }
 
@@ -1838,6 +2000,12 @@ export async function runPlaywrightAudit(
       aggregatedLinks.length > 0 ? aggregatedLinks : []
     );
 
+    const latencyVals = aToZItems.map((i) => i.latencyMs).filter((v): v is number => typeof v === "number");
+    const avgLatencyMs =
+      latencyVals.length > 0
+        ? Math.round(latencyVals.reduce((s, n) => s + n, 0) / latencyVals.length)
+        : 0;
+
     const aToZAudit: AtoZAuditSummary = {
       mode: isFullAtoZ ? "full_atoz" : "standard",
       discoveredCount: allDiscovered.length,
@@ -1848,7 +2016,11 @@ export async function runPlaywrightAudit(
       appsTested: aToZItems.filter((i) => i.kind === "app").length,
       tabsTested: aToZItems.filter((i) => i.kind === "tab").length,
       buttonsTested: aToZItems.filter((i) => i.kind === "button").length,
-      routesTested: aToZItems.filter((i) => i.kind === "route").length,
+      routesTested: aToZItems.filter((i) => i.kind === "route" || i.kind === "external").length,
+      screenshotsCount: aToZScreenshotIdx,
+      avgLatencyMs,
+      missingA11yLabelsCount: aToZItems.filter((i) => i.missingA11yLabel).length,
+      nestedSubScreensTested,
       discoveredAppTextSample: mergedInteractiveText.slice(0, 600),
       items: aToZItems,
     };
