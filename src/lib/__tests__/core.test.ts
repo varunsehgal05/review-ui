@@ -11,7 +11,7 @@ import {
   parseRobotsAiBotBlocks,
   validateTargetUrl,
 } from "@/lib/auditor";
-import { isAdminEmail } from "@/lib/admin";
+import { isAdminEmail, verifyAdminPassword } from "@/lib/admin";
 import {
   calibrateTasks,
   computeOverallScores,
@@ -46,10 +46,14 @@ describe("SiteScope core helpers", () => {
     expect(v2.startsWith("review-example-com-work-v2-")).toBe(true);
   });
 
-  it("recognizes admin emails case-insensitively", () => {
-    expect(isAdminEmail("VARUN@SITESCOPE.LOCAL")).toBe(true);
+  it("restricts admin access strictly to varun.sehgal02@gmail.com and verifies admin password", () => {
+    expect(isAdminEmail("VARUN.SEHGAL02@GMAIL.COM")).toBe(true);
+    expect(isAdminEmail("varun@sitescope.local")).toBe(false);
+    expect(isAdminEmail("varunsehgal02@gmail.com")).toBe(false);
     expect(isAdminEmail("stranger@example.com")).toBe(false);
     expect(isAdminEmail(null)).toBe(false);
+    expect(verifyAdminPassword("V@run2Sehgal05!")).toBe(true);
+    expect(verifyAdminPassword("wrong-password")).toBe(false);
   });
 
   it("computes UX and AI overall grade accurately", () => {

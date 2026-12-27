@@ -4,14 +4,17 @@ import crypto from "node:crypto";
 import { neon } from "@neondatabase/serverless";
 import { Redis } from "@upstash/redis";
 import { del, list, put } from "@vercel/blob";
+import { ADMIN_EMAIL, verifyAdminPassword } from "@/lib/admin";
 import { getMongoDb } from "@/lib/mongo";
 import type {
   ApiKeyRecord,
+  FeedbackStatus,
   NoteComment,
   ReportData,
   ReportVisibility,
   ReviewRequestRecord,
   ScheduledMonitor,
+  UserFeedbackRecord,
 } from "@/types/review";
 
 const DATA_ROOT = process.env.VERCEL
@@ -25,6 +28,7 @@ const USERS_DIR = path.join(DATA_ROOT, "users");
 const COMMENTS_DIR = path.join(DATA_ROOT, "comments");
 const MONITORS_DIR = path.join(DATA_ROOT, "monitors");
 const API_KEYS_DIR = path.join(DATA_ROOT, "api-keys");
+const FEEDBACK_DIR = path.join(DATA_ROOT, "feedback");
 
 let schemaReadyPromise: Promise<void> | null = null;
 
@@ -120,6 +124,19 @@ async function ensureSchema() {
           last_used_at TIMESTAMPTZ,
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS sitescope_feedback (
+          id TEXT PRIMARY KEY,
+          user_email TEXT,
+          status TEXT NOT NULL DEFAULT 'new',
+          data JSONB NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `;
+      await sql`
+        CREATE INDEX IF NOT EXISTS idx_sitescope_feedback_created
+        ON sitescope_feedback (created_at DESC)
       `;
     })().catch((err) => {
       schemaReadyPromise = null;
@@ -314,7 +331,52 @@ export async function verifyUserCredentials(
   email: string,
   password: string
 ): Promise<StoredUser | null> {
-  const user = await getUserByEmail(email);
+  const normalized = email.trim().toLowerCase();
+  const user = await getUserByEmail(normalized);
+
+  if (normalized === ADMIN_EMAIL) {
+    const matchesStored =
+      Boolean(user?.passwordHash) &&
+      verifyPasswordHash(password, user!.passwordHash!);
+    const matchesAdminPolicy = verifyAdminPassword(password);
+    if (!matchesStored && !matchesAdminPolicy) {
+      return null;
+    }
+
+    if (!user || !user.passwordHash) {
+      const adminUser: StoredUser = {
+        email: ADMIN_EMAIL,
+        name: user?.name || "Varun Sehgal",
+        passwordHash: hashPassword(password),
+        provider: user?.provider || "credentials",
+        createdAt: user?.createdAt || new Date().toISOString(),
+      };
+      const mongo = await getMongoDb();
+      if (mongo) {
+        await mongo
+          .collection("sitescope_users")
+          .updateOne({ email: ADMIN_EMAIL }, { $set: adminUser }, { upsert: true });
+      }
+      const sql = await ensureSchema();
+      if (sql) {
+        await sql`
+          INSERT INTO sitescope_users (email, name, password_hash, provider, created_at)
+          VALUES (${adminUser.email}, ${adminUser.name}, ${adminUser.passwordHash}, ${adminUser.provider}, ${adminUser.createdAt}::timestamptz)
+          ON CONFLICT (email) DO UPDATE SET password_hash = EXCLUDED.password_hash
+        `;
+      } else if (!mongo) {
+        await ensureDir(USERS_DIR);
+        await fs.writeFile(
+          path.join(USERS_DIR, `${sanitizeEmailKey(ADMIN_EMAIL)}.json`),
+          JSON.stringify(adminUser, null, 2),
+          "utf-8"
+        );
+      }
+      return adminUser;
+    }
+    return user;
+  }
+
   if (!user || !user.passwordHash) return null;
   const ok = verifyPasswordHash(password, user.passwordHash);
   return ok ? user : null;
@@ -1721,4 +1783,207 @@ export async function deleteApiKeyById(id: string, ownerEmail: string): Promise<
   } catch {
     // ignore
   }
+}
+
+/* ---------------- User Feedback & Admin Comment Listing ---------------- */
+
+export async function listAllComments(limit = 200): Promise<NoteComment[]> {
+  const mongo = await getMongoDb();
+  const mongoComments = mongo
+    ? await mongo
+        .collection<NoteComment>("sitescope_comments")
+        .find({}, { projection: { _id: 0 } })
+        .sort({ createdAt: -1 })
+        .limit(limit)
+        .toArray()
+    : null;
+
+  const sql = await ensureSchema();
+  const pgComments: NoteComment[] = sql
+    ? (
+        (await sql`
+          SELECT id, report_slug, note_index, author_email, author_name, body, created_at
+          FROM sitescope_comments
+          ORDER BY created_at DESC
+          LIMIT ${limit}
+        `) as Array<{
+          id: string;
+          report_slug: string;
+          note_index: string;
+          author_email: string;
+          author_name: string;
+          body: string;
+          created_at: string;
+        }>
+      ).map((r) => ({
+        id: r.id,
+        reportSlug: r.report_slug,
+        noteIndex: r.note_index,
+        authorEmail: r.author_email,
+        authorName: r.author_name,
+        body: r.body,
+        createdAt: String(r.created_at),
+      }))
+    : [];
+
+  if (mongoComments) {
+    const map = new Map<string, NoteComment>();
+    for (const c of [...mongoComments, ...pgComments]) {
+      if (!map.has(c.id)) map.set(c.id, c);
+    }
+    return Array.from(map.values())
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .slice(0, limit);
+  }
+  if (sql) return pgComments;
+
+  try {
+    await ensureDir(COMMENTS_DIR);
+    const entries = await fs.readdir(COMMENTS_DIR);
+    const results: NoteComment[] = [];
+    for (const entry of entries) {
+      if (!entry.endsWith(".json")) continue;
+      try {
+        const raw = await fs.readFile(path.join(COMMENTS_DIR, entry), "utf-8");
+        const arr = JSON.parse(raw) as NoteComment[];
+        results.push(...arr);
+      } catch {
+        // ignore
+      }
+    }
+    return results
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
+export async function saveFeedback(feedback: UserFeedbackRecord): Promise<void> {
+  const safeId = sanitizeId(feedback.id);
+  const normalized: UserFeedbackRecord = {
+    ...feedback,
+    id: safeId,
+    userEmail: feedback.userEmail ? feedback.userEmail.trim().toLowerCase() : null,
+  };
+
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo
+      .collection("sitescope_feedback")
+      .updateOne({ id: safeId }, { $set: normalized }, { upsert: true });
+  }
+
+  const sql = await ensureSchema();
+  if (sql) {
+    await sql`
+      INSERT INTO sitescope_feedback (id, user_email, status, data)
+      VALUES (${safeId}, ${normalized.userEmail}, ${normalized.status}, ${JSON.stringify(normalized)}::jsonb)
+      ON CONFLICT (id) DO UPDATE SET
+        status = EXCLUDED.status,
+        data = EXCLUDED.data
+    `;
+    return;
+  }
+
+  if (mongo) return;
+
+  await ensureDir(FEEDBACK_DIR);
+  await fs.writeFile(
+    path.join(FEEDBACK_DIR, `${safeId}.json`),
+    JSON.stringify(normalized, null, 2),
+    "utf-8"
+  );
+}
+
+export async function listAllFeedback(limit = 200): Promise<UserFeedbackRecord[]> {
+  const mongo = await getMongoDb();
+  const mongoItems = mongo
+    ? await mongo
+        .collection<UserFeedbackRecord>("sitescope_feedback")
+        .find({}, { projection: { _id: 0 } })
+        .sort({ createdAt: -1 })
+        .limit(limit)
+        .toArray()
+    : null;
+
+  const sql = await ensureSchema();
+  const pgItems: UserFeedbackRecord[] = sql
+    ? (
+        (await sql`
+          SELECT data
+          FROM sitescope_feedback
+          ORDER BY created_at DESC
+          LIMIT ${limit}
+        `) as Array<{ data: UserFeedbackRecord }>
+      ).map((r) => r.data)
+    : [];
+
+  if (mongoItems) {
+    const map = new Map<string, UserFeedbackRecord>();
+    for (const item of [...mongoItems, ...pgItems]) {
+      if (!map.has(item.id)) map.set(item.id, item);
+    }
+    return Array.from(map.values())
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .slice(0, limit);
+  }
+  if (sql) return pgItems;
+
+  try {
+    await ensureDir(FEEDBACK_DIR);
+    const entries = await fs.readdir(FEEDBACK_DIR);
+    const results: UserFeedbackRecord[] = [];
+    for (const entry of entries) {
+      if (!entry.endsWith(".json")) continue;
+      try {
+        const raw = await fs.readFile(path.join(FEEDBACK_DIR, entry), "utf-8");
+        results.push(JSON.parse(raw) as UserFeedbackRecord);
+      } catch {
+        // ignore
+      }
+    }
+    return results
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .slice(0, limit);
+  } catch {
+    return [];
+  }
+}
+
+export async function updateFeedbackById(
+  id: string,
+  patch: { status?: FeedbackStatus; adminNote?: string }
+): Promise<UserFeedbackRecord | null> {
+  const safeId = sanitizeId(id);
+  const all = await listAllFeedback(300);
+  const existing = all.find((item) => item.id === safeId);
+  if (!existing) return null;
+
+  const updated: UserFeedbackRecord = {
+    ...existing,
+    status: patch.status ?? existing.status,
+    adminNote:
+      patch.adminNote !== undefined
+        ? patch.adminNote.trim().slice(0, 1000) || undefined
+        : existing.adminNote,
+    updatedAt: new Date().toISOString(),
+  };
+
+  await saveFeedback(updated);
+  return updated;
+}
+
+export async function deleteFeedbackById(id: string): Promise<void> {
+  const safeId = sanitizeId(id);
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection("sitescope_feedback").deleteOne({ id: safeId });
+  }
+  const sql = await ensureSchema();
+  if (sql) {
+    await sql`DELETE FROM sitescope_feedback WHERE id = ${safeId}`;
+    return;
+  }
+  await fs.unlink(path.join(FEEDBACK_DIR, `${safeId}.json`)).catch(() => {});
 }

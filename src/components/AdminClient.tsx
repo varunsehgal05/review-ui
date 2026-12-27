@@ -3,16 +3,33 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { signOut } from "next-auth/react";
+import {
+  Activity,
+  BarChart3,
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  MessageSquare,
+  Search,
+  Star,
+  Trash2,
+  UserCheck,
+  Users,
+} from "lucide-react";
 import { BrandMark } from "@/components/BrandMark";
 import { ButtonSpinner } from "@/components/Spinner";
 import type { CloudStackStatus } from "@/lib/cloud-status";
 import type {
+  FeedbackCategory,
+  FeedbackStatus,
+  NoteComment,
   ReportData,
   ReportVisibility,
   ReviewRequestRecord,
   ReviewStatus,
   ScheduledMonitor,
   SiteCategory,
+  UserFeedbackRecord,
 } from "@/types/review";
 import type { StoredUser } from "@/lib/storage";
 
@@ -22,10 +39,40 @@ interface AdminClientProps {
   initialReports: ReportData[];
   initialUsers: StoredUser[];
   initialMonitors?: ScheduledMonitor[];
+  initialFeedback?: UserFeedbackRecord[];
+  initialComments?: NoteComment[];
   cloudStatus?: CloudStackStatus;
 }
 
-type DeskTab = "queue" | "reports" | "monitors" | "users";
+type DeskTab = "queue" | "reports" | "users" | "feedback" | "monitors";
+
+interface EnrichedUserSummary {
+  email: string;
+  name: string;
+  provider: string;
+  createdAt: string;
+  lastActiveAt: string;
+  requests: ReviewRequestRecord[];
+  ownedReports: ReportData[];
+  sharedReports: ReportData[];
+  monitors: ScheduledMonitor[];
+  feedback: UserFeedbackRecord[];
+  comments: NoteComment[];
+  reviewedSites: Array<{
+    url: string;
+    host: string;
+    category: SiteCategory;
+    status: ReviewStatus;
+    reportSlug?: string;
+    grade?: string;
+    desktopScore?: number;
+    mobileScore?: number;
+    aiScore?: number;
+    createdAt: string;
+  }>;
+  avgDesktopScore: number | null;
+  avgMobileScore: number | null;
+}
 
 function StatusPill({ status }: { status: ReviewStatus }) {
   const styles: Record<ReviewStatus, string> = {
@@ -44,23 +91,88 @@ function StatusPill({ status }: { status: ReviewStatus }) {
   );
 }
 
+function FeedbackStatusBadge({ status }: { status: FeedbackStatus }) {
+  const styles: Record<FeedbackStatus, string> = {
+    new: "bg-[#fef4d6] text-[#8a5612] border-[#f0d890]",
+    reviewed: "bg-[#e8ecf5] text-[#394982] border-[#cbd0de]",
+    resolved: "bg-[#e3f2ec] text-[#245c4b] border-[#b7dccd]",
+  };
+  return (
+    <span
+      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 font-mono-meta text-[10px] uppercase tracking-wider ${styles[status]}`}
+    >
+      {status}
+    </span>
+  );
+}
+
+const FEEDBACK_CATEGORY_LABELS: Record<FeedbackCategory, string> = {
+  general: "General",
+  review_quality: "Review quality",
+  ux: "UI / UX",
+  feature: "Feature request",
+  bug: "Bug report",
+};
+
+function safeHost(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).hostname.replace(/^www\./, "");
+  } catch {
+    return rawUrl;
+  }
+}
+
+function formatDateShort(iso?: string): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+function downloadCsv(filename: string, headers: string[], rows: string[][]) {
+  const esc = (v: string) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const csv = [headers.map(esc).join(","), ...rows.map((r) => r.map(esc).join(","))].join("\n");
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 export function AdminClient({
   adminEmail,
   initialRequests,
   initialReports,
   initialUsers,
   initialMonitors = [],
+  initialFeedback = [],
+  initialComments = [],
   cloudStatus,
 }: AdminClientProps) {
   const [tab, setTab] = useState<DeskTab>("queue");
   const [requests, setRequests] = useState<ReviewRequestRecord[]>(initialRequests);
   const [reports, setReports] = useState<ReportData[]>(initialReports);
-  const [users] = useState<StoredUser[]>(initialUsers);
+  const [users, setUsers] = useState<StoredUser[]>(initialUsers);
   const [monitors, setMonitors] = useState<ScheduledMonitor[]>(initialMonitors);
+  const [feedbackList, setFeedbackList] = useState<UserFeedbackRecord[]>(initialFeedback);
+  const [comments, setComments] = useState<NoteComment[]>(initialComments);
 
   const [statusFilter, setStatusFilter] = useState<ReviewStatus | "All">("All");
+  const [userEmailFilter, setUserEmailFilter] = useState<string | null>(null);
+  const [gradeFilter, setGradeFilter] = useState<"All" | "A" | "B" | "C" | "D">("All");
+  const [visibilityFilter, setVisibilityFilter] = useState<ReportVisibility | "All">("All");
+  const [feedbackStatusFilter, setFeedbackStatusFilter] = useState<FeedbackStatus | "all">("all");
+  const [feedbackCategoryFilter, setFeedbackCategoryFilter] = useState<FeedbackCategory | "all">("all");
+  const [userSort, setUserSort] = useState<"active" | "reviews" | "joined" | "email">("active");
   const [searchQuery, setSearchQuery] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [adminNoteDrafts, setAdminNoteDrafts] = useState<Record<string, string>>({});
 
   // Quick Launch Form
   const [launchUrl, setLaunchUrl] = useState("");
@@ -69,6 +181,10 @@ export function AdminClient({
   const [launchRole, setLaunchRole] = useState("");
   const [launching, setLaunching] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
+
+  // User Dossier Dialog
+  const userDialogRef = useRef<HTMLDialogElement | null>(null);
+  const [inspectedUserEmail, setInspectedUserEmail] = useState<string | null>(null);
 
   // Studio Editor Modal
   const studioRef = useRef<HTMLDialogElement | null>(null);
@@ -94,41 +210,44 @@ export function AdminClient({
   const [savingStudio, setSavingStudio] = useState(false);
   const [studioStatus, setStudioStatus] = useState<string | null>(null);
 
-  // Poll automatically while any request is New or Reviewing
   const hasActiveJobs = requests.some(
     (r) => r.status === "New" || r.status === "Reviewing"
   );
 
+  async function refreshOverview() {
+    try {
+      const res = await fetch("/api/admin/overview");
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        requests: ReviewRequestRecord[];
+        reports: ReportData[];
+        users: StoredUser[];
+        monitors?: ScheduledMonitor[];
+        feedback?: UserFeedbackRecord[];
+        comments?: NoteComment[];
+      };
+      setRequests(data.requests);
+      setReports(data.reports);
+      setUsers(data.users);
+      if (data.monitors) setMonitors(data.monitors);
+      if (data.feedback) setFeedbackList(data.feedback);
+      if (data.comments) setComments(data.comments);
+    } catch {
+      // ignore transient poll failures
+    }
+  }
+
   useEffect(() => {
     if (!hasActiveJobs) return;
-    const timer = setInterval(async () => {
-      try {
-        const res = await fetch("/api/admin/overview");
-        if (!res.ok) return;
-        const data = (await res.json()) as {
-          requests: ReviewRequestRecord[];
-          reports: ReportData[];
-          users: StoredUser[];
-        };
-        setRequests(data.requests);
-        setReports(data.reports);
-      } catch {
-        // ignore
-      }
-    }, 2000);
+    const timer = setInterval(() => {
+      void refreshOverview();
+    }, 2200);
     return () => clearInterval(timer);
   }, [hasActiveJobs]);
 
-  async function refreshOverview() {
-    const res = await fetch("/api/admin/overview");
-    if (!res.ok) return;
-    const data = (await res.json()) as {
-      requests: ReviewRequestRecord[];
-      reports: ReportData[];
-      users: StoredUser[];
-    };
-    setRequests(data.requests);
-    setReports(data.reports);
+  function openUserDossier(email: string) {
+    setInspectedUserEmail(email.toLowerCase());
+    userDialogRef.current?.showModal();
   }
 
   function openStudio(report: ReportData) {
@@ -191,6 +310,44 @@ export function AdminClient({
     });
     if (res.ok) {
       setMonitors((prev) => prev.filter((m) => m.id !== id));
+    }
+  }
+
+  async function updateFeedback(
+    id: string,
+    payload: { status?: FeedbackStatus; adminNote?: string }
+  ) {
+    setBusyId(`fb-${id}`);
+    try {
+      const res = await fetch(`/api/admin/feedback/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { feedback?: UserFeedbackRecord };
+        if (data.feedback) {
+          setFeedbackList((prev) =>
+            prev.map((f) => (f.id === id ? data.feedback! : f))
+          );
+        }
+      }
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function deleteFeedback(id: string) {
+    setBusyId(`fb-${id}`);
+    try {
+      const res = await fetch(`/api/admin/feedback/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        setFeedbackList((prev) => prev.filter((f) => f.id !== id));
+      }
+    } finally {
+      setBusyId(null);
     }
   }
 
@@ -315,39 +472,313 @@ export function AdminClient({
     }
   }
 
+  // Merge all known emails from users + requests + reports + monitors + feedback + comments
+  const userDirectory = useMemo<EnrichedUserSummary[]>(() => {
+    const byEmail = new Map<
+      string,
+      {
+        email: string;
+        name: string;
+        provider: string;
+        createdAt: string;
+      }
+    >();
+
+    for (const u of users) {
+      const em = u.email.trim().toLowerCase();
+      byEmail.set(em, {
+        email: em,
+        name: u.name || em.split("@")[0],
+        provider: u.provider || "credentials",
+        createdAt: u.createdAt,
+      });
+    }
+
+    const ensureEmail = (raw?: string | null, fallbackName?: string) => {
+      if (!raw) return;
+      const em = raw.trim().toLowerCase();
+      if (!em || byEmail.has(em)) return;
+      byEmail.set(em, {
+        email: em,
+        name: fallbackName || em.split("@")[0],
+        provider: "activity",
+        createdAt: new Date().toISOString(),
+      });
+    };
+
+    for (const r of requests) ensureEmail(r.ownerEmail);
+    for (const rep of reports) ensureEmail(rep.ownerEmail);
+    for (const m of monitors) ensureEmail(m.ownerEmail);
+    for (const f of feedbackList) ensureEmail(f.userEmail, f.userName);
+    for (const c of comments) ensureEmail(c.authorEmail, c.authorName);
+
+    const reportsBySlug = new Map(reports.map((rep) => [rep.slug, rep]));
+
+    const summaries: EnrichedUserSummary[] = [];
+    for (const base of byEmail.values()) {
+      const em = base.email;
+      const userReqs = requests.filter((r) => r.ownerEmail.toLowerCase() === em);
+      const ownedReps = reports.filter((rep) => rep.ownerEmail.toLowerCase() === em);
+      const sharedReps = reports.filter(
+        (rep) =>
+          rep.ownerEmail.toLowerCase() !== em &&
+          (rep.sharedWith ?? []).some((s) => s.toLowerCase() === em)
+      );
+      const userMons = monitors.filter((m) => m.ownerEmail.toLowerCase() === em);
+      const userFbs = feedbackList.filter(
+        (f) => f.userEmail?.toLowerCase() === em
+      );
+      const userComments = comments.filter(
+        (c) => c.authorEmail.toLowerCase() === em
+      );
+
+      // Build reviewed sites combining requests and any standalone reports
+      const seenSlugs = new Set<string>();
+      const reviewedSites: EnrichedUserSummary["reviewedSites"] = [];
+      for (const req of userReqs) {
+        const rep = req.reportSlug ? reportsBySlug.get(req.reportSlug) : undefined;
+        if (req.reportSlug) seenSlugs.add(req.reportSlug);
+        reviewedSites.push({
+          url: req.url,
+          host: safeHost(req.url),
+          category: req.siteCategory,
+          status: req.status,
+          reportSlug: req.reportSlug,
+          grade: rep?.diagnostics.scores?.grade,
+          desktopScore: rep?.diagnostics.scores?.desktopScore,
+          mobileScore: rep?.diagnostics.scores?.mobileScore,
+          aiScore: rep?.diagnostics.scores?.aiScore,
+          createdAt: req.createdAt,
+        });
+      }
+      for (const rep of ownedReps) {
+        if (seenSlugs.has(rep.slug)) continue;
+        reviewedSites.push({
+          url: rep.targetUrl,
+          host: rep.siteHost || safeHost(rep.targetUrl),
+          category: rep.siteCategory,
+          status: "Completed",
+          reportSlug: rep.slug,
+          grade: rep.diagnostics.scores?.grade,
+          desktopScore: rep.diagnostics.scores?.desktopScore,
+          mobileScore: rep.diagnostics.scores?.mobileScore,
+          aiScore: rep.diagnostics.scores?.aiScore,
+          createdAt: rep.createdAt,
+        });
+      }
+
+      const scoredReports = ownedReps.filter((r) => r.diagnostics.scores);
+      const avgDesktopScore =
+        scoredReports.length > 0
+          ? Number(
+              (
+                scoredReports.reduce(
+                  (acc, r) => acc + (r.diagnostics.scores?.desktopScore ?? 0),
+                  0
+                ) / scoredReports.length
+              ).toFixed(1)
+            )
+          : null;
+      const avgMobileScore =
+        scoredReports.length > 0
+          ? Number(
+              (
+                scoredReports.reduce(
+                  (acc, r) => acc + (r.diagnostics.scores?.mobileScore ?? 0),
+                  0
+                ) / scoredReports.length
+              ).toFixed(1)
+            )
+          : null;
+
+      const allDates = [
+        base.createdAt,
+        ...userReqs.map((r) => r.updatedAt || r.createdAt),
+        ...ownedReps.map((r) => r.createdAt),
+        ...userFbs.map((f) => f.createdAt),
+        ...userComments.map((c) => c.createdAt),
+      ]
+        .map((s) => new Date(s).getTime())
+        .filter((t) => Number.isFinite(t));
+
+      const lastActiveAt =
+        allDates.length > 0
+          ? new Date(Math.max(...allDates)).toISOString()
+          : base.createdAt;
+
+      summaries.push({
+        ...base,
+        lastActiveAt,
+        requests: userReqs,
+        ownedReports: ownedReps,
+        sharedReports: sharedReps,
+        monitors: userMons,
+        feedback: userFbs,
+        comments: userComments,
+        reviewedSites,
+        avgDesktopScore,
+        avgMobileScore,
+      });
+    }
+
+    return summaries;
+  }, [users, requests, reports, monitors, feedbackList, comments]);
+
+  const inspectedUser = useMemo(
+    () =>
+      inspectedUserEmail
+        ? userDirectory.find((u) => u.email === inspectedUserEmail) ?? null
+        : null,
+    [userDirectory, inspectedUserEmail]
+  );
+
+  // Analytics metrics
+  const analytics = useMemo(() => {
+    const gradeCounts = { A: 0, B: 0, C: 0, D: 0 };
+    const categoryCounts: Record<SiteCategory, number> = {
+      portfolio: 0,
+      saas: 0,
+      landing: 0,
+      webapp: 0,
+      other: 0,
+    };
+    const hostMap = new Map<
+      string,
+      { host: string; count: number; latestGrade?: string; latestSlug?: string }
+    >();
+    let resumeReportsCount = 0;
+    let atozReportsCount = 0;
+
+    for (const rep of reports) {
+      const g = rep.diagnostics.scores?.grade;
+      if (g && g in gradeCounts) gradeCounts[g]++;
+      categoryCounts[rep.siteCategory] = (categoryCounts[rep.siteCategory] || 0) + 1;
+      if (rep.diagnostics.resumeReview?.found) resumeReportsCount++;
+      if (rep.diagnostics.aToZAudit?.mode === "full_atoz") atozReportsCount++;
+
+      const h = rep.siteHost || safeHost(rep.targetUrl);
+      const prev = hostMap.get(h);
+      hostMap.set(h, {
+        host: h,
+        count: (prev?.count || 0) + 1,
+        latestGrade: prev?.latestGrade ?? g,
+        latestSlug: prev?.latestSlug ?? rep.slug,
+      });
+    }
+
+    const topHosts = Array.from(hostMap.values())
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 5);
+
+    const newFeedbackCount = feedbackList.filter((f) => f.status === "new").length;
+    const avgRating =
+      feedbackList.length > 0
+        ? (
+            feedbackList.reduce((acc, f) => acc + (f.rating || 5), 0) /
+            feedbackList.length
+          ).toFixed(1)
+        : "—";
+
+    const avgAxe =
+      reports.length > 0
+        ? (
+            reports.reduce(
+              (acc, r) => acc + (r.diagnostics?.axeDesktopViolations ?? 0),
+              0
+            ) / reports.length
+          ).toFixed(1)
+        : "0.0";
+
+    const completedCount = requests.filter((r) => r.status === "Completed").length;
+    const successRate =
+      requests.length > 0
+        ? Math.round((completedCount / requests.length) * 100)
+        : 100;
+
+    return {
+      gradeCounts,
+      categoryCounts,
+      topHosts,
+      resumeReportsCount,
+      atozReportsCount,
+      newFeedbackCount,
+      avgRating,
+      avgAxe,
+      successRate,
+    };
+  }, [reports, requests, feedbackList]);
+
   const filteredRequests = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return requests.filter((r) => {
       if (statusFilter !== "All" && r.status !== statusFilter) return false;
+      if (userEmailFilter && r.ownerEmail.toLowerCase() !== userEmailFilter) return false;
       if (!q) return true;
       return (
         r.url.toLowerCase().includes(q) ||
         r.ownerEmail.toLowerCase().includes(q) ||
-        r.siteCategory.toLowerCase().includes(q)
+        r.siteCategory.toLowerCase().includes(q) ||
+        (r.targetRole || "").toLowerCase().includes(q)
       );
     });
-  }, [requests, statusFilter, searchQuery]);
+  }, [requests, statusFilter, userEmailFilter, searchQuery]);
 
   const filteredReports = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return reports;
-    return reports.filter(
-      (r) =>
+    return reports.filter((r) => {
+      if (userEmailFilter && r.ownerEmail.toLowerCase() !== userEmailFilter) return false;
+      if (gradeFilter !== "All" && r.diagnostics.scores?.grade !== gradeFilter) return false;
+      if (visibilityFilter !== "All" && (r.visibility ?? "private") !== visibilityFilter)
+        return false;
+      if (!q) return true;
+      return (
         r.siteTitle.toLowerCase().includes(q) ||
         r.targetUrl.toLowerCase().includes(q) ||
         r.ownerEmail.toLowerCase().includes(q) ||
         r.slug.toLowerCase().includes(q)
-    );
-  }, [reports, searchQuery]);
+      );
+    });
+  }, [reports, userEmailFilter, gradeFilter, visibilityFilter, searchQuery]);
 
-  const avgAxe = useMemo(() => {
-    if (reports.length === 0) return "0.0";
-    const total = reports.reduce(
-      (acc, r) => acc + (r.diagnostics?.axeDesktopViolations ?? 0),
-      0
-    );
-    return (total / reports.length).toFixed(1);
-  }, [reports]);
+  const filteredUsers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const list = userDirectory.filter((u) => {
+      if (!q) return true;
+      return (
+        u.email.includes(q) ||
+        u.name.toLowerCase().includes(q) ||
+        u.provider.toLowerCase().includes(q) ||
+        u.reviewedSites.some(
+          (s) => s.url.toLowerCase().includes(q) || s.host.toLowerCase().includes(q)
+        )
+      );
+    });
+
+    return [...list].sort((a, b) => {
+      if (userSort === "reviews") return b.reviewedSites.length - a.reviewedSites.length;
+      if (userSort === "email") return a.email.localeCompare(b.email);
+      if (userSort === "joined")
+        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      return new Date(b.lastActiveAt).getTime() - new Date(a.lastActiveAt).getTime();
+    });
+  }, [userDirectory, searchQuery, userSort]);
+
+  const filteredFeedback = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return feedbackList.filter((f) => {
+      if (feedbackStatusFilter !== "all" && f.status !== feedbackStatusFilter) return false;
+      if (feedbackCategoryFilter !== "all" && f.category !== feedbackCategoryFilter)
+        return false;
+      if (userEmailFilter && f.userEmail?.toLowerCase() !== userEmailFilter) return false;
+      if (!q) return true;
+      return (
+        f.message.toLowerCase().includes(q) ||
+        (f.userEmail || "").toLowerCase().includes(q) ||
+        f.userName.toLowerCase().includes(q) ||
+        (f.reportSlug || "").toLowerCase().includes(q)
+      );
+    });
+  }, [feedbackList, feedbackStatusFilter, feedbackCategoryFilter, userEmailFilter, searchQuery]);
 
   return (
     <div className="min-h-screen flex flex-col bg-[#faf9f4] text-[#141b33]">
@@ -366,6 +797,9 @@ export function AdminClient({
           <Link href="/submit" className="hover:underline underline-offset-4">
             Submit desk ↗
           </Link>
+          <Link href="/explore" className="hover:underline underline-offset-4">
+            Explore gallery
+          </Link>
           <Link
             href="/r/portfolio-review-varun-sehgal#review"
             className="hover:underline underline-offset-4"
@@ -382,25 +816,51 @@ export function AdminClient({
         </div>
       </header>
 
-      <main className="flex-1 wrap-editorial py-10 space-y-10">
-        {/* Title + Refresh */}
+      <main className="flex-1 wrap-editorial py-10 space-y-8">
+        {/* Title + Refresh + Export */}
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="space-y-2">
             <p className="font-eyebrow text-[#394982]">
-              REVIEW DESK & STUDIO
+              ADVANCED REVIEW DESK · USERS, ANALYTICS &amp; FEEDBACK
             </p>
-            <h1 className="editorial-h1 text-[44px] sm:text-[56px] text-[#141b33]">
-              Manage <em className="editorial-em">reviews.</em>
+            <h1 className="editorial-h1 text-[42px] sm:text-[54px] text-[#141b33]">
+              Command <em className="editorial-em">center.</em>
             </h1>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void refreshOverview()}
-            className="rounded-full border border-[#141b33] px-4 py-2 text-[13px] font-medium hover:bg-[#eef1f8] cursor-pointer"
-          >
-            Refresh desk ↻
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() =>
+                downloadCsv(
+                  "sitescope-users-reviews.csv",
+                  ["Email", "Name", "Provider", "Reviews", "AvgDesktop", "AvgMobile", "FeedbackCount", "SitesReviewed", "LastActive"],
+                  userDirectory.map((u) => [
+                    u.email,
+                    u.name,
+                    u.provider,
+                    String(u.reviewedSites.length),
+                    u.avgDesktopScore !== null ? String(u.avgDesktopScore) : "",
+                    u.avgMobileScore !== null ? String(u.avgMobileScore) : "",
+                    String(u.feedback.length),
+                    u.reviewedSites.map((s) => s.url).join(" | "),
+                    u.lastActiveAt,
+                  ])
+                )
+              }
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#cbd0de] bg-[#fffefa] px-4 py-2 text-[13px] font-medium hover:bg-[#eef1f8] cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void refreshOverview()}
+              className="rounded-full border border-[#141b33] px-4 py-2 text-[13px] font-medium hover:bg-[#eef1f8] cursor-pointer"
+            >
+              Refresh desk ↻
+            </button>
+          </div>
         </div>
 
         {/* Multi-Cloud Stack Health */}
@@ -498,46 +958,179 @@ export function AdminClient({
         )}
 
         {/* KPI Cards */}
-        <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <section className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
           {[
             {
-              label: "Total requests",
+              label: "Review requests",
               value: String(requests.length),
-              sub: `${requests.filter((r) => r.status === "Reviewing" || r.status === "New").length} running`,
+              sub: `${analytics.successRate}% completed · ${requests.filter((r) => r.status === "Reviewing" || r.status === "New").length} active`,
+              onClick: () => setTab("queue"),
             },
             {
               label: "Published reports",
               value: String(reports.length),
-              sub: `${reports.filter((r) => (r.sharedWith?.length ?? 0) > 0 || r.visibility !== "private").length} shared`,
+              sub: `${analytics.atozReportsCount} A–Z · ${analytics.resumeReportsCount} résumé scans`,
+              onClick: () => setTab("reports"),
             },
             {
-              label: "Registered users",
-              value: String(users.length),
-              sub: cloudStatus?.mongodb.configured
-                ? "MongoDB Atlas"
-                : cloudStatus?.postgres.configured
-                  ? "Neon Postgres"
-                  : "Local auth store",
+              label: "Active users",
+              value: String(userDirectory.length),
+              sub: `${users.length} signed accounts · ${monitors.length} watches`,
+              onClick: () => setTab("users"),
+            },
+            {
+              label: "User feedback",
+              value: String(feedbackList.length),
+              sub: `${analytics.newFeedbackCount} unread · ${analytics.avgRating}★ avg rating`,
+              highlight: analytics.newFeedbackCount > 0,
+              onClick: () => setTab("feedback"),
             },
             {
               label: "Avg desktop axe",
-              value: avgAxe,
-              sub: "Findings per site",
+              value: analytics.avgAxe,
+              sub: `${comments.length} note comments`,
+              onClick: () => setTab("reports"),
             },
           ].map((kpi) => (
-            <div
+            <button
               key={kpi.label}
-              className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-5 space-y-1"
+              type="button"
+              onClick={kpi.onClick}
+              className={`text-left rounded-[14px] border p-5 space-y-1 transition-colors cursor-pointer ${
+                kpi.highlight
+                  ? "border-[#e36d43] bg-[#fff8f3] hover:bg-[#fef1e8]"
+                  : "border-[#cbd0de] bg-[#fffefa] hover:bg-[#f4f6fb]"
+              }`}
             >
               <div className="font-eyebrow text-[#394982]">{kpi.label}</div>
-              <div className="font-editorial text-[36px] leading-tight text-[#141b33]">
+              <div className="font-editorial text-[34px] leading-tight text-[#141b33]">
                 {kpi.value}
               </div>
               <div className="font-mono-meta text-[11px] text-[#4a5572]">
                 {kpi.sub}
               </div>
-            </div>
+            </button>
           ))}
+        </section>
+
+        {/* Visual Analytics Breakdown */}
+        <section className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          {/* Grade Distribution */}
+          <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="font-eyebrow text-[#394982] inline-flex items-center gap-1.5">
+                <BarChart3 className="w-3.5 h-3.5" /> REPORT GRADE SPREAD
+              </span>
+              <span className="font-mono-meta text-[11px] text-[#4a5572]">
+                {reports.length} reports
+              </span>
+            </div>
+            <div className="space-y-2">
+              {(["A", "B", "C", "D"] as const).map((g) => {
+                const count = analytics.gradeCounts[g];
+                const pct = reports.length ? Math.round((count / reports.length) * 100) : 0;
+                const colors: Record<typeof g, string> = {
+                  A: "bg-[#245c4b]",
+                  B: "bg-[#394982]",
+                  C: "bg-[#d68910]",
+                  D: "bg-[#963c29]",
+                };
+                return (
+                  <button
+                    key={g}
+                    type="button"
+                    onClick={() => {
+                      setGradeFilter(g);
+                      setTab("reports");
+                    }}
+                    className="w-full text-left flex items-center gap-3 text-[12px] font-mono-meta hover:opacity-85 cursor-pointer"
+                  >
+                    <span className="w-6 font-semibold text-[#141b33]">{g}</span>
+                    <div className="flex-1 h-2.5 rounded-full bg-[#eef1f8] overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${colors[g]}`}
+                        style={{ width: `${Math.max(pct, count > 0 ? 6 : 0)}%` }}
+                      />
+                    </div>
+                    <span className="w-16 text-right text-[#4a5572]">
+                      {count} ({pct}%)
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Site Category Breakdown */}
+          <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="font-eyebrow text-[#394982] inline-flex items-center gap-1.5">
+                <Activity className="w-3.5 h-3.5" /> SITE TYPES REVIEWED
+              </span>
+              <span className="font-mono-meta text-[11px] text-[#4a5572]">
+                All-time
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-[12px]">
+              {(
+                [
+                  { key: "portfolio", label: "Portfolio" },
+                  { key: "saas", label: "SaaS" },
+                  { key: "landing", label: "Landing" },
+                  { key: "webapp", label: "Web App" },
+                  { key: "other", label: "Any site" },
+                ] as const
+              ).map((c) => (
+                <div
+                  key={c.key}
+                  className="rounded-[10px] border border-[#e5e8f1] bg-[#faf9f4] px-3 py-2 flex items-center justify-between"
+                >
+                  <span className="text-[#4a5572]">{c.label}</span>
+                  <span className="font-mono-meta font-semibold text-[#141b33]">
+                    {analytics.categoryCounts[c.key] || 0}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Most Audited Domains */}
+          <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="font-eyebrow text-[#394982]">
+                MOST REVIEWED DOMAINS
+              </span>
+              <span className="font-mono-meta text-[11px] text-[#4a5572]">
+                Click to filter
+              </span>
+            </div>
+            {analytics.topHosts.length === 0 ? (
+              <p className="text-[13px] text-[#4a5572]">No domains audited yet.</p>
+            ) : (
+              <div className="space-y-1.5">
+                {analytics.topHosts.map((h) => (
+                  <button
+                    key={h.host}
+                    type="button"
+                    onClick={() => setSearchQuery(h.host)}
+                    className="w-full flex items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12px] hover:bg-[#eef1f8] cursor-pointer"
+                  >
+                    <span className="font-mono-meta text-[#141b33] truncate">
+                      {h.host}
+                    </span>
+                    <span className="inline-flex items-center gap-2 shrink-0 font-mono-meta text-[11px] text-[#394982]">
+                      {h.latestGrade && (
+                        <span className="rounded-full bg-[#141b33] text-[#f5d565] px-2 py-0.2 text-[10px]">
+                          {h.latestGrade}
+                        </span>
+                      )}
+                      <span>{h.count}×</span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </section>
 
         {/* Quick Admin Audit Launcher */}
@@ -652,7 +1245,7 @@ export function AdminClient({
           </form>
         </section>
 
-        {/* Desk Tabs + Search */}
+        {/* Desk Tabs + Search + Active User Filter */}
         <section className="space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#d4d8e4] pb-4">
             <div className="flex flex-wrap gap-2" role="tablist">
@@ -660,9 +1253,14 @@ export function AdminClient({
                 [
                   { key: "queue", label: `Queue (${requests.length})` },
                   { key: "reports", label: `Reports & Studio (${reports.length})` },
-                  { key: "monitors", label: `Monitors (${monitors.length})` },
-                  { key: "users", label: `Users (${users.length})` },
-                ] as const
+                  { key: "users", label: `Users & Reviews (${userDirectory.length})` },
+                  {
+                    key: "feedback",
+                    label: `Feedback (${feedbackList.length})`,
+                    badge: analytics.newFeedbackCount,
+                  },
+                  { key: "monitors", label: `Monitors & Notes (${monitors.length})` },
+                ] as Array<{ key: DeskTab; label: string; badge?: number }>
               ).map((item) => {
                 const active = tab === item.key;
                 return (
@@ -672,25 +1270,45 @@ export function AdminClient({
                     role="tab"
                     aria-selected={active}
                     onClick={() => setTab(item.key)}
-                    className={`rounded-full px-4 py-2 text-[13px] font-medium transition-colors cursor-pointer ${
+                    className={`inline-flex items-center gap-2 rounded-full px-4 py-2 text-[13px] font-medium transition-colors cursor-pointer ${
                       active
                         ? "bg-[#141b33] text-[#f5d565]"
                         : "bg-[#fffefa] border border-[#cbd0de] text-[#141b33] hover:bg-[#eef1f8]"
                     }`}
                   >
-                    {item.label}
+                    <span>{item.label}</span>
+                    {typeof item.badge === "number" && item.badge > 0 && (
+                      <span className="rounded-full bg-[#e36d43] text-[#faf9f4] px-2 py-0.2 font-mono-meta text-[10px]">
+                        {item.badge} new
+                      </span>
+                    )}
                   </button>
                 );
               })}
             </div>
 
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter by URL, email, or title..."
-              className="w-full sm:w-[280px] rounded-full border border-[#cbd0de] bg-[#fffefa] px-4 py-2 text-[13px]"
-            />
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+              {userEmailFilter && (
+                <button
+                  type="button"
+                  onClick={() => setUserEmailFilter(null)}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#394982] text-[#faf9f4] px-3 py-1.5 font-mono-meta text-[11px] cursor-pointer"
+                >
+                  <span>User: {userEmailFilter}</span>
+                  <span>×</span>
+                </button>
+              )}
+              <div className="relative flex-1 sm:flex-initial">
+                <Search className="w-3.5 h-3.5 text-[#4a5572] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search URL, user email, message..."
+                  className="w-full sm:w-[270px] rounded-full border border-[#cbd0de] bg-[#fffefa] pl-9 pr-4 py-2 text-[13px]"
+                />
+              </div>
+            </div>
           </div>
 
           {/* TAB 1: QUEUE */}
@@ -732,15 +1350,40 @@ export function AdminClient({
                         className="rounded-[12px] border border-[#d4d8e4] bg-[#fffefa] p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4"
                       >
                         <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex flex-wrap items-center gap-2.5">
+                          <div className="flex flex-wrap items-center gap-2">
                             <StatusPill status={req.status} />
                             <span className="font-medium text-[15px] text-[#141b33] truncate">
                               {req.url}
                             </span>
+                            {req.auditDepth === "full" && (
+                              <span className="rounded-full bg-[#e8ecf5] px-2 py-0.5 font-mono-meta text-[10px] text-[#394982]">
+                                A–Z
+                              </span>
+                            )}
+                            {req.reviewLevel && (
+                              <span className="rounded-full border border-[#cbd0de] px-2 py-0.5 font-mono-meta text-[10px] text-[#4a5572]">
+                                {req.reviewLevel}
+                              </span>
+                            )}
+                            {req.authenticatedVisit && (
+                              <span className="rounded-full bg-[#e3f2ec] px-2 py-0.5 font-mono-meta text-[10px] text-[#245c4b]">
+                                Post-login
+                              </span>
+                            )}
                           </div>
-                          <div className="font-mono-meta text-[12px] text-[#4a5572]">
-                            Owner: {req.ownerEmail} · {req.siteCategory.toUpperCase()} · v
-                            {req.version} · {req.progressStage}
+                          <div className="font-mono-meta text-[12px] text-[#4a5572] flex flex-wrap items-center gap-x-2">
+                            <span>Owner:</span>
+                            <button
+                              type="button"
+                              onClick={() => openUserDossier(req.ownerEmail)}
+                              className="text-[#394982] underline underline-offset-2 hover:text-[#141b33] cursor-pointer"
+                            >
+                              {req.ownerEmail}
+                            </button>
+                            <span>· {req.siteCategory.toUpperCase()}</span>
+                            <span>· v{req.version}</span>
+                            <span>· {formatDateShort(req.createdAt)}</span>
+                            <span>· {req.progressStage}</span>
                           </div>
                           {req.errorMessage && (
                             <div className="text-[12px] text-[#963c29]">
@@ -811,201 +1454,826 @@ export function AdminClient({
 
           {/* TAB 2: REPORTS & STUDIO */}
           {tab === "reports" && (
-            <div className="space-y-3">
-              {filteredReports.length === 0 ? (
-                <p className="text-[14px] text-[#4a5572] py-6">
-                  No reports generated yet.
-                </p>
-              ) : (
-                filteredReports.map((rep) => (
-                  <div
-                    key={rep.slug}
-                    className="rounded-[12px] border border-[#d4d8e4] bg-[#fffefa] p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4"
-                  >
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <span className="font-editorial text-[20px] text-[#141b33]">
-                          {rep.siteTitle}
-                        </span>
-                        {rep.diagnostics.scores && (
-                          <span className="rounded-full bg-[#141b33] text-[#f5d565] px-2.5 py-0.5 font-mono-meta text-[11px] font-semibold">
-                            Grade {rep.diagnostics.scores.grade} · D{" "}
-                            {rep.diagnostics.scores.desktopScore}/10
-                          </span>
-                        )}
-                        <span className="rounded-full bg-[#e8ecf5] px-2.5 py-0.5 font-mono-meta text-[11px] uppercase text-[#394982]">
-                          {rep.visibility ?? "private"}
-                        </span>
-                        {(rep.sharedWith?.length ?? 0) > 0 && (
-                          <span className="font-mono-meta text-[11px] text-[#245c4b]">
-                            +{rep.sharedWith?.length} invited
-                          </span>
-                        )}
-                      </div>
-                      <div className="font-mono-meta text-[12px] text-[#4a5572]">
-                        {rep.targetUrl} · Owner: {rep.ownerEmail} ·{" "}
-                        {rep.diagnostics.axeDesktopViolations} desktop /{" "}
-                        {rep.diagnostics.axeMobileViolations} mobile axe ·{" "}
-                        {rep.diagnostics.analysisEngine}
-                      </div>
-                    </div>
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex flex-wrap gap-1.5">
+                  {(["All", "A", "B", "C", "D"] as const).map((g) => (
+                    <button
+                      key={g}
+                      type="button"
+                      onClick={() => setGradeFilter(g)}
+                      className={`rounded-full px-3 py-1 font-mono-meta text-[11px] border cursor-pointer ${
+                        gradeFilter === g
+                          ? "bg-[#141b33] text-[#f5d565] border-[#141b33]"
+                          : "bg-[#fffefa] text-[#4a5572] border-[#cbd0de]"
+                      }`}
+                    >
+                      {g === "All" ? "All grades" : `Grade ${g}`}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {(["All", "private", "authenticated", "public"] as const).map((vis) => (
+                    <button
+                      key={vis}
+                      type="button"
+                      onClick={() => setVisibilityFilter(vis)}
+                      className={`rounded-full px-3 py-1 font-mono-meta text-[11px] border cursor-pointer ${
+                        visibilityFilter === vis
+                          ? "bg-[#394982] text-[#faf9f4] border-[#394982]"
+                          : "bg-[#fffefa] text-[#4a5572] border-[#cbd0de]"
+                      }`}
+                    >
+                      {vis === "All" ? "All visibility" : vis}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Link
-                        href={`/r/${rep.slug}`}
-                        className="rounded-full bg-[#141b33] text-[#f5d565] px-3.5 py-1.5 text-[12px] font-medium hover:bg-[#1f2a4d]"
-                      >
-                        Open ↗
-                      </Link>
-                      <button
-                        type="button"
-                        onClick={() => openStudio(rep)}
-                        className="rounded-full border border-[#394982] px-3.5 py-1.5 text-[12px] font-medium text-[#394982] hover:bg-[#eef1f8] cursor-pointer"
-                      >
-                        Edit in Studio ✎
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyId === rep.slug}
-                        onClick={() => void handleDeleteReport(rep.slug)}
-                        className="rounded-full border border-[#e6beb7] px-3 py-1.5 text-[12px] text-[#963c29] hover:bg-[#fbe9e6] cursor-pointer"
-                      >
-                        Delete
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          )}
-
-          {/* TAB 2.5: MONITORS */}
-          {tab === "monitors" && (
-            <div className="space-y-3">
-              {monitors.length === 0 ? (
-                <p className="text-[14px] text-[#4a5572] py-6">
-                  No scheduled monitors created yet. Users can add daily or
-                  weekly monitors from the Submit desk.
-                </p>
-              ) : (
-                monitors.map((m) => (
-                  <div
-                    key={m.id}
-                    className="rounded-[12px] border border-[#d4d8e4] bg-[#fffefa] p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4"
-                  >
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-medium text-[15px] text-[#141b33]">
-                          {m.url}
-                        </span>
-                        <span className="rounded-full bg-[#e8ecf5] px-2.5 py-0.5 font-mono-meta text-[11px] uppercase text-[#394982]">
-                          {m.frequency}
-                        </span>
-                        <span className="font-mono-meta text-[11px] text-[#4a5572]">
-                          {m.enabled ? "Active" : "Paused"}
-                        </span>
-                      </div>
-                      <div className="font-mono-meta text-[12px] text-[#4a5572]">
-                        Owner: {m.ownerEmail} ·{" "}
-                        {m.lastRunAt
-                          ? `Last run: ${new Date(m.lastRunAt).toLocaleDateString()}`
-                          : "Never run yet"}
-                        {typeof m.lastAxeCount === "number"
-                          ? ` · Last axe: ${m.lastAxeCount}`
-                          : ""}
-                      </div>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {m.lastReportSlug && (
-                        <Link
-                          href={`/r/${m.lastReportSlug}`}
-                          className="rounded-full bg-[#141b33] text-[#f5d565] px-3.5 py-1.5 text-[12px] font-medium"
-                        >
-                          Last report ↗
-                        </Link>
-                      )}
-                      <button
-                        type="button"
-                        disabled={busyId === m.id}
-                        onClick={() => void runMonitorNow(m.id)}
-                        className="rounded-full border border-[#394982] px-3.5 py-1.5 text-[12px] font-medium text-[#394982] hover:bg-[#eef1f8] cursor-pointer"
-                      >
-                        Run now ↻
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void toggleMonitor(m.id, !m.enabled)}
-                        className="rounded-full border border-[#cbd0de] px-3 py-1.5 text-[12px] cursor-pointer"
-                      >
-                        {m.enabled ? "Pause" : "Resume"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void deleteMonitor(m.id)}
-                        className="rounded-full border border-[#e6beb7] px-3 py-1.5 text-[12px] text-[#963c29] cursor-pointer"
-                      >
-                        Delete
-                      </button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          )}
-
-          {/* TAB 3: USERS */}
-          {tab === "users" && (
-            <div className="overflow-x-auto border border-[#d4d8e4] rounded-[12px] bg-[#fffefa]">
-              <table className="w-full border-collapse text-left text-[14px]">
-                <thead>
-                  <tr className="border-b border-[#d4d8e4] font-mono-meta text-[11px] uppercase tracking-wider text-[#394982]">
-                    <th className="py-3 px-4 font-medium">Name</th>
-                    <th className="py-3 px-4 font-medium">Email</th>
-                    <th className="py-3 px-4 font-medium">Auth</th>
-                    <th className="py-3 px-4 font-medium">Reviews</th>
-                    <th className="py-3 px-4 font-medium text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#d4d8e4]">
-                  {users.map((u) => {
-                    const count = requests.filter(
-                      (r) => r.ownerEmail.toLowerCase() === u.email.toLowerCase()
+              <div className="space-y-3">
+                {filteredReports.length === 0 ? (
+                  <p className="text-[14px] text-[#4a5572] py-6">
+                    No matching reports found.
+                  </p>
+                ) : (
+                  filteredReports.map((rep) => {
+                    const commentCount = comments.filter(
+                      (c) => c.reportSlug === rep.slug
                     ).length;
                     return (
-                      <tr key={u.email}>
-                        <td className="py-3.5 px-4 font-medium text-[#141b33]">
-                          {u.name}
-                        </td>
-                        <td className="py-3.5 px-4 font-mono-meta text-[13px] text-[#4a5572]">
-                          {u.email}
-                        </td>
-                        <td className="py-3.5 px-4 font-mono-meta text-[12px] text-[#394982]">
-                          {u.provider}
-                        </td>
-                        <td className="py-3.5 px-4 font-mono-meta text-[13px]">
-                          {count}
-                        </td>
-                        <td className="py-3.5 px-4 text-right">
+                      <div
+                        key={rep.slug}
+                        className="rounded-[12px] border border-[#d4d8e4] bg-[#fffefa] p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-editorial text-[20px] text-[#141b33]">
+                              {rep.siteTitle}
+                            </span>
+                            {rep.diagnostics.scores && (
+                              <span className="rounded-full bg-[#141b33] text-[#f5d565] px-2.5 py-0.5 font-mono-meta text-[11px] font-semibold">
+                                Grade {rep.diagnostics.scores.grade} · D{" "}
+                                {rep.diagnostics.scores.desktopScore}/10 · M{" "}
+                                {rep.diagnostics.scores.mobileScore}/10 · AI{" "}
+                                {rep.diagnostics.scores.aiScore}/9
+                              </span>
+                            )}
+                            <span className="rounded-full bg-[#e8ecf5] px-2.5 py-0.5 font-mono-meta text-[11px] uppercase text-[#394982]">
+                              {rep.visibility ?? "private"}
+                            </span>
+                            {rep.diagnostics.aToZAudit && (
+                              <span className="rounded-full border border-[#cbd0de] px-2 py-0.5 font-mono-meta text-[10px] text-[#4a5572]">
+                                A–Z {rep.diagnostics.aToZAudit.testedCount}/
+                                {rep.diagnostics.aToZAudit.discoveredCount}
+                              </span>
+                            )}
+                            {rep.diagnostics.resumeReview?.found && (
+                              <span className="rounded-full bg-[#e3f2ec] px-2 py-0.5 font-mono-meta text-[10px] text-[#245c4b]">
+                                Résumé {rep.diagnostics.resumeReview.resumeScore}%
+                              </span>
+                            )}
+                            {(rep.sharedWith?.length ?? 0) > 0 && (
+                              <span className="font-mono-meta text-[11px] text-[#245c4b]">
+                                +{rep.sharedWith?.length} invited
+                              </span>
+                            )}
+                            {commentCount > 0 && (
+                              <span className="font-mono-meta text-[11px] text-[#394982]">
+                                {commentCount} comment{commentCount === 1 ? "" : "s"}
+                              </span>
+                            )}
+                          </div>
+                          <div className="font-mono-meta text-[12px] text-[#4a5572] flex flex-wrap items-center gap-x-2">
+                            <span>{rep.targetUrl}</span>
+                            <span>· Owner:</span>
+                            <button
+                              type="button"
+                              onClick={() => openUserDossier(rep.ownerEmail)}
+                              className="text-[#394982] underline underline-offset-2 hover:text-[#141b33] cursor-pointer"
+                            >
+                              {rep.ownerEmail}
+                            </button>
+                            <span>
+                              · {rep.diagnostics.axeDesktopViolations}D /{" "}
+                              {rep.diagnostics.axeMobileViolations}M axe ·{" "}
+                              {rep.diagnostics.analysisEngine} ·{" "}
+                              {formatDateShort(rep.createdAt)}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Link
+                            href={`/r/${rep.slug}`}
+                            className="rounded-full bg-[#141b33] text-[#f5d565] px-3.5 py-1.5 text-[12px] font-medium hover:bg-[#1f2a4d]"
+                          >
+                            Open ↗
+                          </Link>
                           <button
                             type="button"
-                            onClick={() => {
-                              setLaunchOwner(u.email);
-                              window.scrollTo({ top: 0, behavior: "smooth" });
-                            }}
-                            className="rounded-full border border-[#cbd0de] px-3 py-1 text-[12px] hover:bg-[#eef1f8] cursor-pointer"
+                            onClick={() => openStudio(rep)}
+                            className="rounded-full border border-[#394982] px-3.5 py-1.5 text-[12px] font-medium text-[#394982] hover:bg-[#eef1f8] cursor-pointer"
                           >
-                            Assign review ↑
+                            Edit in Studio ✎
                           </button>
-                        </td>
-                      </tr>
+                          <button
+                            type="button"
+                            disabled={busyId === rep.slug}
+                            onClick={() => void handleDeleteReport(rep.slug)}
+                            className="rounded-full border border-[#e6beb7] px-3 py-1.5 text-[12px] text-[#963c29] hover:bg-[#fbe9e6] cursor-pointer"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 3: USERS & WHAT THEY REVIEWED */}
+          {tab === "users" && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-[13px] text-[#4a5572]">
+                  Every registered user and reviewer, all websites they audited, scores, and feedback.
+                </p>
+                <div className="flex items-center gap-2 font-mono-meta text-[11px]">
+                  <span className="text-[#4a5572]">Sort:</span>
+                  {(
+                    [
+                      { key: "active", label: "Last active" },
+                      { key: "reviews", label: "Most reviews" },
+                      { key: "joined", label: "Newest" },
+                      { key: "email", label: "Email A–Z" },
+                    ] as const
+                  ).map((s) => (
+                    <button
+                      key={s.key}
+                      type="button"
+                      onClick={() => setUserSort(s.key)}
+                      className={`rounded-full px-3 py-1 border cursor-pointer ${
+                        userSort === s.key
+                          ? "bg-[#141b33] text-[#f5d565] border-[#141b33]"
+                          : "bg-[#fffefa] text-[#4a5572] border-[#cbd0de]"
+                      }`}
+                    >
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                {filteredUsers.map((u) => (
+                  <div
+                    key={u.email}
+                    className="rounded-[14px] border border-[#d4d8e4] bg-[#fffefa] p-4 sm:p-5 space-y-3"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <span className="font-editorial text-[22px] text-[#141b33]">
+                            {u.name}
+                          </span>
+                          <span className="font-mono-meta text-[12px] text-[#4a5572]">
+                            {u.email}
+                          </span>
+                          <span className="rounded-full bg-[#e8ecf5] text-[#394982] px-2.5 py-0.5 font-mono-meta text-[10px] uppercase">
+                            {u.provider}
+                          </span>
+                          {u.email === adminEmail.toLowerCase() && (
+                            <span className="rounded-full bg-[#141b33] text-[#f5d565] px-2.5 py-0.5 font-mono-meta text-[10px] uppercase">
+                              ADMIN
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-mono-meta text-[11px] text-[#4a5572] flex flex-wrap gap-x-3 gap-y-1">
+                          <span>Joined: {formatDateShort(u.createdAt)}</span>
+                          <span>Last active: {formatDateShort(u.lastActiveAt)}</span>
+                          <span>{u.reviewedSites.length} review(s)</span>
+                          {u.avgDesktopScore !== null && (
+                            <span className="text-[#245c4b]">
+                              Avg D {u.avgDesktopScore}/10 · M {u.avgMobileScore}/10
+                            </span>
+                          )}
+                          <span>{u.monitors.length} monitor(s)</span>
+                          <span>{u.feedback.length} feedback</span>
+                          <span>{u.comments.length} comment(s)</span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openUserDossier(u.email)}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-[#141b33] text-[#f5d565] px-3.5 py-1.5 text-[12px] font-medium hover:bg-[#1f2a4d] cursor-pointer"
+                        >
+                          <Users className="w-3.5 h-3.5" />
+                          <span>Inspect activity</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUserEmailFilter(u.email);
+                            setTab("queue");
+                          }}
+                          className="rounded-full border border-[#394982] px-3 py-1.5 text-[12px] text-[#394982] hover:bg-[#eef1f8] cursor-pointer"
+                        >
+                          Filter queue
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLaunchOwner(u.email);
+                            window.scrollTo({ top: 0, behavior: "smooth" });
+                          }}
+                          className="rounded-full border border-[#cbd0de] px-3 py-1.5 text-[12px] hover:bg-[#eef1f8] cursor-pointer"
+                        >
+                          Assign review ↑
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Websites reviewed chips */}
+                    {u.reviewedSites.length > 0 ? (
+                      <div className="pt-2 border-t border-[#eef1f8] space-y-1.5">
+                        <div className="font-mono-meta text-[10px] uppercase tracking-wider text-[#394982]">
+                          Sites reviewed by {u.name}:
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {u.reviewedSites.slice(0, 6).map((site, idx) =>
+                            site.reportSlug ? (
+                              <Link
+                                key={`${site.url}-${idx}`}
+                                href={`/r/${site.reportSlug}`}
+                                className="inline-flex items-center gap-1.5 rounded-full border border-[#cbd0de] bg-[#faf9f4] px-3 py-1 font-mono-meta text-[11px] text-[#141b33] hover:bg-[#eef1f8]"
+                              >
+                                <span className="truncate max-w-[200px]">{site.host}</span>
+                                <span className="text-[#4a5572]">({site.category})</span>
+                                {site.grade && (
+                                  <span className="rounded-full bg-[#141b33] text-[#f5d565] px-1.5 text-[10px]">
+                                    {site.grade}
+                                  </span>
+                                )}
+                                <ExternalLink className="w-3 h-3 text-[#394982]" />
+                              </Link>
+                            ) : (
+                              <span
+                                key={`${site.url}-${idx}`}
+                                className="inline-flex items-center gap-1.5 rounded-full border border-[#e5e8f1] bg-[#f8f9fc] px-3 py-1 font-mono-meta text-[11px] text-[#4a5572]"
+                              >
+                                <span className="truncate max-w-[200px]">{site.host}</span>
+                                <span>· {site.status}</span>
+                              </span>
+                            )
+                          )}
+                          {u.reviewedSites.length > 6 && (
+                            <button
+                              type="button"
+                              onClick={() => openUserDossier(u.email)}
+                              className="rounded-full px-3 py-1 font-mono-meta text-[11px] text-[#394982] underline cursor-pointer"
+                            >
+                              +{u.reviewedSites.length - 6} more…
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="pt-2 border-t border-[#eef1f8] font-mono-meta text-[11px] text-[#8690a9]">
+                        No sites submitted yet
+                        {u.sharedReports.length > 0
+                          ? ` · Has access to ${u.sharedReports.length} shared report(s)`
+                          : ""}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 4: USER FEEDBACK INBOX */}
+          {tab === "feedback" && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap gap-1.5">
+                  {(["all", "new", "reviewed", "resolved"] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setFeedbackStatusFilter(st)}
+                      className={`rounded-full px-3 py-1 font-mono-meta text-[11px] border capitalize cursor-pointer ${
+                        feedbackStatusFilter === st
+                          ? "bg-[#141b33] text-[#f5d565] border-[#141b33]"
+                          : "bg-[#fffefa] text-[#4a5572] border-[#cbd0de]"
+                      }`}
+                    >
+                      {st === "all" ? "All status" : st}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    ["all", "general", "review_quality", "ux", "feature", "bug"] as const
+                  ).map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setFeedbackCategoryFilter(cat)}
+                      className={`rounded-full px-3 py-1 font-mono-meta text-[11px] border cursor-pointer ${
+                        feedbackCategoryFilter === cat
+                          ? "bg-[#394982] text-[#faf9f4] border-[#394982]"
+                          : "bg-[#fffefa] text-[#4a5572] border-[#cbd0de]"
+                      }`}
+                    >
+                      {cat === "all" ? "All topics" : FEEDBACK_CATEGORY_LABELS[cat]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {filteredFeedback.length === 0 ? (
+                <div className="rounded-[14px] border border-[#d4d8e4] bg-[#fffefa] p-8 text-center space-y-2">
+                  <MessageSquare className="w-7 h-7 text-[#394982] mx-auto" />
+                  <p className="font-editorial text-[22px] text-[#141b33]">
+                    No feedback messages match this filter yet.
+                  </p>
+                  <p className="text-[13px] text-[#4a5572]">
+                    Submissions from the floating Feedback widget across the site appear here immediately.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {filteredFeedback.map((fb) => {
+                    const isBusy = busyId === `fb-${fb.id}`;
+                    const noteValue =
+                      adminNoteDrafts[fb.id] !== undefined
+                        ? adminNoteDrafts[fb.id]
+                        : fb.adminNote || "";
+
+                    return (
+                      <div
+                        key={fb.id}
+                        className={`rounded-[14px] border p-5 space-y-3 ${
+                          fb.status === "new"
+                            ? "border-[#e36d43] bg-[#fffefa]"
+                            : "border-[#d4d8e4] bg-[#fffefa]"
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <FeedbackStatusBadge status={fb.status} />
+                              <span className="rounded-full bg-[#eef1f8] text-[#394982] px-2.5 py-0.5 font-mono-meta text-[10px] uppercase">
+                                {FEEDBACK_CATEGORY_LABELS[fb.category]}
+                              </span>
+                              <span className="inline-flex items-center gap-0.5">
+                                {[1, 2, 3, 4, 5].map((s) => (
+                                  <Star
+                                    key={s}
+                                    className={`w-3.5 h-3.5 ${
+                                      s <= fb.rating
+                                        ? "fill-[#f5d565] text-[#d68910]"
+                                        : "text-[#d4d8e4]"
+                                    }`}
+                                  />
+                                ))}
+                              </span>
+                              <span className="font-medium text-[14px] text-[#141b33]">
+                                {fb.userName}
+                              </span>
+                              {fb.userEmail ? (
+                                <button
+                                  type="button"
+                                  onClick={() => openUserDossier(fb.userEmail!)}
+                                  className="font-mono-meta text-[12px] text-[#394982] underline underline-offset-2 cursor-pointer"
+                                >
+                                  {fb.userEmail}
+                                </button>
+                              ) : (
+                                <span className="font-mono-meta text-[11px] text-[#8690a9]">
+                                  Guest
+                                </span>
+                              )}
+                            </div>
+                            <div className="font-mono-meta text-[11px] text-[#4a5572] flex flex-wrap gap-3">
+                              <span>{new Date(fb.createdAt).toLocaleString()}</span>
+                              {fb.pageUrl && <span>Page: {fb.pageUrl}</span>}
+                              {fb.reportSlug && (
+                                <Link
+                                  href={`/r/${fb.reportSlug}`}
+                                  className="text-[#394982] underline underline-offset-2"
+                                >
+                                  Report /r/{fb.reportSlug} ↗
+                                </Link>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {fb.status !== "reviewed" && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  void updateFeedback(fb.id, { status: "reviewed" })
+                                }
+                                className="rounded-full border border-[#394982] px-3 py-1 text-[11px] font-medium text-[#394982] hover:bg-[#eef1f8] cursor-pointer"
+                              >
+                                Mark reviewed
+                              </button>
+                            )}
+                            {fb.status !== "resolved" && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  void updateFeedback(fb.id, { status: "resolved" })
+                                }
+                                className="inline-flex items-center gap-1 rounded-full bg-[#245c4b] text-[#faf9f4] px-3 py-1 text-[11px] font-medium hover:opacity-90 cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>Resolve</span>
+                              </button>
+                            )}
+                            {fb.status === "resolved" && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  void updateFeedback(fb.id, { status: "new" })
+                                }
+                                className="rounded-full border border-[#cbd0de] px-3 py-1 text-[11px] text-[#4a5572] hover:bg-[#eef1f8] cursor-pointer"
+                              >
+                                Re-open
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void deleteFeedback(fb.id)}
+                              aria-label="Delete feedback"
+                              className="rounded-full border border-[#e6beb7] p-1.5 text-[#963c29] hover:bg-[#fbe9e6] cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <p className="text-[14px] leading-[1.6] text-[#141b33] bg-[#faf9f4] rounded-[10px] border border-[#e5e8f1] p-3.5 whitespace-pre-wrap">
+                          {fb.message}
+                        </p>
+
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <input
+                            type="text"
+                            value={noteValue}
+                            onChange={(e) =>
+                              setAdminNoteDrafts((prev) => ({
+                                ...prev,
+                                [fb.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="Internal admin note / triage decision..."
+                            className="flex-1 min-w-[220px] rounded-full border border-[#cbd0de] bg-[#faf9f4] px-3.5 py-1.5 text-[12px]"
+                          />
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() =>
+                              void updateFeedback(fb.id, {
+                                adminNote: noteValue,
+                                status: fb.status === "new" ? "reviewed" : fb.status,
+                              })
+                            }
+                            className="rounded-full border border-[#141b33] px-3.5 py-1.5 text-[12px] font-medium hover:bg-[#eef1f8] cursor-pointer disabled:opacity-50"
+                          >
+                            {isBusy ? "Saving…" : "Save note"}
+                          </button>
+                        </div>
+                      </div>
                     );
                   })}
-                </tbody>
-              </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 5: MONITORS & REPORT COMMENTS */}
+          {tab === "monitors" && (
+            <div className="space-y-8">
+              <div className="space-y-3">
+                <h2 className="font-eyebrow text-[#394982]">
+                  SCHEDULED MONITORS ({monitors.length})
+                </h2>
+                {monitors.length === 0 ? (
+                  <p className="text-[14px] text-[#4a5572] py-4">
+                    No scheduled monitors created yet.
+                  </p>
+                ) : (
+                  monitors.map((m) => (
+                    <div
+                      key={m.id}
+                      className="rounded-[12px] border border-[#d4d8e4] bg-[#fffefa] p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-[15px] text-[#141b33]">
+                            {m.url}
+                          </span>
+                          <span className="rounded-full bg-[#e8ecf5] px-2.5 py-0.5 font-mono-meta text-[11px] uppercase text-[#394982]">
+                            {m.frequency}
+                          </span>
+                          <span className="font-mono-meta text-[11px] text-[#4a5572]">
+                            {m.enabled ? "Active" : "Paused"}
+                          </span>
+                        </div>
+                        <div className="font-mono-meta text-[12px] text-[#4a5572]">
+                          Owner:{" "}
+                          <button
+                            type="button"
+                            onClick={() => openUserDossier(m.ownerEmail)}
+                            className="text-[#394982] underline cursor-pointer"
+                          >
+                            {m.ownerEmail}
+                          </button>{" "}
+                          ·{" "}
+                          {m.lastRunAt
+                            ? `Last run: ${formatDateShort(m.lastRunAt)}`
+                            : "Never run yet"}
+                          {typeof m.lastAxeCount === "number"
+                            ? ` · Last axe: ${m.lastAxeCount}`
+                            : ""}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {m.lastReportSlug && (
+                          <Link
+                            href={`/r/${m.lastReportSlug}`}
+                            className="rounded-full bg-[#141b33] text-[#f5d565] px-3.5 py-1.5 text-[12px] font-medium"
+                          >
+                            Last report ↗
+                          </Link>
+                        )}
+                        <button
+                          type="button"
+                          disabled={busyId === m.id}
+                          onClick={() => void runMonitorNow(m.id)}
+                          className="rounded-full border border-[#394982] px-3.5 py-1.5 text-[12px] font-medium text-[#394982] hover:bg-[#eef1f8] cursor-pointer"
+                        >
+                          Run now ↻
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void toggleMonitor(m.id, !m.enabled)}
+                          className="rounded-full border border-[#cbd0de] px-3 py-1.5 text-[12px] cursor-pointer"
+                        >
+                          {m.enabled ? "Pause" : "Resume"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void deleteMonitor(m.id)}
+                          className="rounded-full border border-[#e6beb7] px-3 py-1.5 text-[12px] text-[#963c29] cursor-pointer"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="space-y-3 pt-4 border-t border-[#d4d8e4]">
+                <h2 className="font-eyebrow text-[#394982]">
+                  REPORT DISCUSSION COMMENTS ({comments.length})
+                </h2>
+                {comments.length === 0 ? (
+                  <p className="text-[14px] text-[#4a5572] py-4">
+                    No design note comments posted yet.
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {comments.slice(0, 40).map((c) => (
+                      <div
+                        key={c.id}
+                        className="rounded-[12px] border border-[#d4d8e4] bg-[#fffefa] p-4 flex flex-wrap items-start justify-between gap-3"
+                      >
+                        <div className="space-y-1 flex-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2 font-mono-meta text-[12px]">
+                            <span className="font-semibold text-[#141b33]">
+                              {c.authorName}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => openUserDossier(c.authorEmail)}
+                              className="text-[#394982] underline cursor-pointer"
+                            >
+                              {c.authorEmail}
+                            </button>
+                            <span className="text-[#4a5572]">
+                              · Note {c.noteIndex} · {formatDateShort(c.createdAt)}
+                            </span>
+                          </div>
+                          <p className="text-[14px] text-[#141b33]">{c.body}</p>
+                        </div>
+                        <Link
+                          href={`/r/${c.reportSlug}#review`}
+                          className="rounded-full border border-[#cbd0de] px-3 py-1 font-mono-meta text-[11px] text-[#394982] hover:bg-[#eef1f8]"
+                        >
+                          View report ↗
+                        </Link>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </section>
       </main>
+
+      {/* User Activity Dossier Dialog */}
+      <dialog
+        ref={userDialogRef}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) userDialogRef.current?.close();
+        }}
+        className="backdrop:bg-[#0c1021]/80 bg-transparent max-w-[820px] w-[94vw] max-h-[92vh] m-auto p-0 rounded-[16px]"
+      >
+        {inspectedUser && (
+          <div className="bg-[#faf9f4] text-[#141b33] border border-[#cbd0de] rounded-[16px] p-6 sm:p-8 space-y-6 max-h-[90vh] overflow-y-auto shadow-2xl">
+            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#d4d8e4] pb-4">
+              <div className="space-y-1">
+                <p className="font-eyebrow text-[#394982] inline-flex items-center gap-1.5">
+                  <UserCheck className="w-3.5 h-3.5" /> USER ACTIVITY DOSSIER
+                </p>
+                <h2 className="font-editorial text-[30px] text-[#141b33]">
+                  {inspectedUser.name}
+                </h2>
+                <div className="font-mono-meta text-[12px] text-[#4a5572]">
+                  {inspectedUser.email} · Auth: {inspectedUser.provider} · Joined{" "}
+                  {formatDateShort(inspectedUser.createdAt)} · Last active{" "}
+                  {formatDateShort(inspectedUser.lastActiveAt)}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => userDialogRef.current?.close()}
+                className="rounded-full border border-[#cbd0de] px-3.5 py-1.5 font-mono-meta text-[12px] cursor-pointer"
+              >
+                Close ×
+              </button>
+            </div>
+
+            {/* User KPI row */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {[
+                { label: "Reviews run", val: String(inspectedUser.reviewedSites.length) },
+                {
+                  label: "Avg UX (D/M)",
+                  val:
+                    inspectedUser.avgDesktopScore !== null
+                      ? `${inspectedUser.avgDesktopScore} / ${inspectedUser.avgMobileScore}`
+                      : "—",
+                },
+                { label: "Shared access", val: String(inspectedUser.sharedReports.length) },
+                { label: "Feedback sent", val: String(inspectedUser.feedback.length) },
+              ].map((stat) => (
+                <div
+                  key={stat.label}
+                  className="rounded-[12px] border border-[#cbd0de] bg-[#fffefa] p-3.5"
+                >
+                  <div className="font-eyebrow text-[#394982] text-[10px]">{stat.label}</div>
+                  <div className="font-editorial text-[24px] text-[#141b33]">{stat.val}</div>
+                </div>
+              ))}
+            </div>
+
+            {/* All reviewed sites */}
+            <div className="space-y-2.5">
+              <h3 className="font-eyebrow text-[#394982]">
+                WEBSITES REVIEWED ({inspectedUser.reviewedSites.length})
+              </h3>
+              {inspectedUser.reviewedSites.length === 0 ? (
+                <p className="text-[13px] text-[#4a5572]">No website audits run yet.</p>
+              ) : (
+                <div className="space-y-2">
+                  {inspectedUser.reviewedSites.map((s, idx) => (
+                    <div
+                      key={`${s.url}-${idx}`}
+                      className="rounded-[10px] border border-[#d4d8e4] bg-[#fffefa] p-3.5 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <StatusPill status={s.status} />
+                          <span className="font-medium text-[14px] text-[#141b33] truncate">
+                            {s.url}
+                          </span>
+                          {s.grade && (
+                            <span className="rounded-full bg-[#141b33] text-[#f5d565] px-2 py-0.5 font-mono-meta text-[10px]">
+                              Grade {s.grade}
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-mono-meta text-[11px] text-[#4a5572]">
+                          {s.category.toUpperCase()} · {formatDateShort(s.createdAt)}
+                          {typeof s.desktopScore === "number"
+                            ? ` · D ${s.desktopScore}/10 · M ${s.mobileScore}/10 · AI ${s.aiScore}/9`
+                            : ""}
+                        </div>
+                      </div>
+                      {s.reportSlug && (
+                        <Link
+                          href={`/r/${s.reportSlug}`}
+                          className="rounded-full bg-[#141b33] text-[#f5d565] px-3 py-1 text-[12px] font-medium"
+                        >
+                          Open report ↗
+                        </Link>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Shared Reports */}
+            {inspectedUser.sharedReports.length > 0 && (
+              <div className="space-y-2">
+                <h3 className="font-eyebrow text-[#394982]">
+                  SHARED WITH THIS USER ({inspectedUser.sharedReports.length})
+                </h3>
+                <div className="flex flex-wrap gap-2">
+                  {inspectedUser.sharedReports.map((rep) => (
+                    <Link
+                      key={rep.slug}
+                      href={`/r/${rep.slug}`}
+                      className="rounded-full border border-[#cbd0de] bg-[#fffefa] px-3 py-1.5 font-mono-meta text-[12px] hover:bg-[#eef1f8]"
+                    >
+                      {rep.siteTitle} (by {rep.ownerEmail}) ↗
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* User Feedback */}
+            {inspectedUser.feedback.length > 0 && (
+              <div className="space-y-2">
+                <h3 className="font-eyebrow text-[#394982]">
+                  FEEDBACK SUBMITTED ({inspectedUser.feedback.length})
+                </h3>
+                <div className="space-y-2">
+                  {inspectedUser.feedback.map((f) => (
+                    <div
+                      key={f.id}
+                      className="rounded-[10px] border border-[#d4d8e4] bg-[#fffefa] p-3 text-[13px] space-y-1"
+                    >
+                      <div className="flex items-center gap-2 font-mono-meta text-[11px]">
+                        <FeedbackStatusBadge status={f.status} />
+                        <span>{f.rating}/5★</span>
+                        <span>{FEEDBACK_CATEGORY_LABELS[f.category]}</span>
+                        <span className="text-[#4a5572]">
+                          {formatDateShort(f.createdAt)}
+                        </span>
+                      </div>
+                      <p className="text-[#141b33]">{f.message}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-[#d4d8e4]">
+              <button
+                type="button"
+                onClick={() => {
+                  setUserEmailFilter(inspectedUser.email);
+                  setTab("queue");
+                  userDialogRef.current?.close();
+                }}
+                className="rounded-full border border-[#394982] px-4 py-2 text-[12px] font-medium text-[#394982] hover:bg-[#eef1f8] cursor-pointer"
+              >
+                Filter Queue to User
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setLaunchOwner(inspectedUser.email);
+                  userDialogRef.current?.close();
+                  window.scrollTo({ top: 0, behavior: "smooth" });
+                }}
+                className="rounded-full bg-[#141b33] text-[#f5d565] px-4 py-2 text-[12px] font-medium cursor-pointer"
+              >
+                Run New Audit for User ↑
+              </button>
+            </div>
+          </div>
+        )}
+      </dialog>
 
       {/* Review Studio Editor Dialog */}
       <dialog

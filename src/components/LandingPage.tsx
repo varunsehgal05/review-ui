@@ -300,7 +300,12 @@ export function LandingPage() {
         <a href="#top" className="no-underline">
           <BrandMark />
         </a>
-        <span>SiteScope · Dual-lens UX & AI readability reviews</span>
+        <div className="flex flex-wrap items-center gap-5">
+          <Link href="/admin" className="hover:text-[#141b33] underline underline-offset-4">
+            Admin desk
+          </Link>
+          <span>SiteScope · Dual-lens UX &amp; AI readability reviews</span>
+        </div>
       </footer>
     </div>
   );

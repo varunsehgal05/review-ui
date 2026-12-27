@@ -3,6 +3,8 @@ import { auth } from "@/lib/auth";
 import { isAdminEmail } from "@/lib/admin";
 import { getCloudStackStatus } from "@/lib/cloud-status";
 import {
+  listAllComments,
+  listAllFeedback,
   listAllMonitors,
   listAllReports,
   listAllRequests,
@@ -26,8 +28,8 @@ export default async function AdminPage() {
           </h1>
           <p className="text-[15px] text-[#4a5572]">
             {email
-              ? `Signed in as ${email}, which is not listed as an admin account.`
-              : "Sign in with an authorized admin email to manage reviews, edit reports in Studio, and inspect users."}
+              ? `Signed in as ${email}. Only varun.sehgal02@gmail.com can access the Admin Desk.`
+              : "Sign in with Google or email & password as varun.sehgal02@gmail.com to open Admin Desk."}
           </p>
           <div className="flex flex-wrap gap-3 pt-2">
             <Link
@@ -48,13 +50,16 @@ export default async function AdminPage() {
     );
   }
 
-  const [requests, reports, users, monitors, cloudStatus] = await Promise.all([
-    listAllRequests(150),
-    listAllReports(150),
-    listAllUsers(150),
-    listAllMonitors(),
-    getCloudStackStatus(true),
-  ]);
+  const [requests, reports, users, monitors, feedback, comments, cloudStatus] =
+    await Promise.all([
+      listAllRequests(250),
+      listAllReports(250),
+      listAllUsers(250),
+      listAllMonitors(),
+      listAllFeedback(200),
+      listAllComments(200),
+      getCloudStackStatus(true),
+    ]);
 
   return (
     <AdminClient
@@ -63,6 +68,8 @@ export default async function AdminPage() {
       initialReports={reports}
       initialUsers={users}
       initialMonitors={monitors}
+      initialFeedback={feedback}
+      initialComments={comments}
       cloudStatus={cloudStatus}
     />
   );

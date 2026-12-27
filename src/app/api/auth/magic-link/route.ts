@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { isAdminEmail } from "@/lib/admin";
 import { createMagicToken } from "@/lib/storage";
 import { isEmailDeliveryConfigured, sendNotificationEmail } from "@/lib/mailer";
 
@@ -14,6 +15,16 @@ export async function POST(request: Request) {
       return NextResponse.json(
         { error: "Please enter a valid email address." },
         { status: 400 }
+      );
+    }
+
+    if (isAdminEmail(email) && !isEmailDeliveryConfigured) {
+      return NextResponse.json(
+        {
+          error:
+            "Admin access requires Google Sign-In or your email & password.",
+        },
+        { status: 403 }
       );
     }
 

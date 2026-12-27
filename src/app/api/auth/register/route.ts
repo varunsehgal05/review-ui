@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { isAdminEmail } from "@/lib/admin";
 import { createUserAccount } from "@/lib/storage";
 
 const regAttempts = new Map<string, number[]>();
@@ -38,6 +39,16 @@ export async function POST(request: Request) {
       return NextResponse.json(
         { error: "Please enter a valid email address." },
         { status: 400 }
+      );
+    }
+
+    if (isAdminEmail(email)) {
+      return NextResponse.json(
+        {
+          error:
+            "This email is reserved for Admin Desk. Sign in using Google or your admin password.",
+        },
+        { status: 403 }
       );
     }
 

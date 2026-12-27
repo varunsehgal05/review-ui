@@ -104,7 +104,7 @@ export function SubmitClient({
   const [nameInput, setNameInput] = useState("");
   const [emailInput, setEmailInput] = useState("");
   const [passwordInput, setPasswordInput] = useState("");
-  const [quickEmail, setQuickEmail] = useState("varun@sitescope.local");
+  const [quickEmail, setQuickEmail] = useState("reviewer@sitescope.local");
   const [showQuickPicker, setShowQuickPicker] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
 
@@ -282,7 +282,7 @@ export function SubmitClient({
       }
       if (allowDemoAuth) {
         const targetEmail =
-          (customEmail || quickEmail).trim() || "varun@sitescope.local";
+          (customEmail || quickEmail).trim() || "reviewer@sitescope.local";
         const res = await signIn("email-link", {
           mode: "demo-google",
           demoEmail: targetEmail,

@@ -271,6 +271,30 @@ export interface NoteComment {
   createdAt: string;
 }
 
+export type FeedbackCategory =
+  | "bug"
+  | "feature"
+  | "review_quality"
+  | "ux"
+  | "general";
+
+export type FeedbackStatus = "new" | "reviewed" | "resolved";
+
+export interface UserFeedbackRecord {
+  id: string;
+  userEmail: string | null;
+  userName: string;
+  category: FeedbackCategory;
+  rating: number;
+  message: string;
+  pageUrl?: string;
+  reportSlug?: string;
+  status: FeedbackStatus;
+  adminNote?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ScheduledMonitor {
   id: string;
   ownerEmail: string;

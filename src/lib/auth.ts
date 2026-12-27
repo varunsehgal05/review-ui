@@ -1,6 +1,7 @@
 import NextAuth from "next-auth";
 import Google from "next-auth/providers/google";
 import Credentials from "next-auth/providers/credentials";
+import { isAdminEmail } from "@/lib/admin";
 import {
   consumeMagicToken,
   upsertOAuthUser,
@@ -121,7 +122,8 @@ const providers = [
           typeof credentials.demoEmail === "string" &&
           credentials.demoEmail.includes("@")
             ? credentials.demoEmail.trim().toLowerCase()
-            : "varun@sitescope.local";
+            : "reviewer@sitescope.local";
+        if (isAdminEmail(email)) return null;
         const name =
           typeof credentials.demoName === "string" &&
           credentials.demoName.trim().length > 0
