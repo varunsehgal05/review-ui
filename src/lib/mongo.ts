@@ -60,6 +60,9 @@ export async function getMongoDb(): Promise<Db | null> {
         db.collection("sitescope_leaderboard").createIndex({ ownerEmail: 1, publishedAt: -1 }),
         db.collection("sitescope_follows").createIndex({ followerEmail: 1, targetEmail: 1 }, { unique: true }),
         db.collection("sitescope_follows").createIndex({ targetEmail: 1 }),
+        db.collection("sitescope_bans").createIndex({ id: 1 }, { unique: true }),
+        db.collection("sitescope_bans").createIndex({ active: 1, targetEmail: 1 }),
+        db.collection("sitescope_telemetry").createIndex({ email: 1 }, { unique: true }),
       ])
         .then(() => undefined)
         .catch(() => {

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { ADMIN_EMAIL, isAdminEmail } from "@/lib/admin";
+import { enforceRequestNotBanned } from "@/lib/bans";
 import {
   getPublicAppUrl,
   hasEmailDelivery,
@@ -81,6 +82,10 @@ export async function POST(request: Request) {
   try {
     const session = await auth();
     const sessionEmail = session?.user?.email?.trim().toLowerCase() || null;
+    const banCheck = await enforceRequestNotBanned(request, sessionEmail);
+    if (banCheck.blocked) {
+      return NextResponse.json({ error: banCheck.reason }, { status: 403 });
+    }
     const sessionName = session?.user?.name?.trim() || "";
 
     const contentType = request.headers.get("content-type") || "";

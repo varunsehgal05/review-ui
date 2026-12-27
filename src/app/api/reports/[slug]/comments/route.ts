@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { isAdminEmail } from "@/lib/admin";
+import { enforceRequestNotBanned } from "@/lib/bans";
 import {
   getPublicAppUrl,
   hasEmailDelivery,
@@ -58,6 +59,10 @@ export async function POST(
   const userEmail = session?.user?.email;
   if (!userEmail) {
     return NextResponse.json({ error: "Sign in required to comment." }, { status: 401 });
+  }
+  const banCheck = await enforceRequestNotBanned(request, userEmail);
+  if (banCheck.blocked) {
+    return NextResponse.json({ error: banCheck.reason }, { status: 403 });
   }
 
   const { slug } = await context.params;

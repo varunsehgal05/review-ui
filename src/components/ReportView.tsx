@@ -70,6 +70,30 @@ function GradeBadge({ grade }: { grade: GradeLevel | null }) {
   return <span className="font-semibold text-[#4a5572]">Unverified</span>;
 }
 
+function classifyUxVsUi(note: DesignNote): {
+  uxImpact: string;
+  uiPolish: string;
+  inEasyWords: string;
+} {
+  const hay = `${note.title} ${note.body} ${note.recommendation}`.toLowerCase();
+  const touchesNav = /\b(nav|click|flow|button|link|discover|find|project|tab|scroll|menu|focus|keyboard|loading|skip|speed|lcp|mobile)\b/.test(
+    hay
+  );
+  const touchesVisual = /\b(contrast|font|color|space|spacing|align|layout|cls|card|typography|padding|truncate|visual|hero)\b/.test(
+    hay
+  );
+
+  return {
+    inEasyWords: `${note.title}: ${(note.body.split(".")[0] || note.body).trim()}. Fix this by: ${note.recommendation}`,
+    uxImpact: touchesNav
+      ? "UX (How it feels & works): Affects how quickly visitors find information, click controls, or move through tasks without confusion."
+      : "UX (User journey): Helps visitors understand your value proposition and next step within the first few seconds.",
+    uiPolish: touchesVisual
+      ? "UI (How it looks): Improves readability, spacing, visual hierarchy, color contrast, or card alignment across screen sizes."
+      : "UI (Interface clarity): Keeps key labels, buttons, and visual states unmistakably recognizable at a glance.",
+  };
+}
+
 function AnnotatedPinMarker({
   pin,
   variant = "hero",
@@ -1798,9 +1822,16 @@ export function ReportView({
         <section id="review" className="print-break wrap-editorial py-12 sm:py-16 lg:py-20 space-y-12 sm:space-y-16">
           <div className="space-y-6">
             <div className="space-y-2">
-              <p className="font-eyebrow text-[#394982]">
-                {report.review.eyebrow}
-              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="font-eyebrow text-[#394982]">
+                  {report.review.eyebrow}
+                </p>
+                <InfoHintButton
+                  term="UX vs UI Explained"
+                  fallbackNote="UX (User Experience) is how easy, logical, and fast your site feels to use (navigation, finding projects, working buttons). UI (User Interface) is how clean it looks (fonts, colors, contrast, spacing, alignment)."
+                  align="left"
+                />
+              </div>
               <div className="flex flex-wrap items-baseline justify-between gap-4">
                 <h2 className="editorial-h2 text-[40px] sm:text-[52px] text-[#141b33]">
                   {report.review.heading}
@@ -1808,6 +1839,11 @@ export function ReportView({
                 <span className="font-mono-meta text-[12px] text-[#4a5572]">
                   {report.review.rubricSubtitle}
                 </span>
+              </div>
+              <div className="rounded-[12px] border border-[#dce1ee] bg-[#eef1f8]/70 px-4 py-2.5 text-[13px] text-[#4a5572]">
+                <strong className="text-[#141b33]">In easy words:</strong>{" "}
+                <strong>UX</strong> = how easily a visitor clicks, reads &amp; finishes tasks;{" "}
+                <strong>UI</strong> = how clear the colors, typography, spacing &amp; buttons look.
               </div>
             </div>
 
@@ -2108,6 +2144,30 @@ export function ReportView({
                           <p className="text-[#141b33]">
                             <strong>Recommendation:</strong> {note.recommendation}
                           </p>
+
+                          {(() => {
+                            const plain = classifyUxVsUi(note);
+                            return (
+                              <div className="rounded-[12px] border border-[#dce1ee] bg-[#faf9f4] p-3.5 space-y-2 text-[12px]">
+                                <div className="font-mono-meta text-[10px] uppercase tracking-wider text-[#394982] font-semibold">
+                                  IN EASY WORDS · WHAT&apos;S WRONG &amp; UX/UI BREAKDOWN
+                                </div>
+                                <p className="text-[#141b33] leading-[1.5]">
+                                  {plain.inEasyWords}
+                                </p>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                                  <div className="rounded-[8px] border border-[#e5e8f1] bg-white px-2.5 py-2 text-[#4a5572]">
+                                    <strong className="text-[#141b33]">UX:</strong>{" "}
+                                    {plain.uxImpact.replace(/^UX \([^)]+\):\s*/i, "")}
+                                  </div>
+                                  <div className="rounded-[8px] border border-[#e5e8f1] bg-white px-2.5 py-2 text-[#4a5572]">
+                                    <strong className="text-[#141b33]">UI:</strong>{" "}
+                                    {plain.uiPolish.replace(/^UI \([^)]+\):\s*/i, "")}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })()}
 
                           {(note.rewriteBefore || note.rewriteAfter) && (
                             <div className="rounded-[10px] border border-[#cbd0de] bg-[#fffefa] p-3.5 space-y-2 text-[13px]">
@@ -3337,8 +3397,14 @@ export function ReportView({
                 {/* Summary Scorecard Cards */}
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-5 space-y-1.5">
-                    <div className="font-mono-meta text-[11px] uppercase text-[#4a5572]">
-                      Role Benchmark · {resumeReview.source.replace("_", " ")}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono-meta text-[11px] uppercase text-[#4a5572]">
+                        Role Benchmark · {resumeReview.source.replace("_", " ")}
+                      </span>
+                      <InfoHintButton
+                        term="Role Benchmark"
+                        fallbackNote="We match your résumé & portfolio content against real 2026 expectations for your detected role so you know what stands out and what hiring managers miss."
+                      />
                     </div>
                     <div className="font-editorial text-[24px] text-[#141b33]">
                       {resumeReview.candidateRole}
@@ -3349,11 +3415,17 @@ export function ReportView({
                   </div>
 
                   <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-5 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono-meta text-[11px] uppercase text-[#4a5572]">
-                        {resumeReview.source === "site_pdf"
-                          ? "Downloaded PDF · Core Fit"
-                          : "Résumé & Core Fit"}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-mono-meta text-[11px] uppercase text-[#4a5572]">
+                        <span>
+                          {resumeReview.source === "site_pdf"
+                            ? "Downloaded PDF · Core Fit"
+                            : "Résumé & Core Fit"}
+                        </span>
+                        <InfoHintButton
+                          term="Résumé & Core Fit Score"
+                          fallbackNote="Measures how strongly your skills, real project metrics (like %, latency, users), and readability match top candidates in this role."
+                        />
                       </span>
                       <span className="font-editorial text-[28px] text-[#141b33]">
                         {resumeReview.resumeScore}/100
@@ -3365,12 +3437,21 @@ export function ReportView({
                         style={{ width: `${resumeReview.resumeScore}%` }}
                       />
                     </div>
+                    <p className="text-[11px] text-[#4a5572]">
+                      {resumeReview.resumeScore >= 80
+                        ? "Strong role clarity — focus on quantifying impact metrics."
+                        : `Lacks ${Math.max(0, 100 - resumeReview.resumeScore)} pts in missing 2026 core keywords or measurable metrics.`}
+                    </p>
                   </div>
 
                   <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-5 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono-meta text-[11px] uppercase text-[#4a5572]">
-                        2026 AI Usage &amp; Workflow Score
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-mono-meta text-[11px] uppercase text-[#4a5572]">
+                        <span>2026 AI Usage &amp; Workflow Score</span>
+                        <InfoHintButton
+                          term="2026 AI Usage & Workflow Score"
+                          fallbackNote="Checks whether you show practical AI building skills (RAG, Tool Calling / Agents, Evals, Structured Output, Cost/Fine-Tuning) instead of generic buzzwords."
+                        />
                       </span>
                       <span className="font-editorial text-[28px] text-[#245c4b]">
                         {resumeReview.aiSkillsScore}/100
@@ -3381,6 +3462,85 @@ export function ReportView({
                         className="h-full bg-[#245c4b]"
                         style={{ width: `${resumeReview.aiSkillsScore}%` }}
                       />
+                    </div>
+                    <p className="text-[11px] text-[#4a5572]">
+                      {resumeReview.aiSkillsScore >= 75
+                        ? "Solid applied AI workflow signals detected."
+                        : "Add Agent tool-calling, Automated Evals, or Multi-model routing examples to jump to 80+."}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Plain-English What's There / What's Not There / What to Work On */}
+                <div className="rounded-[16px] border border-[#cbd0de] bg-[#fffefa] p-5 sm:p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-eyebrow text-[#394982]">
+                      <span>IN EASY WORDS · COMPLETE RÉSUMÉ INVENTORY</span>
+                      <InfoHintButton
+                        term="Résumé Inventory Guide"
+                        fallbackNote="Green shows skills and strengths already present in your résumé. Red/amber shows what recruiters check for that is missing. Right column tells you exactly what to fix first."
+                        align="left"
+                      />
+                    </div>
+                    <span className="font-mono-meta text-[11px] text-[#4a5572]">
+                      Scanned {resumeReview.extractedCharCount} chars ({resumeReview.detectedSkills.length} skills found)
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 text-[13px]">
+                    <div className="rounded-[12px] border border-[#b9decb] bg-[#eef7f3]/70 p-4 space-y-2.5">
+                      <div className="font-mono-meta text-[11px] uppercase font-semibold text-[#245c4b]">
+                        1. What IS There (Found ✓)
+                      </div>
+                      <ul className="space-y-1.5 text-[#141b33] list-disc pl-4">
+                        {resumeReview.strengths.slice(0, 3).map((s, i) => (
+                          <li key={i}>{s}</li>
+                        ))}
+                        {resumeReview.detectedSkills.length > 0 && (
+                          <li>
+                            <strong>Detected skills:</strong>{" "}
+                            {resumeReview.detectedSkills.slice(0, 8).join(", ")}
+                          </li>
+                        )}
+                      </ul>
+                    </div>
+
+                    <div className="rounded-[12px] border border-[#e6beb7] bg-[#fce8e6]/60 p-4 space-y-2.5">
+                      <div className="font-mono-meta text-[11px] uppercase font-semibold text-[#963c29]">
+                        2. What Is NOT There (Missing ✕)
+                      </div>
+                      <ul className="space-y-1.5 text-[#141b33] list-disc pl-4">
+                        {resumeReview.skillComparison
+                          .filter((s) => s.status !== "matched")
+                          .slice(0, 4)
+                          .map((s) => (
+                            <li key={s.skill}>
+                              <strong>{s.skill}:</strong> {s.note}
+                            </li>
+                          ))}
+                        {resumeReview.skillComparison.filter((s) => s.status !== "matched")
+                          .length === 0 && (
+                          <li>
+                            Core 2026 skills are covered — next gap is adding more quantified outcomes (latency/revenue/% gains).
+                          </li>
+                        )}
+                      </ul>
+                    </div>
+
+                    <div className="rounded-[12px] border border-[#cbd0de] bg-[#eef1f8]/70 p-4 space-y-2.5">
+                      <div className="font-mono-meta text-[11px] uppercase font-semibold text-[#394982]">
+                        3. What You Need to Work On →
+                      </div>
+                      <ul className="space-y-1.5 text-[#141b33] list-disc pl-4">
+                        {resumeReview.improvements.slice(0, 3).map((fix, i) => (
+                          <li key={i}>{fix}</li>
+                        ))}
+                        {resumeReview.aiUsageInsights.recommendedAiUpgrades.slice(0, 1).map((rec, i) => (
+                          <li key={`ai-${i}`}>
+                            <strong>AI Upgrade:</strong> {rec}
+                          </li>
+                        ))}
+                      </ul>
                     </div>
                   </div>
                 </div>

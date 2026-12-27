@@ -624,6 +624,41 @@ export interface AnimationSuggestion {
   previewEffect: "fade_rise" | "card_lift" | "dock_spring" | "crossfade" | "tactile_press";
 }
 
+export type BanScope = "full" | "leaderboard" | "account" | "ip" | "wifi" | "system";
+
+export interface UserBanRecord {
+  id: string;
+  targetEmail?: string;
+  ips: string[];
+  wifiSubnets: string[];
+  systemFingerprints: string[];
+  deviceTokenIds: string[];
+  scopes: BanScope[];
+  banLeaderboard: boolean;
+  reason: string;
+  bannedBy: string;
+  active: boolean;
+  expiresAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UserTelemetryRecord {
+  email: string;
+  name?: string;
+  lastIp?: string;
+  allIps: string[];
+  lastWifiSubnet?: string;
+  allWifiSubnets: string[];
+  lastSystemFingerprint?: string;
+  allSystemFingerprints: string[];
+  lastDeviceTokenId?: string;
+  allDeviceTokenIds: string[];
+  lastUserAgent?: string;
+  lastDeviceLabel?: string;
+  lastSeenAt: string;
+}
+
 export interface ApiKeyRecord {
   id: string;
   prefix: string;

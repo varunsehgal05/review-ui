@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
+import { enforceRequestNotBanned } from "@/lib/bans";
 import {
   checkDistributedRateLimit,
   getClientIp,
@@ -26,6 +27,10 @@ export async function POST(
       { error: "Please sign in to follow creators." },
       { status: 401 }
     );
+  }
+  const banCheck = await enforceRequestNotBanned(request, viewerEmail);
+  if (banCheck.blocked) {
+    return NextResponse.json({ error: banCheck.reason }, { status: 403 });
   }
 
   const allowed = await checkDistributedRateLimit({

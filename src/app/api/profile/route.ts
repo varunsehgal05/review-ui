@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
+import { enforceRequestNotBanned } from "@/lib/bans";
 import {
   getWeeklyPostEligibility,
   VALID_LEADERBOARD_DOMAINS,
@@ -16,11 +17,15 @@ import {
 } from "@/lib/storage";
 import type { LeaderboardDomain } from "@/types/review";
 
-export async function GET() {
+export async function GET(request: Request) {
   const session = await auth();
   const email = session?.user?.email?.trim().toLowerCase();
   if (!email) {
     return NextResponse.json({ error: "Sign in required." }, { status: 401 });
+  }
+  const banCheck = await enforceRequestNotBanned(request, email);
+  if (banCheck.blocked) {
+    return NextResponse.json({ error: banCheck.reason }, { status: 403 });
   }
 
   const base = await ensureUserProfile(email, session?.user?.name || undefined);
@@ -44,6 +49,10 @@ export async function PATCH(request: Request) {
   const email = session?.user?.email?.trim().toLowerCase();
   if (!email) {
     return NextResponse.json({ error: "Sign in required." }, { status: 401 });
+  }
+  const banCheck = await enforceRequestNotBanned(request, email);
+  if (banCheck.blocked) {
+    return NextResponse.json({ error: banCheck.reason }, { status: 403 });
   }
 
   let body: {

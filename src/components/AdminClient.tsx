@@ -20,6 +20,7 @@ import { BrandMark } from "@/components/BrandMark";
 import { ButtonSpinner } from "@/components/Spinner";
 import type { CloudStackStatus } from "@/lib/cloud-status";
 import type {
+  BanScope,
   FeedbackCategory,
   FeedbackStatus,
   NoteComment,
@@ -29,8 +30,11 @@ import type {
   ReviewStatus,
   ScheduledMonitor,
   SiteCategory,
+  UserBanRecord,
   UserFeedbackRecord,
+  UserTelemetryRecord,
 } from "@/types/review";
+import { Ban, ShieldAlert } from "lucide-react";
 import type { StoredUser } from "@/lib/storage";
 
 interface AdminClientProps {
@@ -41,10 +45,12 @@ interface AdminClientProps {
   initialMonitors?: ScheduledMonitor[];
   initialFeedback?: UserFeedbackRecord[];
   initialComments?: NoteComment[];
+  initialBans?: UserBanRecord[];
+  initialTelemetry?: UserTelemetryRecord[];
   cloudStatus?: CloudStackStatus;
 }
 
-type DeskTab = "queue" | "reports" | "users" | "feedback" | "monitors";
+type DeskTab = "queue" | "reports" | "users" | "feedback" | "monitors" | "bans";
 
 interface EnrichedUserSummary {
   email: string;
@@ -170,6 +176,8 @@ export function AdminClient({
   initialMonitors = [],
   initialFeedback = [],
   initialComments = [],
+  initialBans = [],
+  initialTelemetry = [],
   cloudStatus,
 }: AdminClientProps) {
   const [tab, setTab] = useState<DeskTab>("queue");
@@ -179,6 +187,19 @@ export function AdminClient({
   const [monitors, setMonitors] = useState<ScheduledMonitor[]>(initialMonitors);
   const [feedbackList, setFeedbackList] = useState<UserFeedbackRecord[]>(initialFeedback);
   const [comments, setComments] = useState<NoteComment[]>(initialComments);
+  const [bans, setBans] = useState<UserBanRecord[]>(initialBans);
+  const [telemetryList, setTelemetryList] = useState<UserTelemetryRecord[]>(initialTelemetry);
+
+  // Ban Console State
+  const [banManualEmail, setBanManualEmail] = useState("");
+  const [banManualIp, setBanManualIp] = useState("");
+  const [banManualWifi, setBanManualWifi] = useState("");
+  const [banManualSystem, setBanManualSystem] = useState("");
+  const [banScopeMode, setBanScopeMode] = useState<"full" | "leaderboard">("full");
+  const [banDurationHours, setBanDurationHours] = useState<string>("0");
+  const [banReasonDraft, setBanReasonDraft] = useState("");
+  const [banNotice, setBanNotice] = useState<string | null>(null);
+  const [banBusy, setBanBusy] = useState(false);
 
   const [statusFilter, setStatusFilter] = useState<ReviewStatus | "All">("All");
   const [userEmailFilter, setUserEmailFilter] = useState<string | null>(null);
@@ -277,6 +298,8 @@ export function AdminClient({
         monitors?: ScheduledMonitor[];
         feedback?: UserFeedbackRecord[];
         comments?: NoteComment[];
+        bans?: UserBanRecord[];
+        telemetry?: UserTelemetryRecord[];
       };
       setRequests(data.requests);
       setReports(data.reports);
@@ -284,8 +307,74 @@ export function AdminClient({
       if (data.monitors) setMonitors(data.monitors);
       if (data.feedback) setFeedbackList(data.feedback);
       if (data.comments) setComments(data.comments);
+      if (data.bans) setBans(data.bans);
+      if (data.telemetry) setTelemetryList(data.telemetry);
     } catch {
       // ignore transient poll failures
+    }
+  }
+
+  async function issueUserBan(params: {
+    targetEmail?: string;
+    ip?: string;
+    wifiSubnet?: string;
+    systemFingerprint?: string;
+    scopes: BanScope[];
+    reason?: string;
+    durationHours?: number | null;
+  }) {
+    setBanBusy(true);
+    setBanNotice(null);
+    try {
+      const res = await fetch("/api/admin/bans", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(params),
+      });
+      const data = (await res.json()) as { ban?: UserBanRecord; error?: string };
+      if (!res.ok || !data.ban) {
+        setBanNotice(data.error || "Could not apply ban.");
+        return;
+      }
+      setBans((prev) => [data.ban!, ...prev.filter((b) => b.id !== data.ban!.id)]);
+      setBanNotice(
+        `Applied ${data.ban.scopes.join(" + ").toUpperCase()} ban (${data.ban.targetEmail || data.ban.ips[0] || "rule"}) ✓`
+      );
+    } finally {
+      setBanBusy(false);
+    }
+  }
+
+  async function toggleBanActive(banId: string, active: boolean) {
+    setBanBusy(true);
+    setBanNotice(null);
+    try {
+      const res = await fetch("/api/admin/bans", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: banId, active }),
+      });
+      const data = (await res.json()) as { ban?: UserBanRecord; error?: string };
+      if (res.ok && data.ban) {
+        setBans((prev) => prev.map((b) => (b.id === banId ? data.ban! : b)));
+        setBanNotice(active ? `Re-activated ban ${banId}` : `Unbanned ${data.ban.targetEmail || banId} ✓`);
+      }
+    } finally {
+      setBanBusy(false);
+    }
+  }
+
+  async function removeBanRecord(banId: string) {
+    setBanBusy(true);
+    try {
+      const res = await fetch(`/api/admin/bans?id=${encodeURIComponent(banId)}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        setBans((prev) => prev.filter((b) => b.id !== banId));
+      }
+    } finally {
+      setBanBusy(false);
     }
   }
 
@@ -1342,6 +1431,10 @@ export function AdminClient({
                     badge: analytics.newFeedbackCount,
                   },
                   { key: "monitors", label: `Monitors & Notes (${monitors.length})` },
+                  {
+                    key: "bans",
+                    label: `Security & Bans (${bans.filter((b) => b.active).length})`,
+                  },
                 ] as Array<{ key: DeskTab; label: string; badge?: number }>
               ).map((item) => {
                 const active = tab === item.key;
@@ -1708,11 +1801,29 @@ export function AdminClient({
                 </div>
               </div>
 
+              {banNotice && (
+                <div className="rounded-[12px] border border-[#cbd0de] bg-[#eef1f8] px-4 py-2.5 text-[13px] text-[#141b33]">
+                  {banNotice}
+                </div>
+              )}
+
               <div className="space-y-3">
-                {filteredUsers.map((u) => (
+                {filteredUsers.map((u) => {
+                  const tele = telemetryList.find(
+                    (t) => t.email.toLowerCase() === u.email.toLowerCase()
+                  );
+                  const activeUserBan = bans.find(
+                    (b) => b.active && b.targetEmail?.toLowerCase() === u.email.toLowerCase()
+                  );
+                  const isTargetAdmin = u.email.toLowerCase() === adminEmail.toLowerCase();
+                  return (
                   <div
                     key={u.email}
-                    className="rounded-[14px] border border-[#d4d8e4] bg-[#fffefa] p-4 sm:p-5 space-y-3"
+                    className={`rounded-[14px] border p-4 sm:p-5 space-y-3 ${
+                      activeUserBan
+                        ? "border-[#e6beb7] bg-[#fff8f7]"
+                        : "border-[#d4d8e4] bg-[#fffefa]"
+                    }`}
                   >
                     <div className="flex flex-wrap items-start justify-between gap-4">
                       <div className="space-y-1">
@@ -1726,9 +1837,16 @@ export function AdminClient({
                           <span className="rounded-full bg-[#e8ecf5] text-[#394982] px-2.5 py-0.5 font-mono-meta text-[10px] uppercase">
                             {u.provider}
                           </span>
-                          {u.email === adminEmail.toLowerCase() && (
+                          {isTargetAdmin && (
                             <span className="rounded-full bg-[#141b33] text-[#f5d565] px-2.5 py-0.5 font-mono-meta text-[10px] uppercase">
                               ADMIN
+                            </span>
+                          )}
+                          {activeUserBan && (
+                            <span className="rounded-full bg-[#963c29] text-[#faf9f4] px-2.5 py-0.5 font-mono-meta text-[10px] uppercase font-semibold">
+                              {activeUserBan.scopes.includes("full")
+                                ? "FULL SYSTEM + WIFI + IP BANNED"
+                                : "LEADERBOARD BANNED"}
                             </span>
                           )}
                         </div>
@@ -1745,6 +1863,16 @@ export function AdminClient({
                           <span>{u.feedback.length} feedback</span>
                           <span>{u.comments.length} comment(s)</span>
                         </div>
+                        {tele && (
+                          <div className="pt-1 font-mono-meta text-[11px] text-[#394982] flex flex-wrap gap-x-3 gap-y-1">
+                            {tele.lastIp && <span>IP: {tele.lastIp}</span>}
+                            {tele.lastWifiSubnet && <span>WiFi Subnet: {tele.lastWifiSubnet}</span>}
+                            {tele.lastSystemFingerprint && (
+                              <span>System ID: {tele.lastSystemFingerprint.slice(0, 12)}…</span>
+                            )}
+                            {tele.lastDeviceLabel && <span>Device: {tele.lastDeviceLabel}</span>}
+                          </div>
+                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
@@ -1756,6 +1884,53 @@ export function AdminClient({
                           <Users className="w-3.5 h-3.5" />
                           <span>Inspect activity</span>
                         </button>
+                        {!isTargetAdmin && (
+                          activeUserBan ? (
+                            <button
+                              type="button"
+                              disabled={banBusy}
+                              onClick={() => void toggleBanActive(activeUserBan.id, false)}
+                              className="inline-flex items-center gap-1 rounded-full bg-[#245c4b] text-[#faf9f4] px-3.5 py-1.5 text-[12px] font-medium hover:opacity-90 cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Unban User</span>
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                disabled={banBusy}
+                                onClick={() =>
+                                  void issueUserBan({
+                                    targetEmail: u.email,
+                                    scopes: ["full", "account", "ip", "wifi", "system", "leaderboard"],
+                                    reason: `Full System, WiFi, IP, Account & Leaderboard Ban issued by Admin for ${u.email}`,
+                                  })
+                                }
+                                title="One-click ban across Account, all recorded IPs, WiFi subnets, System Fingerprint, Cookies & Leaderboard"
+                                className="inline-flex items-center gap-1 rounded-full bg-[#963c29] text-[#faf9f4] px-3.5 py-1.5 text-[12px] font-semibold hover:opacity-90 cursor-pointer"
+                              >
+                                <Ban className="w-3.5 h-3.5" />
+                                <span>Ban All (IP+WiFi+System)</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={banBusy}
+                                onClick={() =>
+                                  void issueUserBan({
+                                    targetEmail: u.email,
+                                    scopes: ["leaderboard"],
+                                    reason: `Restricted from SiteScope Domain Leaderboard by Admin`,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-full border border-[#e6beb7] bg-[#fce8e6] text-[#963c29] px-3 py-1.5 text-[12px] font-medium hover:bg-[#fad8d4] cursor-pointer"
+                              >
+                                <ShieldAlert className="w-3.5 h-3.5" />
+                                <span>Ban Leaderboard</span>
+                              </button>
+                            </>
+                          )
+                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -1832,7 +2007,8 @@ export function AdminClient({
                       </div>
                     )}
                   </div>
-                ))}
+                );
+                })}
               </div>
             </div>
           )}
@@ -2193,6 +2369,189 @@ export function AdminClient({
                       </div>
                     ))}
                   </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 6: SECURITY & MULTI-LAYER BANS */}
+          {tab === "bans" && (
+            <div className="space-y-6">
+              {banNotice && (
+                <div className="rounded-[12px] border border-[#cbd0de] bg-[#eef1f8] px-4 py-2.5 text-[13px] text-[#141b33]">
+                  {banNotice}
+                </div>
+              )}
+
+              <div className="rounded-[16px] border border-[#cbd0de] bg-[#fffefa] p-5 sm:p-6 space-y-4">
+                <div className="space-y-1">
+                  <div className="font-eyebrow text-[#963c29]">
+                    MULTI-LAYER BAN ENFORCEMENT (ACCOUNT · IP · WIFI SUBNET · SYSTEM HARDWARE · LEADERBOARD)
+                  </div>
+                  <p className="text-[13px] text-[#4a5572]">
+                    Full bans automatically lock the user&apos;s email, every recorded IP address, WiFi <code>/24</code> network subnet, WebGL/canvas hardware System ID, <code>HttpOnly</code> device token, and remove them from the Leaderboard — persisting across cleared cache and browser switches.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  <input
+                    type="email"
+                    value={banManualEmail}
+                    onChange={(e) => setBanManualEmail(e.target.value)}
+                    placeholder="User Email (optional)"
+                    className="rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-3.5 py-2 text-[13px]"
+                  />
+                  <input
+                    type="text"
+                    value={banManualIp}
+                    onChange={(e) => setBanManualIp(e.target.value)}
+                    placeholder="Exact IP (e.g. 203.0.113.45)"
+                    className="rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-3.5 py-2 text-[13px]"
+                  />
+                  <input
+                    type="text"
+                    value={banManualWifi}
+                    onChange={(e) => setBanManualWifi(e.target.value)}
+                    placeholder="WiFi Subnet (e.g. 203.0.113.0/24)"
+                    className="rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-3.5 py-2 text-[13px]"
+                  />
+                  <input
+                    type="text"
+                    value={banManualSystem}
+                    onChange={(e) => setBanManualSystem(e.target.value)}
+                    placeholder="System Fingerprint Hash"
+                    className="rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-3.5 py-2 text-[13px]"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <select
+                    value={banScopeMode}
+                    onChange={(e) => setBanScopeMode(e.target.value as "full" | "leaderboard")}
+                    className="rounded-[10px] border border-[#cbd0de] bg-white px-3.5 py-2 text-[13px]"
+                  >
+                    <option value="full">All-in-One Full Ban (Account + IP + WiFi + System + Leaderboard)</option>
+                    <option value="leaderboard">Leaderboard Only Ban</option>
+                  </select>
+                  <select
+                    value={banDurationHours}
+                    onChange={(e) => setBanDurationHours(e.target.value)}
+                    className="rounded-[10px] border border-[#cbd0de] bg-white px-3.5 py-2 text-[13px]"
+                  >
+                    <option value="0">Permanent Ban</option>
+                    <option value="24">24 Hours</option>
+                    <option value="168">7 Days</option>
+                    <option value="720">30 Days</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={banReasonDraft}
+                    onChange={(e) => setBanReasonDraft(e.target.value)}
+                    placeholder="Reason shown to banned user"
+                    className="rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-3.5 py-2 text-[13px]"
+                  />
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={banBusy}
+                    onClick={() =>
+                      void issueUserBan({
+                        targetEmail: banManualEmail.trim() || undefined,
+                        ip: banManualIp.trim() || undefined,
+                        wifiSubnet: banManualWifi.trim() || undefined,
+                        systemFingerprint: banManualSystem.trim() || undefined,
+                        scopes:
+                          banScopeMode === "full"
+                            ? ["full", "account", "ip", "wifi", "system", "leaderboard"]
+                            : ["leaderboard"],
+                        reason: banReasonDraft.trim() || "Violated SiteScope platform & community rules.",
+                        durationHours: Number(banDurationHours) > 0 ? Number(banDurationHours) : null,
+                      })
+                    }
+                    className="inline-flex items-center gap-2 rounded-full bg-[#963c29] text-[#faf9f4] px-5 py-2 text-[13px] font-semibold hover:opacity-90 cursor-pointer disabled:opacity-60"
+                  >
+                    <Ban className="w-4 h-4" />
+                    <span>{banBusy ? "Applying…" : "Issue Ban Now"}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <h2 className="font-eyebrow text-[#394982]">
+                  ACTIVE &amp; HISTORICAL BANS ({bans.length})
+                </h2>
+                {bans.length === 0 ? (
+                  <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-6 text-center text-[14px] text-[#4a5572]">
+                    No users or networks are banned yet.
+                  </div>
+                ) : (
+                  bans.map((b) => (
+                    <div
+                      key={b.id}
+                      className={`rounded-[14px] border p-4 space-y-2 ${
+                        b.active
+                          ? "border-[#e6beb7] bg-[#fffefa]"
+                          : "border-[#e5e8f1] bg-[#f7f8fb] opacity-75"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 font-mono-meta text-[10px] uppercase font-semibold ${
+                                b.active
+                                  ? "bg-[#963c29] text-white"
+                                  : "bg-[#e3f2ec] text-[#245c4b]"
+                              }`}
+                            >
+                              {b.active ? "ACTIVE" : "LIFTED"}
+                            </span>
+                            <span className="font-semibold text-[15px] text-[#141b33]">
+                              {b.targetEmail || b.ips[0] || b.wifiSubnets[0] || `Ban #${b.id}`}
+                            </span>
+                            <span className="font-mono-meta text-[11px] text-[#394982]">
+                              Scopes: {b.scopes.join(", ").toUpperCase()}
+                            </span>
+                            {b.banLeaderboard && (
+                              <span className="rounded-full bg-[#fce8e6] text-[#963c29] px-2 py-0.5 font-mono-meta text-[10px]">
+                                LEADERBOARD BLOCKED
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[13px] text-[#4a5572]">{b.reason}</p>
+                          <div className="font-mono-meta text-[11px] text-[#4a5572] flex flex-wrap gap-x-4 gap-y-1">
+                            <span>IPs ({b.ips.length}): {b.ips.join(", ") || "none"}</span>
+                            <span>WiFi ({b.wifiSubnets.length}): {b.wifiSubnets.join(", ") || "none"}</span>
+                            <span>Systems ({b.systemFingerprints.length}): {b.systemFingerprints.map((f) => f.slice(0, 10)).join(", ") || "none"}</span>
+                            <span>Cookies ({b.deviceTokenIds.length})</span>
+                            <span>{b.expiresAt ? `Expires ${formatDateShort(b.expiresAt)}` : "Permanent"}</span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={banBusy}
+                            onClick={() => void toggleBanActive(b.id, !b.active)}
+                            className="rounded-full border border-[#394982] px-3.5 py-1 text-[12px] font-medium text-[#394982] hover:bg-[#eef1f8] cursor-pointer"
+                          >
+                            {b.active ? "Unban" : "Re-ban"}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={banBusy}
+                            onClick={() => void removeBanRecord(b.id)}
+                            className="rounded-full border border-[#e6beb7] p-1.5 text-[#963c29] hover:bg-[#fbe9e6] cursor-pointer"
+                            title="Delete ban record"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))
                 )}
               </div>
             </div>

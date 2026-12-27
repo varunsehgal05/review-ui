@@ -2,6 +2,7 @@ import { after, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { isAdminEmail } from "@/lib/admin";
 import { validateTargetUrl } from "@/lib/auditor";
+import { enforceRequestNotBanned } from "@/lib/bans";
 import { runReviewPipeline } from "@/lib/pipeline";
 import { checkSafeFields } from "@/lib/moderation";
 import {
@@ -60,6 +61,11 @@ export async function POST(request: Request) {
   const email = session?.user?.email;
   if (!email) {
     return NextResponse.json({ error: "Sign in required." }, { status: 401 });
+  }
+
+  const banCheck = await enforceRequestNotBanned(request, email);
+  if (banCheck.blocked) {
+    return NextResponse.json({ error: banCheck.reason }, { status: 403 });
   }
 
   if (!isAdminEmail(email)) {

@@ -3,6 +3,7 @@ import { GoogleGenAI } from "@google/genai";
 import OpenAI from "openai";
 import { auth } from "@/lib/auth";
 import { isAdminEmail } from "@/lib/admin";
+import { enforceRequestNotBanned } from "@/lib/bans";
 import { SAMPLE_REPORT, SAMPLE_REPORT_SLUG } from "@/lib/seed-sample";
 import { checkSafeText } from "@/lib/moderation";
 import {
@@ -82,6 +83,11 @@ export async function POST(
   const session = await auth();
   const userEmail = session?.user?.email?.toLowerCase() ?? null;
   const adminAccess = isAdminEmail(userEmail);
+
+  const banCheck = await enforceRequestNotBanned(request, userEmail);
+  if (banCheck.blocked) {
+    return NextResponse.json({ error: banCheck.reason }, { status: 403 });
+  }
 
   const allowed = await checkDistributedRateLimit({
     key: `ask:${userEmail || getClientIp(request)}`,

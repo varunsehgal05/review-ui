@@ -3,11 +3,13 @@ import { auth } from "@/lib/auth";
 import { isAdminEmail } from "@/lib/admin";
 import { getCloudStackStatus } from "@/lib/cloud-status";
 import {
+  listAllBans,
   listAllComments,
   listAllFeedback,
   listAllMonitors,
   listAllReports,
   listAllRequests,
+  listAllTelemetry,
   listAllUsers,
 } from "@/lib/storage";
 import { AdminClient } from "@/components/AdminClient";
@@ -50,7 +52,7 @@ export default async function AdminPage() {
     );
   }
 
-  const [requests, reports, users, monitors, feedback, comments, cloudStatus] =
+  const [requests, reports, users, monitors, feedback, comments, cloudStatus, bans, telemetry] =
     await Promise.all([
       listAllRequests(250),
       listAllReports(250),
@@ -59,6 +61,8 @@ export default async function AdminPage() {
       listAllFeedback(200),
       listAllComments(200),
       getCloudStackStatus(true),
+      listAllBans(300),
+      listAllTelemetry(400),
     ]);
 
   return (
@@ -70,6 +74,8 @@ export default async function AdminPage() {
       initialMonitors={monitors}
       initialFeedback={feedback}
       initialComments={comments}
+      initialBans={bans}
+      initialTelemetry={telemetry}
       cloudStatus={cloudStatus}
     />
   );

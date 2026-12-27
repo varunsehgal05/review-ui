@@ -5,11 +5,13 @@ import { validateTargetUrl } from "@/lib/auditor";
 import { runReviewPipeline } from "@/lib/pipeline";
 import {
   generateId,
+  listAllBans,
   listAllComments,
   listAllFeedback,
   listAllMonitors,
   listAllReports,
   listAllRequests,
+  listAllTelemetry,
   listAllUsers,
   saveRequest,
 } from "@/lib/storage";
@@ -29,7 +31,7 @@ export async function GET() {
     return NextResponse.json({ error: "Admin access required." }, { status: 403 });
   }
 
-  const [requests, reports, users, monitors, feedback, comments] =
+  const [requests, reports, users, monitors, feedback, comments, bans, telemetry] =
     await Promise.all([
       listAllRequests(250),
       listAllReports(250),
@@ -37,6 +39,8 @@ export async function GET() {
       listAllMonitors(),
       listAllFeedback(200),
       listAllComments(200),
+      listAllBans(300),
+      listAllTelemetry(400),
     ]);
 
   return NextResponse.json({
@@ -47,6 +51,8 @@ export async function GET() {
     monitors,
     feedback,
     comments,
+    bans,
+    telemetry,
   });
 }
 

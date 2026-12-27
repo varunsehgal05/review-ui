@@ -17,8 +17,10 @@ import type {
   ReportVisibility,
   ReviewRequestRecord,
   ScheduledMonitor,
+  UserBanRecord,
   UserFeedbackRecord,
   UserSettings,
+  UserTelemetryRecord,
 } from "@/types/review";
 
 const DATA_ROOT = process.env.VERCEL
@@ -36,6 +38,8 @@ const FEEDBACK_DIR = path.join(DATA_ROOT, "feedback");
 const PROFILES_DIR = path.join(DATA_ROOT, "profiles");
 const LEADERBOARD_DIR = path.join(DATA_ROOT, "leaderboard");
 const FOLLOWS_FILE = path.join(DATA_ROOT, "follows.json");
+const BANS_DIR = path.join(DATA_ROOT, "bans");
+const TELEMETRY_DIR = path.join(DATA_ROOT, "telemetry");
 
 let schemaReadyPromise: Promise<void> | null = null;
 
@@ -179,6 +183,26 @@ async function ensureSchema() {
       await sql`
         CREATE INDEX IF NOT EXISTS idx_sitescope_follows_target
         ON sitescope_follows (target_email)
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS sitescope_bans (
+          id TEXT PRIMARY KEY,
+          target_email TEXT,
+          active BOOLEAN NOT NULL DEFAULT TRUE,
+          data JSONB NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `;
+      await sql`
+        CREATE INDEX IF NOT EXISTS idx_sitescope_bans_active
+        ON sitescope_bans (active, target_email)
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS sitescope_telemetry (
+          email TEXT PRIMARY KEY,
+          data JSONB NOT NULL,
+          last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
       `;
     })().catch((err) => {
       schemaReadyPromise = null;
@@ -2912,4 +2936,274 @@ export async function deleteLeaderboardEntryBySlug(reportSlug: string): Promise<
     await sql`DELETE FROM sitescope_leaderboard WHERE report_slug = ${safeSlug}`;
   }
   await fs.unlink(path.join(LEADERBOARD_DIR, `${safeSlug}.json`)).catch(() => {});
+}
+
+export async function deleteLeaderboardEntriesByOwnerEmail(ownerEmail: string): Promise<void> {
+  const norm = ownerEmail.trim().toLowerCase();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection("sitescope_leaderboard").deleteMany({ ownerEmail: norm });
+  }
+  const sql = await ensureSchema();
+  if (sql) {
+    await sql`DELETE FROM sitescope_leaderboard WHERE owner_email = ${norm}`;
+  }
+  try {
+    await ensureDir(LEADERBOARD_DIR);
+    const files = await fs.readdir(LEADERBOARD_DIR);
+    for (const f of files) {
+      if (!f.endsWith(".json")) continue;
+      const p = path.join(LEADERBOARD_DIR, f);
+      const raw = await fs.readFile(p, "utf-8").catch(() => "");
+      if (!raw) continue;
+      const item = JSON.parse(raw) as LeaderboardEntry;
+      if (item.ownerEmail?.toLowerCase() === norm) {
+        await fs.unlink(p).catch(() => {});
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+/* ---------------- Banning & Multi-Layer Telemetry ---------------- */
+
+export async function saveBanRecord(ban: UserBanRecord): Promise<void> {
+  const safeId = sanitizeId(ban.id);
+  const clean: UserBanRecord = {
+    ...ban,
+    id: safeId,
+    targetEmail: ban.targetEmail ? ban.targetEmail.trim().toLowerCase() : undefined,
+  };
+
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo
+      .collection("sitescope_bans")
+      .updateOne({ id: safeId }, { $set: clean }, { upsert: true });
+  }
+
+  const sql = await ensureSchema();
+  if (sql) {
+    await sql`
+      INSERT INTO sitescope_bans (id, target_email, active, data, updated_at)
+      VALUES (${safeId}, ${clean.targetEmail ?? null}, ${clean.active}, ${JSON.stringify(clean)}::jsonb, NOW())
+      ON CONFLICT (id) DO UPDATE SET
+        target_email = EXCLUDED.target_email,
+        active = EXCLUDED.active,
+        data = EXCLUDED.data,
+        updated_at = NOW()
+    `;
+    return;
+  }
+
+  if (mongo) return;
+  await ensureDir(BANS_DIR);
+  await fs.writeFile(
+    path.join(BANS_DIR, `${safeId}.json`),
+    JSON.stringify(clean, null, 2),
+    "utf-8"
+  );
+}
+
+export async function listAllBans(limit = 300): Promise<UserBanRecord[]> {
+  const mongo = await getMongoDb();
+  const mongoItems = mongo
+    ? await mongo
+        .collection<UserBanRecord>("sitescope_bans")
+        .find({}, { projection: { _id: 0 } })
+        .sort({ updatedAt: -1 })
+        .limit(limit)
+        .toArray()
+    : null;
+
+  const sql = await ensureSchema();
+  const pgItems: UserBanRecord[] = sql
+    ? (
+        (await sql`
+          SELECT data FROM sitescope_bans
+          ORDER BY updated_at DESC
+          LIMIT ${limit}
+        `) as Array<{ data: UserBanRecord }>
+      ).map((r) => r.data)
+    : [];
+
+  let combined: UserBanRecord[];
+  if (mongoItems) {
+    const map = new Map<string, UserBanRecord>();
+    for (const item of [...mongoItems, ...pgItems]) {
+      if (item?.id && !map.has(item.id)) map.set(item.id, item);
+    }
+    combined = Array.from(map.values());
+  } else if (sql) {
+    combined = pgItems;
+  } else {
+    try {
+      await ensureDir(BANS_DIR);
+      const files = await fs.readdir(BANS_DIR);
+      const arr: UserBanRecord[] = [];
+      for (const f of files) {
+        if (!f.endsWith(".json")) continue;
+        try {
+          const raw = await fs.readFile(path.join(BANS_DIR, f), "utf-8");
+          arr.push(JSON.parse(raw) as UserBanRecord);
+        } catch {
+          // ignore
+        }
+      }
+      combined = arr;
+    } catch {
+      combined = [];
+    }
+  }
+
+  return combined
+    .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+    .slice(0, limit);
+}
+
+export async function deactivateBanById(id: string): Promise<UserBanRecord | null> {
+  const safeId = sanitizeId(id);
+  const all = await listAllBans(300);
+  const existing = all.find((b) => b.id === safeId);
+  if (!existing) return null;
+  const updated: UserBanRecord = {
+    ...existing,
+    active: false,
+    updatedAt: new Date().toISOString(),
+  };
+  await saveBanRecord(updated);
+  return updated;
+}
+
+export async function deleteBanById(id: string): Promise<void> {
+  const safeId = sanitizeId(id);
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection("sitescope_bans").deleteOne({ id: safeId });
+  }
+  const sql = await ensureSchema();
+  if (sql) {
+    await sql`DELETE FROM sitescope_bans WHERE id = ${safeId}`;
+  }
+  await fs.unlink(path.join(BANS_DIR, `${safeId}.json`)).catch(() => {});
+}
+
+export async function saveTelemetryRecord(
+  record: UserTelemetryRecord
+): Promise<void> {
+  const norm = record.email.trim().toLowerCase();
+  const clean: UserTelemetryRecord = { ...record, email: norm };
+
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo
+      .collection("sitescope_telemetry")
+      .updateOne({ email: norm }, { $set: clean }, { upsert: true });
+  }
+  const sql = await ensureSchema();
+  if (sql) {
+    await sql`
+      INSERT INTO sitescope_telemetry (email, data, last_seen_at)
+      VALUES (${norm}, ${JSON.stringify(clean)}::jsonb, NOW())
+      ON CONFLICT (email) DO UPDATE SET
+        data = EXCLUDED.data,
+        last_seen_at = NOW()
+    `;
+    return;
+  }
+  if (mongo) return;
+  await ensureDir(TELEMETRY_DIR);
+  await fs.writeFile(
+    path.join(TELEMETRY_DIR, `${sanitizeEmailKey(norm)}.json`),
+    JSON.stringify(clean, null, 2),
+    "utf-8"
+  );
+}
+
+export async function getTelemetryByEmail(
+  email: string
+): Promise<UserTelemetryRecord | null> {
+  const norm = email.trim().toLowerCase();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const doc = await mongo
+      .collection<UserTelemetryRecord>("sitescope_telemetry")
+      .findOne({ email: norm }, { projection: { _id: 0 } });
+    if (doc) return doc;
+  }
+  const sql = await ensureSchema();
+  if (sql) {
+    const rows = (await sql`
+      SELECT data FROM sitescope_telemetry WHERE email = ${norm} LIMIT 1
+    `) as Array<{ data: UserTelemetryRecord }>;
+    if (rows[0]?.data) return rows[0].data;
+  }
+  try {
+    const raw = await fs.readFile(
+      path.join(TELEMETRY_DIR, `${sanitizeEmailKey(norm)}.json`),
+      "utf-8"
+    );
+    return JSON.parse(raw) as UserTelemetryRecord;
+  } catch {
+    return null;
+  }
+}
+
+export async function listAllTelemetry(
+  limit = 400
+): Promise<UserTelemetryRecord[]> {
+  const mongo = await getMongoDb();
+  const mongoItems = mongo
+    ? await mongo
+        .collection<UserTelemetryRecord>("sitescope_telemetry")
+        .find({}, { projection: { _id: 0 } })
+        .sort({ lastSeenAt: -1 })
+        .limit(limit)
+        .toArray()
+    : null;
+
+  const sql = await ensureSchema();
+  const pgItems: UserTelemetryRecord[] = sql
+    ? (
+        (await sql`
+          SELECT data FROM sitescope_telemetry
+          ORDER BY last_seen_at DESC
+          LIMIT ${limit}
+        `) as Array<{ data: UserTelemetryRecord }>
+      ).map((r) => r.data)
+    : [];
+
+  if (mongoItems) {
+    const map = new Map<string, UserTelemetryRecord>();
+    for (const item of [...mongoItems, ...pgItems]) {
+      if (item?.email && !map.has(item.email.toLowerCase())) {
+        map.set(item.email.toLowerCase(), item);
+      }
+    }
+    return Array.from(map.values())
+      .sort((a, b) => new Date(b.lastSeenAt).getTime() - new Date(a.lastSeenAt).getTime())
+      .slice(0, limit);
+  }
+  if (sql) return pgItems;
+
+  try {
+    await ensureDir(TELEMETRY_DIR);
+    const files = await fs.readdir(TELEMETRY_DIR);
+    const arr: UserTelemetryRecord[] = [];
+    for (const f of files.slice(0, limit)) {
+      if (!f.endsWith(".json")) continue;
+      try {
+        const raw = await fs.readFile(path.join(TELEMETRY_DIR, f), "utf-8");
+        arr.push(JSON.parse(raw) as UserTelemetryRecord);
+      } catch {
+        // ignore
+      }
+    }
+    return arr.sort(
+      (a, b) => new Date(b.lastSeenAt).getTime() - new Date(a.lastSeenAt).getTime()
+    );
+  } catch {
+    return [];
+  }
 }

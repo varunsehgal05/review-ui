@@ -2,6 +2,7 @@ import NextAuth from "next-auth";
 import Google from "next-auth/providers/google";
 import Credentials from "next-auth/providers/credentials";
 import { isAdminEmail } from "@/lib/admin";
+import { checkAccessBan } from "@/lib/bans";
 import {
   consumeMagicToken,
   upsertOAuthUser,
@@ -168,6 +169,12 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
   },
   callbacks: {
     async signIn({ user, account }) {
+      if (user?.email) {
+        const ban = await checkAccessBan({ email: user.email });
+        if (ban.banned) {
+          return `/banned?id=${encodeURIComponent(ban.ban?.id || "BLOCKED")}`;
+        }
+      }
       if (account?.provider === "google" && user?.email) {
         await upsertOAuthUser(
           user.email,

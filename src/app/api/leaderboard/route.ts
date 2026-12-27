@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { isAdminEmail } from "@/lib/admin";
+import { enforceRequestNotBanned } from "@/lib/bans";
 import {
   computeLeaderboardPoints,
   getIsoWeekKey,
@@ -89,6 +90,13 @@ export async function POST(request: Request) {
       { error: "Please sign in to publish or manage leaderboard entries." },
       { status: 401 }
     );
+  }
+
+  const banCheck = await enforceRequestNotBanned(request, userEmail, {
+    checkLeaderboard: true,
+  });
+  if (banCheck.blocked) {
+    return NextResponse.json({ error: banCheck.reason }, { status: 403 });
   }
 
   const allowed = await checkDistributedRateLimit({

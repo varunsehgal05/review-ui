@@ -35,6 +35,12 @@ import {
 import { buildAnimationSuggestions } from "@/lib/animation-advisor";
 import { explainTermInEasyWords } from "@/lib/easy-glossary";
 import { SUPPORTED_LANGUAGES } from "@/lib/i18n";
+import {
+  checkAccessBan,
+  deriveWifiSubnet,
+  issueComprehensiveBan,
+} from "@/lib/bans";
+import { deactivateBanById, deleteBanById } from "@/lib/storage";
 import { SAMPLE_REPORT } from "@/lib/seed-sample";
 import {
   checkDistributedRateLimit,
@@ -616,5 +622,46 @@ describe("SiteScope security hardening", () => {
 
     expect(SUPPORTED_LANGUAGES.length).toBeGreaterThanOrEqual(10);
     expect(SUPPORTED_LANGUAGES.some((l) => l.code === "hi")).toBe(true);
+  });
+
+  it("enforces full IP, WiFi subnet, hardware fingerprint, and leaderboard bans and unbans cleanly", async () => {
+    expect(deriveWifiSubnet("203.0.113.45")).toBe("203.0.113.0/24");
+    expect(deriveWifiSubnet("127.0.0.1")).toBeNull();
+
+    const uniqueSuffix = Date.now().toString(36);
+    const badEmail = `spam-${uniqueSuffix}@example.com`;
+    const ban = await issueComprehensiveBan({
+      targetEmail: badEmail,
+      ip: "203.0.113.45",
+      systemFingerprint: `sysfp-${uniqueSuffix}`,
+      scopes: ["full", "account", "ip", "wifi", "system", "leaderboard"],
+      reason: "Test full ban enforcement",
+    });
+
+    try {
+      // Blocked by email
+      expect((await checkAccessBan({ email: badEmail })).banned).toBe(true);
+      // Blocked if switching browser/account on the SAME WiFi subnet
+      const wifiMatch = await checkAccessBan({
+        email: `alt-${uniqueSuffix}@example.com`,
+        ip: "203.0.113.99",
+      });
+      expect(wifiMatch.banned).toBe(true);
+      expect(wifiMatch.matchedBy).toContain("wifi");
+      // Blocked on mobile hotspot if using same hardware System Fingerprint
+      const fpMatch = await checkAccessBan({
+        ip: "198.51.100.12",
+        systemFingerprint: `sysfp-${uniqueSuffix}`,
+      });
+      expect(fpMatch.banned).toBe(true);
+      expect(fpMatch.matchedBy).toContain("system");
+      // Admin email is never locked out
+      expect((await checkAccessBan({ email: "varun.sehgal02@gmail.com" })).banned).toBe(false);
+
+      await deactivateBanById(ban.id);
+      expect((await checkAccessBan({ email: badEmail })).banned).toBe(false);
+    } finally {
+      await deleteBanById(ban.id);
+    }
   });
 });

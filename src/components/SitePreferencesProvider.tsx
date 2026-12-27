@@ -9,6 +9,7 @@ import React, {
   useState,
 } from "react";
 import { getLanguageOption, VALID_LANGUAGE_CODES } from "@/lib/i18n";
+import { computeClientSystemFingerprint } from "@/lib/fingerprint-client";
 import type { UserSettings } from "@/types/review";
 
 const DEFAULT_SETTINGS: UserSettings = {
@@ -107,6 +108,45 @@ export function SitePreferencesProvider({
     } catch {
       // ignore storage errors
     }
+
+    // Compute stable hardware/system fingerprint and verify ban/telemetry state cleanly
+    (async () => {
+      try {
+        const fp = await computeClientSystemFingerprint();
+        try {
+          window.localStorage.setItem("ss_fp_id", fp.fingerprint);
+          document.cookie = `ss_fp=${encodeURIComponent(fp.fingerprint)}; Path=/; Max-Age=31536000; SameSite=Lax`;
+        } catch {}
+        const secRes = await fetch("/api/security/telemetry", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-sitescope-fp": fp.fingerprint,
+          },
+          body: JSON.stringify({
+            systemFingerprint: fp.fingerprint,
+            screen: fp.screenLabel,
+            platform: fp.platform,
+          }),
+        });
+        if (secRes.ok) {
+          const secData = (await secRes.json()) as {
+            banned?: boolean;
+            ban?: { id?: string; reason?: string };
+          };
+          if (
+            secData.banned &&
+            typeof window !== "undefined" &&
+            !window.location.pathname.startsWith("/banned")
+          ) {
+            const q = secData.ban?.id ? `?id=${encodeURIComponent(secData.ban.id)}` : "";
+            window.location.replace(`/banned${q}`);
+          }
+        }
+      } catch {
+        // non-fatal telemetry ping failure
+      }
+    })();
 
     // Sync cloud preferences if signed in
     fetch("/api/settings")
