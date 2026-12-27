@@ -2329,10 +2329,9 @@ export async function getRawProfileByEmail(
   }
 }
 
-export async function getRawProfileByHandle(
-  handle: string
+async function findStoredProfileByHandleOnly(
+  normHandle: string
 ): Promise<PublicUserProfile | null> {
-  const normHandle = sanitizeHandle(handle);
   if (!normHandle) return null;
 
   const mongo = await getMongoDb();
@@ -2349,9 +2348,22 @@ export async function getRawProfileByHandle(
     `) as Array<{ data: PublicUserProfile }>;
     if (rows[0]?.data) return rows[0].data;
   }
-  const localProfiles = await listAllStoredProfiles(500);
-  const matched = localProfiles.find((p) => p.handle === normHandle);
-  if (matched) return matched;
+  if (!mongo && !sql) {
+    const localProfiles = await listAllStoredProfiles(500);
+    const matched = localProfiles.find((p) => p.handle === normHandle);
+    if (matched) return matched;
+  }
+  return null;
+}
+
+export async function getRawProfileByHandle(
+  handle: string
+): Promise<PublicUserProfile | null> {
+  const normHandle = sanitizeHandle(handle);
+  if (!normHandle) return null;
+
+  const stored = await findStoredProfileByHandleOnly(normHandle);
+  if (stored) return stored;
 
   // Resolve legacy user accounts cleanly when profile wasn't explicitly saved yet
   const users = await listAllUsers(300);
@@ -2414,7 +2426,7 @@ export async function ensureUserProfile(
     userRecord?.name || fallbackName?.trim() || norm.split("@")[0] || "Creator";
   const baseSlug = sanitizeHandle(displayName) || "creator";
   let candidateHandle = baseSlug;
-  const taken = await getRawProfileByHandle(candidateHandle);
+  const taken = await findStoredProfileByHandleOnly(candidateHandle);
   if (taken && taken.email !== norm) {
     candidateHandle = buildDefaultHandle(displayName, norm);
   }
@@ -2462,7 +2474,7 @@ export async function updateUserProfile(
     if (candidate.length < 3) {
       throw new Error("Profile handle must be at least 3 characters (letters, numbers, hyphens).");
     }
-    const taken = await getRawProfileByHandle(candidate);
+    const taken = await findStoredProfileByHandleOnly(candidate);
     if (taken && taken.email.toLowerCase() !== current.email.toLowerCase()) {
       throw new Error(`The handle "@${candidate}" is already claimed by another user.`);
     }
