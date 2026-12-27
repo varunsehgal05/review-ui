@@ -36,7 +36,7 @@ function isBrokenExternalResponse(linkUrl, status, cfMitigated) {
   if (status < 400) return false;
   if (status === 999 || status === 429) return false;
   if (cfMitigated && cfMitigated.toLowerCase().includes("challenge")) return false;
-  if (status === 401 || status === 403 || status === 406) {
+  if (status === 401 || status === 403 || status === 405 || status === 406) {
     try {
       const host = new URL(linkUrl).hostname.toLowerCase();
       if (ANTI_BOT_SOCIAL_HOSTS.some((d) => host === d || host.endsWith(`.${d}`))) {
@@ -680,10 +680,12 @@ async function fetchResumeTextFromUrl(rawUrl) {
     const len = Number(res.headers.get("content-length") || "0");
     if (len > 5 * 1024 * 1024) return null;
 
-    if (ct.includes("application/pdf") || /\.pdf(?:$|[?#])/i.test(res.url || fetchUrl)) {
+    if (!ct.includes("text/html") && (ct.includes("application/pdf") || /\.pdf(?:$|[?#])/i.test(res.url || fetchUrl))) {
       const ab = await res.arrayBuffer();
       if (ab.byteLength > 5 * 1024 * 1024 || ab.byteLength < 64) return null;
-      const extracted = await extractText(new Uint8Array(ab), { mergePages: true });
+      const bytes = new Uint8Array(ab);
+      if (bytes[0] !== 0x25 || bytes[1] !== 0x50 || bytes[2] !== 0x44 || bytes[3] !== 0x46) return null;
+      const extracted = await extractText(bytes, { mergePages: true });
       const text = String(extracted.text || "").replace(/\s+/g, " ").trim().slice(0, 12000);
       return { text, isPdf: true, finalUrl: res.url || rawUrl };
     }
@@ -795,7 +797,7 @@ app.post("/audit", async (req, res) => {
     const noJsPage = await noJsContext.newPage();
     let noJsSignals = analyzeHtmlTextSignals("", "", "", "", [], []);
     try {
-      await noJsPage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 15000 });
+      await noJsPage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 6000 });
       noJsSignals = await extractFromPage(noJsPage);
     } catch {} finally {
       await noJsContext.close();
@@ -1401,7 +1403,8 @@ app.post("/audit", async (req, res) => {
             const displayLabel = label || href.slice(0, 40) || `Icon control #${rawItems.length + 1}`;
 
             if (
-              /^(skip|skip intro|accept cookies|close|close window|minimize|maximize|dismiss|trash|×|✕|–|—)$/i.test(displayLabel) ||
+              /^(skip|skip intro|accept cookies|close|close window|minimize|maximize|dismiss|trash|×|✕|□|–|—)$/i.test(displayLabel) ||
+              el.classList.contains("window-control") ||
               /^skip to\b/i.test(displayLabel) ||
               /\b(sign out|log out|logout|delete account|unsubscribe)\b/i.test(displayLabel) ||
               /\b(currently installing|coming soon|under development|installing)\b|installing…/i.test(`${displayLabel} ${ariaOrTitle}`) ||
@@ -1492,18 +1495,18 @@ app.post("/audit", async (req, res) => {
     const externalQueue = allDiscovered.filter((i) => i.kind === "external").slice(0, isFullAtoZ ? 5 : 2);
     const utilityQueue = allDiscovered.filter((i) => i.isUtility && !i.isResume && !i.isPrimaryMode);
 
-    const maxItems = isFullAtoZ ? 22 : 10;
+    const maxItems = isFullAtoZ ? 16 : 8;
     const orderedQueue = [
       ...resumeControls.slice(0, 1),
       ...dockAppsPrimary.slice(0, 10),
-      ...tabs.slice(0, 3),
+      ...tabs.slice(0, 2),
       ...functionalButtons.slice(0, 3),
       ...recruiterModes.slice(0, 1),
-      ...externalQueue.slice(0, isFullAtoZ ? 5 : 2),
+      ...externalQueue.slice(0, isFullAtoZ ? 4 : 2),
       ...dockAppsSecondary.slice(0, 2),
       ...otherApps.slice(0, 2),
       ...otherModes.slice(0, 1),
-      ...tabs.slice(3),
+      ...tabs.slice(2),
       ...functionalButtons.slice(3),
       ...routeQueue,
     ].slice(0, maxItems);
@@ -1531,8 +1534,8 @@ app.post("/audit", async (req, res) => {
     let downloadedPdfText = "";
     let downloadedPdfUrl = "";
     let resumeModalText = "";
-    const aToZDeadline = Date.now() + (isFullAtoZ ? 24000 : 10000);
-    const maxAtoZScreenshots = isFullAtoZ ? 18 : 8;
+    const aToZDeadline = Date.now() + (isFullAtoZ ? 17000 : 8500);
+    const maxAtoZScreenshots = isFullAtoZ ? 12 : 6;
 
     const installExternalSpy = async () => {
       await page
@@ -1583,7 +1586,7 @@ app.post("/audit", async (req, res) => {
     const recordAtoZScreenshot = async (sig) => {
       if (aToZScreenshotIdx >= maxAtoZScreenshots || sig === lastScreenshotSig) return undefined;
       try {
-        const shotBuf = await captureViewportJpeg(56);
+        const shotBuf = await captureViewportJpeg(42);
         const key = `atoz_${aToZScreenshotIdx++}`;
         images[key] = shotBuf;
         lastScreenshotSig = sig;
@@ -1640,14 +1643,24 @@ app.post("/audit", async (req, res) => {
 
       const safeAttr = item.probeKey.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
       let loc = page.locator(`[data-ss-probe="${safeAttr}"]`).first();
-      if (page.url() !== normalizedUrl && (await loc.count().catch(() => 0)) === 0) {
-        await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 6500 }).catch(() => {});
-        await page.waitForTimeout(220);
+      if ((await loc.count().catch(() => 0)) === 0) {
+        if (page.url() !== normalizedUrl) {
+          await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 6500 }).catch(() => {});
+          for (let wp = 0; wp < 7; wp++) {
+            await page.waitForTimeout(320);
+            const cur = await readLoadingState();
+            if (!cur.isLoading && cur.hasMainMount) break;
+            if (cur.isLoading && cur.isClickAnywhereSkip) {
+              await page.mouse.click(700, 450).catch(() => {});
+            }
+          }
+        }
         await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" })).catch(() => {});
         await installExternalSpy();
         await discoverInteractiveControls();
         loc = page.locator(`[data-ss-probe="${safeAttr}"]`).first();
       }
+      if ((await loc.count().catch(() => 0)) === 0) continue;
 
       const openModalClose = page
         .locator('[role="dialog"] button[aria-label*="close" i], [role="dialog"] button:has-text("Close"), [role="dialog"] button:has-text("×"), dialog[open] button:has-text("Close")')
@@ -1702,20 +1715,24 @@ app.post("/audit", async (req, res) => {
       const beforeAriaSelected = await loc.getAttribute("aria-selected", { timeout: 120 }).catch(() => null);
       const beforeAriaExpanded = await loc.getAttribute("aria-expanded", { timeout: 120 }).catch(() => null);
       const elementHrefHint = await loc
-        .evaluate((el) => {
-          window.__ssLastOpened = null;
-          window.__ssLastAnchorClick = null;
-          const a = el.matches("a[href]") ? el : el.querySelector("a[href]") || el.closest("a[href]");
-          return a?.href || el.getAttribute("data-url") || el.getAttribute("data-href") || "";
-        })
+        .evaluate(
+          (el) => {
+            window.__ssLastOpened = null;
+            window.__ssLastAnchorClick = null;
+            const a = el.matches("a[href]") ? el : el.querySelector("a[href]") || el.closest("a[href]");
+            return a?.href || el.getAttribute("data-url") || el.getAttribute("data-href") || "";
+          },
+          undefined,
+          { timeout: 600 }
+        )
         .catch(() => "");
-      const popupPromise = desktopContext.waitForEvent("page", { timeout: 900 }).catch(() => null);
+      const popupPromise = desktopContext.waitForEvent("page", { timeout: 280 }).catch(() => null);
 
       const clickT0 = Date.now();
       let clickErr = "";
       if (item.isDockApp) {
         try {
-          await loc.evaluate((el) => el.click());
+          await loc.evaluate((el) => el.click(), undefined, { timeout: 600 });
         } catch {
           try {
             await loc.click({ force: true, timeout: 550 });
@@ -1725,10 +1742,10 @@ app.post("/audit", async (req, res) => {
         }
       } else if (item.kind === "route") {
         try {
-          await loc.click({ timeout: 1000 });
+          await loc.click({ timeout: 800 });
         } catch {
           try {
-            await loc.click({ timeout: 600, force: true });
+            await loc.click({ timeout: 550, force: true });
           } catch (err2) {
             clickErr = err2 instanceof Error ? err2.message.slice(0, 80) : "click intercepted";
           }
@@ -1738,7 +1755,7 @@ app.post("/audit", async (req, res) => {
           await loc.click({ force: true, timeout: 550 });
         } catch {
           try {
-            await loc.evaluate((el) => el.click());
+            await loc.evaluate((el) => el.click(), undefined, { timeout: 600 });
           } catch (err3) {
             clickErr = err3 instanceof Error ? err3.message.slice(0, 80) : "click intercepted";
           }
@@ -1788,12 +1805,20 @@ app.post("/audit", async (req, res) => {
             discoveredResumeUrl = extTargetUrl;
           }
           try {
-            const extRes = await fetch(extTargetUrl, {
+            let extRes = await fetch(extTargetUrl, {
               method: "HEAD",
-              signal: AbortSignal.timeout(1800),
+              signal: AbortSignal.timeout(1600),
               redirect: "follow",
               headers: { "User-Agent": "Mozilla/5.0 (compatible; SiteScopeChecker/1.0)" },
             });
+            if (extRes.status === 405) {
+              extRes = await fetch(extTargetUrl, {
+                method: "GET",
+                signal: AbortSignal.timeout(1600),
+                redirect: "follow",
+                headers: { "User-Agent": "Mozilla/5.0 (compatible; SiteScopeChecker/1.0)" },
+              });
+            }
             extStatus = extRes.status;
             okExt = extStatus < 400 || !isBrokenExternalResponse(extTargetUrl, extStatus, extRes.headers.get("cf-mitigated"));
           } catch {}
@@ -1881,7 +1906,7 @@ app.post("/audit", async (req, res) => {
       if (clickErr && (!afterSnap || (afterSnap.url === beforeSnap.url && afterSnap.sig === beforeSnap.sig))) {
         outcome = "error";
         detail = `Click blocked or failed (${clickErr})`;
-      } else if (afterErrCount > beforeErrCount) {
+      } else if (afterErrCount > beforeErrCount && afterSnap && afterSnap.url === beforeSnap.url && afterSnap.dialogs <= beforeSnap.dialogs) {
         outcome = "error";
         detail = "Triggered a console or network >=400 error on click";
       } else if (afterSnap) {
@@ -1943,7 +1968,7 @@ app.post("/audit", async (req, res) => {
             if (await dlTrigger.isVisible().catch(() => false)) {
               const [dl] = await Promise.all([
                 page.waitForEvent("download", { timeout: 1400 }).catch(() => null),
-                dlTrigger.evaluate((el) => el.click()).catch(() => null),
+                dlTrigger.evaluate((el) => el.click(), undefined, { timeout: 800 }).catch(() => null),
               ]);
               if (dl) {
                 try {
@@ -2194,8 +2219,21 @@ app.post("/audit", async (req, res) => {
       }
     }
 
-    if (page.url() !== normalizedUrl) {
-      await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 12000 }).catch(() => {});
+    const postAtoZHasInteractive = await page
+      .locator('[data-app-id], .dock-item, main a[href]')
+      .first()
+      .isVisible()
+      .catch(() => false);
+    if (page.url() !== normalizedUrl && !postAtoZHasInteractive) {
+      await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 8000 }).catch(() => {});
+      for (let wp = 0; wp < 8; wp++) {
+        await page.waitForTimeout(320);
+        const cur = await readLoadingState();
+        if (!cur.isLoading && cur.hasMainMount) break;
+        if (cur.isLoading && cur.isClickAnywhereSkip) {
+          await page.mouse.click(700, 450).catch(() => {});
+        }
+      }
     }
 
     if (!capturedProjectShot) images.desktopproject = images.desktop20;
@@ -2243,26 +2281,69 @@ app.post("/audit", async (req, res) => {
     // Phase C: Dedicated Projects & Inside-Project Deep Audit
     const auditedProjects = [];
     let insideScreensAudited = 0;
-    const projectAuditDeadline = Date.now() + (isFullAtoZ ? 15000 : 8000);
+    const projectAuditDeadline = Date.now() + (isFullAtoZ ? 12000 : 6500);
     try {
-      if (page.url() !== normalizedUrl) {
+      const hasHubControlNow = await page
+        .evaluate(() =>
+          Array.from(document.querySelectorAll('[data-app-id], .dock-item, button, a[href], [role="tab"]')).some((el) => {
+            const t = (el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || "").trim();
+            return /\b(projects?|featured works?|case stud|portfolio\s*&\s*projects|view projects)\b/i.test(t);
+          })
+        )
+        .catch(() => false);
+      if (page.url() !== normalizedUrl && !hasHubControlNow) {
         await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 6500 }).catch(() => {});
-        await page.waitForTimeout(250);
+        for (let wp = 0; wp < 8; wp++) {
+          await page.waitForTimeout(320);
+          const cur = await readLoadingState();
+          if (!cur.isLoading && cur.hasMainMount) break;
+          if (cur.isLoading && cur.isClickAnywhereSkip) {
+            await page.mouse.click(700, 450).catch(() => {});
+          }
+        }
       }
       await installExternalSpy();
 
       const openProjectsHubIfPresent = async () => {
+        const checkProjWinVisible = async () =>
+          page
+            .evaluate(() =>
+              Array.from(document.querySelectorAll(".app-window.active, .window, [role='dialog']")).some((w) => {
+                const r = w.getBoundingClientRect();
+                const st = window.getComputedStyle(w);
+                if (r.width < 120 || r.height < 120 || st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity || "1") < 0.25) {
+                  return false;
+                }
+                const titleText = (w.querySelector(".window-title, .titlebar, header")?.textContent || "").trim();
+                const bodyText = w.textContent || "";
+                return (
+                  /\b(projects|portfolio & projects|case studies)\b/i.test(titleText) ||
+                  /\b(filter:\s*all|pick a folder to explore)\b/i.test(bodyText)
+                );
+              })
+            )
+            .catch(() => false);
+
+        if (await checkProjWinVisible()) return "Projects Window";
+
         const projHubTrigger = await page
           .evaluate(() => {
             document.querySelectorAll("[data-ss-proj-hub]").forEach((el) => el.removeAttribute("data-ss-proj-hub"));
             const candidates = Array.from(
-              document.querySelectorAll('[data-app-id], .dock-item, button, a[href], [role="tab"]')
+              document.querySelectorAll('.dock-item, [data-app-id], nav button, header button, button, a[href], [role="tab"]')
             );
-            const hit = candidates.find((el) => {
+            const sorted = candidates.sort((a, b) => {
+              const aDock = a.classList.contains("dock-item") || a.hasAttribute("data-app-id") ? 0 : 1;
+              const bDock = b.classList.contains("dock-item") || b.hasAttribute("data-app-id") ? 0 : 1;
+              const aP = /portfolio\s*&\s*projects|^projects$/i.test((a.innerText || a.getAttribute("title") || a.getAttribute("aria-label") || "").trim()) ? 0 : 1;
+              const bP = /portfolio\s*&\s*projects|^projects$/i.test((b.innerText || b.getAttribute("title") || b.getAttribute("aria-label") || "").trim()) ? 0 : 1;
+              return aP !== bP ? aP - bP : aDock - bDock;
+            });
+            const hit = sorted.find((el) => {
               const r = el.getBoundingClientRect();
               if (r.width < 12 || r.height < 12) return false;
               const label = (el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || "").trim();
-              return /\b(projects?|featured works?|case stud(?:y|ies)|portfolio\s*&\s*projects|work|view projects)\b/i.test(label) && label.length <= 36;
+              return /\b(projects?|portfolio\s*&\s*projects|view projects|featured works?)\b/i.test(label) && label.length <= 36;
             });
             if (!hit) return null;
             hit.setAttribute("data-ss-proj-hub", "1");
@@ -2272,8 +2353,12 @@ app.post("/audit", async (req, res) => {
 
         if (projHubTrigger) {
           const hubLoc = page.locator('[data-ss-proj-hub="1"]').first();
-          await hubLoc.evaluate((el) => el.click()).catch(() => hubLoc.click({ force: true, timeout: 700 }).catch(() => {}));
-          await page.waitForTimeout(280);
+          await hubLoc.evaluate((el) => el.click(), undefined, { timeout: 600 }).catch(() => hubLoc.click({ force: true, timeout: 600 }).catch(() => {}));
+          await page.waitForTimeout(450);
+          if (!(await checkProjWinVisible())) {
+            await hubLoc.evaluate((el) => el.click(), undefined, { timeout: 500 }).catch(() => {});
+            await page.waitForTimeout(350);
+          }
           return projHubTrigger;
         }
         return "Landing Page";
@@ -2284,45 +2369,103 @@ app.post("/audit", async (req, res) => {
       const discoveredProjectCards = await page
         .evaluate((baseOrigin) => {
           document.querySelectorAll("[data-ss-proj]").forEach((e) => e.removeAttribute("data-ss-proj"));
-          const activeWin =
-            document.querySelector(".app-window.active, [role='dialog'], dialog[open], [aria-modal='true']") ||
+          const wins = Array.from(
+            document.querySelectorAll(".app-window.active, .window, [role='dialog'], dialog[open], [aria-modal='true']")
+          ).filter((w) => {
+            const r = w.getBoundingClientRect();
+            const st = window.getComputedStyle(w);
+            return r.width > 120 && r.height > 120 && st.display !== "none" && st.visibility !== "hidden" && parseFloat(st.opacity || "1") >= 0.25;
+          });
+          const projWin =
+            wins.find((w) => {
+              const titleText = (w.querySelector(".window-title, .titlebar, header")?.textContent || "").trim();
+              const bodyText = w.textContent || "";
+              return (
+                /\b(projects|portfolio & projects|case studies)\b/i.test(titleText) ||
+                /\b(filter:\s*all|pick a folder to explore)\b/i.test(bodyText)
+              );
+            }) ||
+            wins[wins.length - 1] ||
             document;
+          const isProjectsWin = projWin !== document;
           const els = Array.from(
-            activeWin.querySelectorAll(
-              'button, a[href], [data-project], [data-case], [class*="folder" i], [class*="project" i], [role="button"], article'
+            projWin.querySelectorAll(
+              'button.pf-folder-btn, [class*="lead-case" i] button, button, a[href], [data-project], [data-case], [class*="folder" i], [class*="project" i], [role="button"], article, div'
             )
           );
           const picks = [];
           const seenTitles = new Set();
           for (const el of els) {
+            if (el.closest("[data-ss-proj]") || el.querySelector("[data-ss-proj]")) continue;
+            if (el.classList.contains("window") || el.classList.contains("app-window") || el.hasAttribute("data-window")) continue;
+            if (el.matches(".finder-folders-grid, .finder-folders-section, .finder-folder-slot")) continue;
+            if (el.closest(".mac-traffic-lights, .window-controls, .ubuntu-window-controls") || el.classList.contains("mac-btn") || el.classList.contains("window-control")) continue;
             const r = el.getBoundingClientRect();
             if (r.width < 20 || r.height < 16) continue;
             const st = window.getComputedStyle(el);
             if (st.display === "none" || st.visibility === "hidden") continue;
+            if (el.tagName === "DIV" && (el.querySelector("button, a[href], [role='button'], h1") || el.innerText.length > 620)) {
+              if (!el.matches('[class*="lead-case" i]')) continue;
+            }
             const rawLbl = (el.innerText || el.getAttribute("aria-label") || el.getAttribute("title") || "")
               .replace(/\s+/g, " ")
               .trim();
             const href = el.getAttribute("href") || "";
-            if (/^(close|×|x|—|□|minimize|maximize|skip|sign in|sign out|download|resume|résumé|github|linkedin|twitter|instagram|behance|dribbble|all|active|production|research|complete)$/i.test(rawLbl)) {
+            if (/^(close|×|x|—|–|-|□|minimize|maximize|full screen|skip|sign in|sign out|download|resume|résumé|github|linkedin|twitter|instagram|behance|dribbble|all|active|production|research|complete|featured works|tech stack|experience)$/i.test(rawLbl)) {
               continue;
             }
-            const card = el.closest('article, [class*="project" i], [class*="card" i], [class*="folder" i], li') || el;
-            const cardHeading = (
-              card.querySelector("h2, h3, h4, strong, [class*='title' i], [class*='name' i]")?.innerText ||
-              rawLbl.split("\n")[0] ||
-              rawLbl
-            )
-              .replace(/\s+/g, " ")
-              .trim()
-              .slice(0, 56);
+            const folderTitle = el.querySelector(".pf-folder-title")?.innerText?.replace(/\s+/g, " ").trim();
+            const lines = (el.innerText || "")
+              .split(/\r?\n/)
+              .map((s) => s.replace(/^[\p{Emoji}\p{So}\s]+/u, "").trim())
+              .filter((s) => s.length >= 2 && s.length <= 56 && !/^(active|complete|production|research|\+\d|⭐|[-–]?\d+|open\s*\d|open\s*→)$/i.test(s));
+            const isClickableCardDiv =
+              el.tagName === "DIV" &&
+              isProjectsWin &&
+              st.cursor === "pointer" &&
+              rawLbl.length >= 45 &&
+              rawLbl.length <= 560 &&
+              lines.length >= 1 &&
+              !el.closest(".dock-item");
+
+            const localCard = el.closest('article, [class*="lead-case" i], [class*="project-card" i], [class*="folder-card" i], [class*="case-card" i], li');
+            let cardHeading =
+              folderTitle ||
+              (
+                localCard?.querySelector("h2, h3, h4, strong, [class*='title' i], [class*='name' i]")?.innerText ||
+                lines[0] ||
+                rawLbl.split("\n")[0] ||
+                rawLbl
+              )
+                .replace(/^[\p{Emoji}\p{So}\s]+/u, "")
+                .replace(/\s+/g, " ")
+                .trim()
+                .slice(0, 56);
+            if (/^(inspect|view project|open project|details|read more|folder|open\s*\d|open\s*→)/i.test(cardHeading) && el.parentElement) {
+              const sibHeading = (
+                el.parentElement.querySelector("h2, h3, h4, strong, .pf-folder-title, [class*='title' i]")?.innerText ||
+                el.parentElement.parentElement?.querySelector("h2, h3, h4, strong, [class*='title' i]")?.innerText ||
+                ""
+              )
+                .replace(/^[\p{Emoji}\p{So}\s]+/u, "")
+                .replace(/\s+/g, " ")
+                .trim();
+              if (sibHeading && !/designing intuitive|pick a folder/i.test(sibHeading)) {
+                cardHeading = sibHeading.slice(0, 56);
+              }
+            }
             const looksProjectTrigger =
-              /\b(inspect|case stud|view project|open project|details|read more|folder|open\s*\d|live demo|demo|case\s*0?\d|reposage|pushkaros)\b/i.test(rawLbl) ||
+              Boolean(folderTitle) ||
+              isClickableCardDiv ||
+              /\b(inspect|case stud|view project|open project|details|read more|open\s*\d|live demo|demo|case\s*0?\d|reposage|pushkaros)\b/i.test(rawLbl) ||
               el.hasAttribute("data-project") ||
               el.hasAttribute("data-case") ||
               /\/(?:project|projects|work|case|study)\b/i.test(href) ||
-              ((el.tagName === "ARTICLE" || /project|folder|card/i.test(String(el.className || ""))) && cardHeading.length >= 3 && cardHeading.length <= 56 && st.cursor === "pointer");
+              ((el.tagName === "ARTICLE" || /folder-btn|card/i.test(String(el.className || ""))) && cardHeading.length >= 3 && cardHeading.length <= 56 && st.cursor === "pointer");
             if (!looksProjectTrigger) continue;
+            if (/view projects\s*→?/i.test(rawLbl) && isProjectsWin === false) continue;
             const cleanHead = /^(open|inspect|view|details)/i.test(cardHeading) ? `${rawLbl}` : cardHeading;
+            if (/^(all|featured works|designing intuitive web apps|view projects)/i.test(cleanHead)) continue;
             const titleKey = `${cleanHead.toLowerCase()}::${href.slice(0, 48)}`;
             if (!cleanHead || seenTitles.has(titleKey)) continue;
             seenTitles.add(titleKey);
@@ -2334,7 +2477,7 @@ app.post("/audit", async (req, res) => {
               triggerLabel: rawLbl.slice(0, 40) || cleanHead,
               href: href && href.startsWith("http") ? href : href && href.startsWith("/") ? `${baseOrigin}${href}` : "",
             });
-            if (picks.length >= 5) break;
+            if (picks.length >= 4) break;
           }
           return picks;
         }, parsed.origin)
@@ -2343,15 +2486,17 @@ app.post("/audit", async (req, res) => {
       for (const proj of discoveredProjectCards) {
         if (Date.now() > projectAuditDeadline) break;
         const projIdx = auditedProjects.length;
-        const loc = page.locator(`[data-ss-proj="${proj.idx}"]`).first();
-        if (!(await loc.isVisible().catch(() => false))) {
+        let loc = page.locator(`[data-ss-proj="${proj.idx}"]`).first();
+        if ((await loc.count().catch(() => 0)) === 0) {
           await openProjectsHubIfPresent();
+          loc = page.locator(`[data-ss-proj="${proj.idx}"]`).first();
         }
+        if ((await loc.count().catch(() => 0)) === 0) continue;
         const preProjUrl = page.url();
-        const projPopupPromise = desktopContext.waitForEvent("page", { timeout: 800 }).catch(() => null);
+        const projPopupPromise = desktopContext.waitForEvent("page", { timeout: 600 }).catch(() => null);
         await page.evaluate(() => { window.__ssLastOpened = null; }).catch(() => {});
-        await loc.scrollIntoViewIfNeeded({ timeout: 600 }).catch(() => {});
-        await loc.click({ force: true, timeout: 700 }).catch(() => loc.evaluate((el) => el.click()).catch(() => {}));
+        await loc.scrollIntoViewIfNeeded({ timeout: 500 }).catch(() => {});
+        await loc.click({ force: true, timeout: 600 }).catch(() => loc.evaluate((el) => el.click(), undefined, { timeout: 600 }).catch(() => {}));
         await page.waitForTimeout(300);
         if (page.url() !== preProjUrl) {
           await page.waitForLoadState("domcontentloaded", { timeout: 2200 }).catch(() => {});
@@ -2387,17 +2532,25 @@ app.post("/audit", async (req, res) => {
           }
           projSnap = await page
             .evaluate(() => {
-              const scope =
-                document.querySelector(".app-window.active, [role='dialog'], dialog[open], [aria-modal='true']") ||
-                document.querySelector("main") ||
-                document.body;
+              const dialogs = Array.from(
+                document.querySelectorAll('[role="dialog"], dialog[open], [aria-modal="true"], .app-window.active, .window')
+              ).filter((el) => {
+                const r = el.getBoundingClientRect();
+                const st = window.getComputedStyle(el);
+                return r.width > 120 && r.height > 120 && st.display !== "none" && st.visibility !== "hidden" && parseFloat(st.opacity || "1") >= 0.25;
+              });
+              dialogs.sort((a, b) => Number(window.getComputedStyle(b).zIndex || 0) - Number(window.getComputedStyle(a).zIndex || 0));
+              const projWinDialog =
+                dialogs.find((d) => !/\b(about_me|cutting_chai|github_stats|learning\.log|system_info|now_building)\b/i.test(d.textContent || "")) ||
+                dialogs[0];
+              const scope = projWinDialog || document.querySelector("main") || document.body;
               const links = Array.from((scope || document).querySelectorAll("a[href]"))
                 .filter((a) => /^https?:/i.test(a.href || ""))
                 .slice(0, 5)
                 .map((a) => ({ label: (a.innerText || a.getAttribute("aria-label") || "Link").trim().slice(0, 32), url: a.href }));
               return {
                 text: (scope?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 3500),
-                title: (scope?.querySelector("h1, h2, h3, [class*='case-title' i], [class*='project-title' i]")?.innerText || "").trim(),
+                title: (scope?.querySelector("[class*='case-title' i], [class*='project-title' i], [role='dialog'] h1, [role='dialog'] h2, h1, h2, h3")?.innerText || "").trim(),
                 url: window.location.href,
                 imgCount: (scope || document).querySelectorAll("img, svg, canvas").length,
                 extLinks: links,
@@ -2411,8 +2564,17 @@ app.post("/audit", async (req, res) => {
         if (!projPop && Date.now() < projectAuditDeadline - 2000) {
           const subCandidates = await page
             .evaluate(() => {
+              const dialogs = Array.from(
+                document.querySelectorAll('[role="dialog"], dialog[open], [aria-modal="true"], .app-window.active, .window')
+              ).filter((el) => {
+                const r = el.getBoundingClientRect();
+                const st = window.getComputedStyle(el);
+                return r.width > 120 && r.height > 120 && st.display !== "none" && st.visibility !== "hidden" && parseFloat(st.opacity || "1") >= 0.25;
+              });
+              dialogs.sort((a, b) => Number(window.getComputedStyle(b).zIndex || 0) - Number(window.getComputedStyle(a).zIndex || 0));
               const scope =
-                document.querySelector(".app-window.active, [role='dialog'], dialog[open], [aria-modal='true']") ||
+                dialogs.find((d) => !/\b(about_me|cutting_chai|github_stats|learning\.log|system_info|now_building)\b/i.test(d.textContent || "")) ||
+                dialogs[0] ||
                 document.querySelector("main") ||
                 document.body;
               if (!scope) return [];
@@ -2420,13 +2582,16 @@ app.post("/audit", async (req, res) => {
               const btns = Array.from(scope.querySelectorAll("button, [role='tab'], a[href]"));
               const out = [];
               for (const b of btns) {
+                if (b.closest(".mac-traffic-lights, .window-controls, .ubuntu-window-controls") || b.classList.contains("mac-btn") || b.classList.contains("window-control") || b.classList.contains("figma-bypass-link")) continue;
+                const href = b.getAttribute("href") || "";
+                if (href.startsWith("#")) continue;
                 const r = b.getBoundingClientRect();
                 if (r.width < 14 || r.height < 14) continue;
                 const lbl = (b.innerText || b.getAttribute("aria-label") || b.getAttribute("title") || "")
                   .replace(/\s+/g, " ")
                   .trim()
                   .slice(0, 38);
-                if (!lbl || /^(close|×|x|dismiss|cancel|back|minimize|maximize)$/i.test(lbl)) continue;
+                if (!lbl || /^(close|×|x|—|–|-|□|dismiss|cancel|back|minimize|maximize|full screen|skip to content|home|all)$/i.test(lbl)) continue;
                 if (b.hasAttribute("data-ss-proj")) continue;
                 const idx = out.length;
                 b.setAttribute("data-ss-projsub", String(idx));
@@ -2532,12 +2697,14 @@ app.post("/audit", async (req, res) => {
         }
 
         const cleanTitle =
-          (projSnap.title &&
-          projSnap.title.length >= 3 &&
-          projSnap.title.length <= 54 &&
-          !/varunos|portfolio & projects|c:\\projects/i.test(projSnap.title)
-            ? projSnap.title
-            : proj.title) || `Project #${projIdx + 1}`;
+          (!/^(inspect|open|view|details)/i.test(proj.title) && proj.title.length >= 3
+            ? proj.title
+            : projSnap.title &&
+                projSnap.title.length >= 3 &&
+                projSnap.title.length <= 54 &&
+                !/varunos|portfolio & projects|c:\\projects|designing intuitive web apps|hi, i'm pushkar/i.test(projSnap.title)
+              ? projSnap.title
+              : proj.title) || `Project #${projIdx + 1}`;
         auditedProjects.push({
           title: cleanTitle,
           sourceContext: sourceHubLabel,
@@ -2563,21 +2730,22 @@ app.post("/audit", async (req, res) => {
           howToImprove,
         });
 
-        // Clean close / reset for next project
-        if (page.url() !== preProjUrl) {
-          await page.goto(preProjUrl, { waitUntil: "domcontentloaded", timeout: 7000 }).catch(() => {});
+        // Clean close / reset for next project (return from folder or modal back to project grid)
+        if (page.url() !== preProjUrl && !/^https?:\/\/[^/]+\/?$/.test(preProjUrl)) {
+          await page.goto(preProjUrl, { waitUntil: "domcontentloaded", timeout: 5500 }).catch(() => {});
           await installExternalSpy();
         } else {
           await page
             .evaluate(() => {
               const closeBtn = document.querySelector(
-                '.app-window.active button[aria-label*="close" i], [role="dialog"] button[aria-label*="close" i], [role="dialog"] button:has-text("Close")'
+                '.app-window.active button[aria-label*="close" i], [role="dialog"] button[aria-label*="close" i], [role="dialog"] button:has-text("Close"), button[aria-label*="Previous history" i], .finder-nav-item:first-child'
               );
               if (closeBtn) closeBtn.click();
             })
             .catch(() => {});
+          await page.keyboard.press("Escape").catch(() => {});
         }
-        await page.waitForTimeout(120);
+        await page.waitForTimeout(160);
       }
     } catch {}
 
@@ -2958,13 +3126,15 @@ app.post("/audit", async (req, res) => {
 
     let axeMobileViolations = 0;
     const mobileAxeSummary = [];
-    try {
-      const axeM = await new AxeBuilder({ page: mobilePage }).analyze();
-      axeMobileViolations = axeM.violations.length;
-      for (const v of axeM.violations.slice(0, 6)) {
-        mobileAxeSummary.push({ id: v.id, impact: v.impact || "moderate", description: v.help, nodes: v.nodes.length });
-      }
-    } catch {}
+    if (Date.now() - startTime < 68000) {
+      try {
+        const axeM = await new AxeBuilder({ page: mobilePage }).analyze();
+        axeMobileViolations = axeM.violations.length;
+        for (const v of axeM.violations.slice(0, 6)) {
+          mobileAxeSummary.push({ id: v.id, impact: v.impact || "moderate", description: v.help, nodes: v.nodes.length });
+        }
+      } catch {}
+    }
     await mobileContext.close();
 
     const modes = {

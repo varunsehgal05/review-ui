@@ -181,7 +181,7 @@ export async function fetchResumeTextFromUrl(
     const len = Number(res.headers.get("content-length") || "0");
     if (len > 5 * 1024 * 1024) return null;
 
-    if (ct.includes("application/pdf") || /\.pdf(?:$|[?#])/i.test(finalUrl || fetchUrl)) {
+    if (!ct.includes("text/html") && (ct.includes("application/pdf") || /\.pdf(?:$|[?#])/i.test(finalUrl || fetchUrl))) {
       const ab = await res.arrayBuffer();
       if (ab.byteLength > 5 * 1024 * 1024 || ab.byteLength < 64) return null;
       const text = await extractResumeTextFromPdfBytes(new Uint8Array(ab));
