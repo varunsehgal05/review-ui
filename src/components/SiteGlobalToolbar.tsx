@@ -1,9 +1,9 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Globe, Search, Settings, Trophy, User, X } from "lucide-react";
-import { SUPPORTED_LANGUAGES } from "@/lib/i18n";
+import { Check, ChevronDown, Globe, Search, Settings, X } from "lucide-react";
+import { getLanguageOption, SUPPORTED_LANGUAGES } from "@/lib/i18n";
 import { checkSafeText } from "@/lib/moderation";
 import { useSitePreferences } from "@/components/SitePreferencesProvider";
 
@@ -44,7 +44,22 @@ export function SiteGlobalToolbar() {
   const [results, setResults] = useState<SearchResultsPayload | null>(null);
 
   const searchWrapRef = useRef<HTMLDivElement | null>(null);
+  const langWrapRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const [langOpen, setLangOpen] = useState(false);
+  const [langFilter, setLangFilter] = useState("");
+  const currentLanguage = getLanguageOption(language);
+  const filteredLanguages = useMemo(() => {
+    const q = langFilter.trim().toLowerCase();
+    if (!q) return SUPPORTED_LANGUAGES;
+    return SUPPORTED_LANGUAGES.filter(
+      (l) =>
+        l.label.toLowerCase().includes(q) ||
+        l.nativeLabel.toLowerCase().includes(q) ||
+        l.code.toLowerCase().includes(q)
+    );
+  }, [langFilter]);
 
   // Ctrl+K / "/" keyboard shortcut to focus search
   useEffect(() => {
@@ -55,6 +70,7 @@ export function SiteGlobalToolbar() {
         inputRef.current?.focus();
       } else if (e.key === "Escape") {
         setSearchOpen(false);
+        setLangOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -65,6 +81,9 @@ export function SiteGlobalToolbar() {
     const onDown = (e: MouseEvent) => {
       if (searchWrapRef.current && !searchWrapRef.current.contains(e.target as Node)) {
         setSearchOpen(false);
+      }
+      if (langWrapRef.current && !langWrapRef.current.contains(e.target as Node)) {
+        setLangOpen(false);
       }
     };
     document.addEventListener("mousedown", onDown);
@@ -104,11 +123,11 @@ export function SiteGlobalToolbar() {
 
   return (
     <div className="no-print w-full bg-[#11172d] text-[#faf9f4] border-b border-[#253059] z-50">
-      <div className="wrap-editorial min-h-[44px] py-1.5 flex flex-wrap items-center justify-between gap-2.5">
+      <div className="wrap-landing min-h-[42px] py-1.5 flex items-center justify-between gap-2.5">
         {/* Global Search Input */}
         <div
           ref={searchWrapRef}
-          className="relative flex-1 min-w-[200px] max-w-[460px]"
+          className="relative flex-1 min-w-[160px] max-w-[440px]"
         >
           <div className="relative flex items-center">
             <Search
@@ -247,58 +266,101 @@ export function SiteGlobalToolbar() {
           )}
         </div>
 
-        {/* Right Controls: Language Dropdown + Quick Shortcuts + Settings */}
-        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0 text-[12px]">
-          <Link
-            href="/leaderboard"
-            className="hidden md:inline-flex items-center gap-1 rounded-full border border-[#2d3a68] bg-[#192244] px-3 py-1 text-[#f5d565] hover:bg-[#243160] no-underline whitespace-nowrap"
-          >
-            <Trophy className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Leaderboard</span>
-          </Link>
-
-          <Link
-            href="/profile"
-            className="hidden sm:inline-flex items-center gap-1 rounded-full border border-[#2d3a68] bg-[#192244] px-3 py-1 text-[#faf9f4] hover:bg-[#243160] no-underline whitespace-nowrap"
-          >
-            <User className="w-3.5 h-3.5 text-[#f5d565]" aria-hidden="true" />
-            <span>Profile</span>
-          </Link>
-
-          {/* Language Dropdown */}
-          <div
-            data-no-translate="true"
-            className="inline-flex items-center gap-1.5 rounded-full border border-[#2d3a68] bg-[#192244] px-2.5 py-1"
-            title="Translate full SiteScope interface"
-          >
-            <Globe
-              className={`w-3.5 h-3.5 text-[#f5d565] shrink-0 ${
-                translating ? "animate-spin" : ""
-              }`}
-              aria-hidden="true"
-            />
-            <select
+        {/* Right Utility Controls: Searchable Language Picker (48 languages) + Settings */}
+        <div className="flex items-center gap-2 shrink-0 text-[12px]">
+          <div ref={langWrapRef} data-no-translate="true" className="relative">
+            <button
+              type="button"
+              aria-haspopup="listbox"
+              aria-expanded={langOpen}
               aria-label="Select site language"
-              value={language}
-              onChange={(e) => setLanguage(e.target.value)}
-              className="bg-transparent text-[#faf9f4] text-[12px] font-medium focus:outline-none cursor-pointer pr-1"
+              onClick={() => {
+                setLangOpen((v) => !v);
+                setLangFilter("");
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#2d3a68] bg-[#192244] px-3 py-1.5 text-[#faf9f4] hover:bg-[#243160] transition-colors cursor-pointer whitespace-nowrap"
+              title={`Translate SiteScope UI (${SUPPORTED_LANGUAGES.length} languages available)`}
             >
-              {SUPPORTED_LANGUAGES.map((lang) => (
-                <option
-                  key={lang.code}
-                  value={lang.code}
-                  className="bg-[#141b33] text-[#faf9f4]"
-                >
-                  {lang.nativeLabel} ({lang.label})
-                </option>
-              ))}
-            </select>
+              <Globe
+                className={`w-3.5 h-3.5 text-[#f5d565] shrink-0 ${
+                  translating ? "animate-spin" : ""
+                }`}
+                aria-hidden="true"
+              />
+              <span className="font-medium max-w-[125px] sm:max-w-[170px] truncate">
+                {currentLanguage.nativeLabel}
+              </span>
+              <span className="hidden md:inline font-mono-meta text-[10px] text-[#9aa4bf]">
+                ({SUPPORTED_LANGUAGES.length})
+              </span>
+              <ChevronDown className="w-3.5 h-3.5 text-[#9aa4bf] shrink-0" aria-hidden="true" />
+            </button>
+
+            {langOpen && (
+              <div className="absolute right-0 mt-1.5 w-72 max-w-[calc(100vw-2rem)] flex flex-col rounded-[14px] border border-[#cbd0de] bg-[#fffefa] text-[#141b33] shadow-2xl z-[80] overflow-hidden">
+                <div className="p-2 border-b border-[#e5e8f1] bg-[#faf9f4]">
+                  <input
+                    type="search"
+                    value={langFilter}
+                    onChange={(e) => setLangFilter(e.target.value)}
+                    placeholder={`Search ${SUPPORTED_LANGUAGES.length} languages…`}
+                    autoFocus
+                    className="w-full rounded-[8px] border border-[#cbd0de] bg-white px-2.5 py-1.5 text-[12px] text-[#141b33] placeholder:text-[#6d7894] focus:outline-none focus:border-[#394982]"
+                  />
+                </div>
+                <div role="listbox" className="max-h-72 overflow-y-auto py-1 flex flex-col">
+                  {filteredLanguages.length === 0 ? (
+                    <div className="px-3 py-3 text-[12px] text-[#4a5572]">
+                      No matching language found.
+                    </div>
+                  ) : (
+                    filteredLanguages.map((lang) => {
+                      const active = lang.code === language;
+                      return (
+                        <button
+                          key={lang.code}
+                          type="button"
+                          role="option"
+                          aria-selected={active}
+                          onClick={() => {
+                            setLanguage(lang.code);
+                            setLangOpen(false);
+                          }}
+                          className={`w-full flex items-center justify-between gap-2 px-3 py-2 text-left text-[12px] cursor-pointer transition-colors ${
+                            active
+                              ? "bg-[#eef1f8] text-[#141b33] font-semibold"
+                              : "text-[#141b33] hover:bg-[#faf9f4]"
+                          }`}
+                        >
+                          <span className="truncate">
+                            <span>{lang.nativeLabel}</span>{" "}
+                            <span className="text-[#4a5572] font-normal">
+                              ({lang.label})
+                            </span>
+                          </span>
+                          <span className="flex items-center gap-1.5 shrink-0">
+                            {lang.dir === "rtl" && (
+                              <span className="font-mono-meta text-[9px] rounded bg-[#e8ecf5] text-[#394982] px-1 py-0.5">
+                                RTL
+                              </span>
+                            )}
+                            {active && (
+                              <Check className="w-3.5 h-3.5 text-[#245c4b]" aria-hidden="true" />
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           <Link
             href="/settings"
             aria-label="Open Settings"
-            className="inline-flex items-center gap-1 rounded-full border border-[#2d3a68] bg-[#192244] px-3 py-1 text-[#faf9f4] hover:bg-[#243160] no-underline whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 rounded-full border border-[#2d3a68] bg-[#192244] px-3 py-1.5 text-[#faf9f4] hover:bg-[#243160] no-underline whitespace-nowrap"
           >
             <Settings className="w-3.5 h-3.5 text-[#f5d565]" aria-hidden="true" />
             <span className="hidden sm:inline">Settings</span>

@@ -157,21 +157,24 @@ export function LeaderboardClient({
 
   return (
     <div className="min-h-screen flex flex-col bg-[#faf9f4] text-[#141b33]">
-      <header className="wrap-landing py-4 sm:py-[23px] border-b border-[#cbd0de] flex flex-wrap items-center justify-between gap-3 sm:gap-4">
+      <header className="wrap-landing py-3.5 sm:py-4 border-b border-[#cbd0de] flex flex-wrap items-center justify-between gap-3 sm:gap-4">
         <Link href="/" className="no-underline shrink-0">
           <BrandMark />
         </Link>
 
-        <nav className="flex flex-wrap items-center gap-4 sm:gap-6 text-[13px] sm:text-[14px]">
-          <Link href="/explore" className="hover:underline underline-offset-4 whitespace-nowrap">
+        <nav className="flex flex-wrap items-center gap-2 sm:gap-4 text-[13px] sm:text-[14px]">
+          <span className="rounded-full bg-[#eef1f8] text-[#141b33] font-semibold px-3 py-1 whitespace-nowrap">
+            Leaderboard 🏆
+          </span>
+          <Link href="/explore" className="px-2 py-1 hover:underline underline-offset-4 whitespace-nowrap">
             Explore gallery
           </Link>
-          <Link href="/compare" className="hover:underline underline-offset-4 whitespace-nowrap">
+          <Link href="/compare" className="px-2 py-1 hover:underline underline-offset-4 whitespace-nowrap">
             Compare ⇄
           </Link>
           <Link
             href={viewerHandle ? `/u/${viewerHandle}` : "/profile"}
-            className="hover:underline underline-offset-4 whitespace-nowrap font-medium text-[#394982]"
+            className="px-2 py-1 hover:underline underline-offset-4 whitespace-nowrap font-medium text-[#394982]"
           >
             {viewerEmail ? "My profile" : "Profiles"}
           </Link>

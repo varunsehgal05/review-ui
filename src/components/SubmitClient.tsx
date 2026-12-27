@@ -854,49 +854,52 @@ export function SubmitClient({
 
   return (
     <div className="min-h-screen flex flex-col bg-[#faf9f4] text-[#141b33]">
-      <header className="wrap-landing py-4 sm:py-[23px] border-b border-[#cbd0de] flex flex-wrap items-center justify-between gap-3 sm:gap-4">
+      <header className="wrap-landing py-3.5 sm:py-4 border-b border-[#cbd0de] flex flex-wrap items-center justify-between gap-3 sm:gap-4">
         <Link href="/" className="no-underline shrink-0">
           <BrandMark />
         </Link>
 
-        <div className="flex flex-wrap items-center gap-3 sm:gap-5 text-[13px] sm:text-[14px]">
+        <nav className="flex flex-wrap items-center gap-2.5 sm:gap-4 text-[13px] sm:text-[14px]">
           {isAdmin && (
             <Link
               href="/admin"
-              className="rounded-full bg-[#e8ecf5] text-[#394982] px-3.5 py-1 font-mono-meta text-[11px] uppercase tracking-wider hover:bg-[#d8dfef] whitespace-nowrap"
+              className="rounded-full bg-[#e8ecf5] text-[#394982] px-3 py-1 font-mono-meta text-[11px] uppercase tracking-wider hover:bg-[#d8dfef] whitespace-nowrap"
             >
               Admin desk ↗
             </Link>
           )}
+          <span className="rounded-full bg-[#141b33] text-[#f5d565] font-medium px-3 py-1 text-[12px] whitespace-nowrap">
+            Review desk
+          </span>
           <Link
             href="/leaderboard"
-            className="hover:underline underline-offset-4 whitespace-nowrap font-medium text-[#394982]"
+            className="px-1.5 py-1 hover:underline underline-offset-4 whitespace-nowrap font-medium text-[#394982]"
           >
             Leaderboard 🏆
           </Link>
           <Link
             href="/explore"
-            className="hover:underline underline-offset-4 whitespace-nowrap"
+            className="px-1.5 py-1 hover:underline underline-offset-4 whitespace-nowrap"
           >
             Explore gallery
           </Link>
           <Link
             href="/compare"
-            className="hover:underline underline-offset-4 whitespace-nowrap"
+            className="px-1.5 py-1 hover:underline underline-offset-4 whitespace-nowrap"
           >
             Compare ⇄
           </Link>
           {userEmail && (
             <Link
               href="/profile"
-              className="hover:underline underline-offset-4 whitespace-nowrap"
+              className="px-1.5 py-1 hover:underline underline-offset-4 whitespace-nowrap"
             >
               My profile
             </Link>
           )}
           <Link
             href="/r/portfolio-review-varun-sehgal#review"
-            className="hover:underline underline-offset-4 whitespace-nowrap"
+            className="hidden md:inline px-1.5 py-1 hover:underline underline-offset-4 whitespace-nowrap"
           >
             Sample report ↗
           </Link>
@@ -907,13 +910,13 @@ export function SubmitClient({
                 await signOutFirebaseClient();
                 await signOut({ callbackUrl: "/submit" });
               }}
-              className="text-[#4a5572] hover:text-[#141b33] underline underline-offset-4 cursor-pointer max-w-[210px] sm:max-w-none truncate"
+              className="text-[#4a5572] hover:text-[#141b33] underline underline-offset-4 cursor-pointer max-w-[180px] sm:max-w-[230px] truncate"
               title={`Sign out (${userEmail})`}
             >
-              Sign out ({userEmail})
+              Sign out ({userEmail.split("@")[0]})
             </button>
           )}
-        </div>
+        </nav>
       </header>
 
       <main className="flex-1 wrap-landing py-12 lg:py-16">

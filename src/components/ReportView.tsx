@@ -954,7 +954,7 @@ export function ReportView({
             </nav>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0 text-[13px] relative whitespace-nowrap">
+          <div className="flex items-center gap-2 shrink-0 text-[13px] relative">
             <Link
               href={`/submit?rereviewUrl=${encodeURIComponent(report.targetUrl)}&previousSlug=${encodeURIComponent(report.slug)}&auditDepth=full`}
               className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-[#cbd0de] bg-[#fffefa] px-3.5 py-1.5 text-[12px] font-medium text-[#141b33] hover:bg-[#eef1f8] transition-colors whitespace-nowrap"
@@ -995,14 +995,14 @@ export function ReportView({
                 {exportStatus || "Export ▾"}
               </button>
               {exportOpen && (
-                <div className="absolute right-0 mt-2 w-52 rounded-[12px] border border-[#cbd0de] bg-[#fffefa] shadow-xl py-1.5 z-50 text-[13px]">
+                <div className="absolute right-0 mt-2 w-60 max-w-[calc(100vw-2rem)] flex flex-col rounded-[12px] border border-[#cbd0de] bg-[#fffefa] shadow-xl py-1.5 z-50 text-[13px]">
                   <button
                     type="button"
                     onClick={() => {
                       setExportOpen(false);
                       window.print();
                     }}
-                    className="w-full text-left px-4 py-2 hover:bg-[#eef1f8] cursor-pointer"
+                    className="block w-full text-left px-4 py-2 text-[#141b33] hover:bg-[#eef1f8] cursor-pointer whitespace-nowrap"
                   >
                     Save PDF (Print)
                   </button>
@@ -1015,7 +1015,7 @@ export function ReportView({
                         "text/markdown"
                       )
                     }
-                    className="w-full text-left px-4 py-2 hover:bg-[#eef1f8] cursor-pointer"
+                    className="block w-full text-left px-4 py-2 text-[#141b33] hover:bg-[#eef1f8] cursor-pointer whitespace-nowrap"
                   >
                     Download Markdown (.md)
                   </button>
@@ -1028,14 +1028,14 @@ export function ReportView({
                         "application/json"
                       )
                     }
-                    className="w-full text-left px-4 py-2 hover:bg-[#eef1f8] cursor-pointer"
+                    className="block w-full text-left px-4 py-2 text-[#141b33] hover:bg-[#eef1f8] cursor-pointer whitespace-nowrap"
                   >
                     Download JSON (.json)
                   </button>
                   <button
                     type="button"
                     onClick={() => void copyGitHubIssue()}
-                    className="w-full text-left px-4 py-2 hover:bg-[#eef1f8] cursor-pointer"
+                    className="block w-full text-left px-4 py-2 text-[#141b33] hover:bg-[#eef1f8] cursor-pointer whitespace-nowrap"
                   >
                     Copy as GitHub Issue
                   </button>
@@ -1095,7 +1095,7 @@ export function ReportView({
                 <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
               </button>
               {moreOpen && (
-                <div className="absolute right-0 mt-2 w-52 rounded-[12px] border border-[#cbd0de] bg-[#fffefa] shadow-xl py-1.5 z-50 text-[13px]">
+                <div className="absolute right-0 mt-2 w-56 max-w-[calc(100vw-2rem)] flex flex-col rounded-[12px] border border-[#cbd0de] bg-[#fffefa] shadow-xl py-1.5 z-50 text-[13px]">
                   <Link
                     href="/submit"
                     onClick={() => setMoreOpen(false)}
