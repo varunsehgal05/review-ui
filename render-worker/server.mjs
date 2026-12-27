@@ -810,8 +810,6 @@ app.post("/audit", async (req, res) => {
       "--disable-setuid-sandbox",
       "--disable-dev-shm-usage",
       "--disable-gpu",
-      "--disable-software-rasterizer",
-      "--disable-accelerated-2d-canvas",
       "--disable-features=IsolateOrigins,site-per-process,Translate,BackForwardCache",
       "--renderer-process-limit=1",
       "--disable-extensions",
@@ -923,7 +921,7 @@ app.post("/audit", async (req, res) => {
       if (desktopCdp) {
         try {
           const { data } = await Promise.race([
-            desktopCdp.send("Page.captureScreenshot", { format: "jpeg", quality }),
+            desktopCdp.send("Page.captureScreenshot", { format: "jpeg", quality, optimizeForSpeed: true }),
             new Promise((_, rej) => setTimeout(() => rej(new Error("cdp_timeout")), 7500)),
           ]);
           if (data) {
@@ -1716,7 +1714,7 @@ app.post("/audit", async (req, res) => {
     let downloadedPdfText = "";
     let downloadedPdfUrl = "";
     let resumeModalText = "";
-    const aToZDeadline = Date.now() + (isFullAtoZ ? (isRenderEnv ? 22000 : 25000) : 9000);
+    const aToZDeadline = Date.now() + (isFullAtoZ ? (isRenderEnv ? 36000 : 30000) : 10000);
     const maxAtoZScreenshots = isFullAtoZ ? (isRenderEnv ? 16 : 18) : 6;
 
     const installExternalSpy = async () => {
@@ -1928,7 +1926,7 @@ app.post("/audit", async (req, res) => {
       let hoverFeedback = undefined;
       let focusVisible = undefined;
       let hoverOpenedDropdown = false;
-      if (Date.now() < aToZDeadline - 7000 && aToZItems.length < 10) {
+      if (Date.now() < aToZDeadline - 12000 && aToZItems.length < 5) {
         try {
           const preStyle = await loc
             .evaluate((el) => {
@@ -2012,9 +2010,10 @@ app.post("/audit", async (req, res) => {
             return true;
           }, item.probeKey)
           .catch(() => false);
+        // Also try native Playwright force-click fallback if DOM dispatch failed
         if (!clickedInDom) {
           try {
-            await loc.click({ force: true, timeout: 550 });
+            await loc.click({ force: true, timeout: 450 });
           } catch {
             clickErr = "Control is covered or did not respond cleanly within timeout";
           }

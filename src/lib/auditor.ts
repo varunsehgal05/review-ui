@@ -1136,7 +1136,7 @@ export async function runPlaywrightAudit(
       if (desktopCdp) {
         try {
           const { data } = await Promise.race([
-            desktopCdp.send("Page.captureScreenshot", { format: "jpeg", quality }) as Promise<{
+            desktopCdp.send("Page.captureScreenshot", { format: "jpeg", quality, optimizeForSpeed: true }) as Promise<{
               data?: string;
             }>,
             new Promise<never>((_, rej) => setTimeout(() => rej(new Error("cdp_timeout")), 7500)),
@@ -2084,7 +2084,7 @@ export async function runPlaywrightAudit(
     let downloadedPdfText = "";
     let downloadedPdfUrl = "";
     let resumeModalText = "";
-    const aToZDeadline = Date.now() + (isFullAtoZ ? 24000 : 9000);
+    const aToZDeadline = Date.now() + (isFullAtoZ ? 34000 : 10000);
     const maxAtoZScreenshots = isFullAtoZ ? 18 : 6;
 
     const installExternalSpy = async () => {
@@ -2348,7 +2348,7 @@ export async function runPlaywrightAudit(
       let hoverFeedback: boolean | undefined = undefined;
       let focusVisible: boolean | undefined = undefined;
       let hoverOpenedDropdown = false;
-      if (Date.now() < aToZDeadline - 7000 && aToZItems.length < 10) {
+      if (Date.now() < aToZDeadline - 12000 && aToZItems.length < 5) {
         try {
           const preStyle = await loc
             .evaluate((el) => {
