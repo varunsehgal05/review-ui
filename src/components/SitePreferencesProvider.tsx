@@ -210,30 +210,46 @@ export function SitePreferencesProvider({
 
     setTranslating(true);
     try {
-      const CHUNK = 45;
+      const CHUNK = 55;
+      const chunks: string[][] = [];
       for (let i = 0; i < missing.length; i += CHUNK) {
+        chunks.push(missing.slice(i, i + CHUNK));
+      }
+
+      const CONCURRENCY = 4;
+      for (let g = 0; g < chunks.length; g += CONCURRENCY) {
         if (busyRunRef.current !== runId) return;
-        const batch = missing.slice(i, i + CHUNK);
-        const res = await fetch("/api/translate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ targetLang, texts: batch }),
-        });
-        if (!res.ok) break;
-        const data = (await res.json()) as { translations?: string[] };
-        const trList = data.translations || [];
+        const group = chunks.slice(g, g + CONCURRENCY);
         const persistObj: Record<string, string> = {};
-        batch.forEach((src, idx) => {
-          const tr = trList[idx] || src;
-          translationCache.current.set(`${targetLang}::${src}`, tr);
-          persistObj[src] = tr;
-        });
-        try {
-          const prevRaw = window.sessionStorage.getItem(`ss_tr_${targetLang}`);
-          const merged = { ...(prevRaw ? JSON.parse(prevRaw) : {}), ...persistObj };
-          window.sessionStorage.setItem(`ss_tr_${targetLang}`, JSON.stringify(merged));
-        } catch {}
-        applyCached();
+        await Promise.all(
+          group.map(async (batch) => {
+            try {
+              const res = await fetch("/api/translate", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ targetLang, texts: batch }),
+              });
+              if (!res.ok) return;
+              const data = (await res.json()) as { translations?: string[] };
+              const trList = data.translations || [];
+              batch.forEach((src, idx) => {
+                const tr = trList[idx] || src;
+                translationCache.current.set(`${targetLang}::${src}`, tr);
+                persistObj[src] = tr;
+              });
+            } catch {
+              // ignore transient batch error
+            }
+          })
+        );
+        if (Object.keys(persistObj).length > 0) {
+          try {
+            const prevRaw = window.sessionStorage.getItem(`ss_tr_${targetLang}`);
+            const merged = { ...(prevRaw ? JSON.parse(prevRaw) : {}), ...persistObj };
+            window.sessionStorage.setItem(`ss_tr_${targetLang}`, JSON.stringify(merged));
+          } catch {}
+          applyCached();
+        }
       }
     } finally {
       if (busyRunRef.current === runId) {

@@ -15,19 +15,25 @@ export function InfoHintButton({
   fallbackNote,
   align = "right",
 }: InfoHintButtonProps) {
-  const [open, setOpen] = useState(false);
+  const [pinnedOpen, setPinnedOpen] = useState(false);
+  const [hoveredOpen, setHoveredOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const info = explainTermInEasyWords(term, fallbackNote);
+  const open = pinnedOpen || hoveredOpen;
 
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setOpen(false);
+        setPinnedOpen(false);
+        setHoveredOpen(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key === "Escape") {
+        setPinnedOpen(false);
+        setHoveredOpen(false);
+      }
     };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
@@ -41,8 +47,8 @@ export function InfoHintButton({
     <div
       ref={wrapRef}
       className="relative inline-flex items-center"
-      onMouseEnter={() => setOpen(true)}
-      onMouseLeave={() => setOpen(false)}
+      onMouseEnter={() => setHoveredOpen(true)}
+      onMouseLeave={() => setHoveredOpen(false)}
     >
       <button
         type="button"
@@ -51,7 +57,12 @@ export function InfoHintButton({
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
-          setOpen((v) => !v);
+          if (pinnedOpen) {
+            setPinnedOpen(false);
+            setHoveredOpen(false);
+          } else {
+            setPinnedOpen(true);
+          }
         }}
         className="w-5 h-5 rounded-full border border-[#cbd0de] bg-[#eef1f8] text-[#394982] hover:bg-[#141b33] hover:text-[#f5d565] hover:border-[#141b33] inline-flex items-center justify-center transition-colors cursor-pointer shrink-0"
       >
@@ -77,7 +88,10 @@ export function InfoHintButton({
             </div>
             <button
               type="button"
-              onClick={() => setOpen(false)}
+              onClick={() => {
+                setPinnedOpen(false);
+                setHoveredOpen(false);
+              }}
               aria-label="Close explanation"
               className="text-[#cad2e6] hover:text-white cursor-pointer"
             >
