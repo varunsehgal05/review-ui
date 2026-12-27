@@ -1248,13 +1248,13 @@ app.post("/audit", async (req, res) => {
 
     const allDiscovered = await discoverInteractiveControls();
     const resumeControls = allDiscovered.filter((i) => i.isResume && i.kind !== "external");
-    const dockApps = allDiscovered
-      .filter((i) => i.isDockApp && !i.isResume && !i.isUtility)
-      .sort((a, b) => {
-        const aFinder = /portfolio\s*&\s*projects|finder/i.test(a.label) ? 1 : 0;
-        const bFinder = /portfolio\s*&\s*projects|finder/i.test(b.label) ? 1 : 0;
-        return aFinder - bFinder;
-      });
+    const secondaryDockRe = /portfolio\s*&\s*projects|finder|show\s*apps|buy\s*me\s*a\s*coffee|coffee/i;
+    const dockAppsPrimary = allDiscovered.filter(
+      (i) => i.isDockApp && !i.isResume && !i.isUtility && !secondaryDockRe.test(i.label)
+    );
+    const dockAppsSecondary = allDiscovered.filter(
+      (i) => i.isDockApp && !i.isResume && !i.isUtility && secondaryDockRe.test(i.label)
+    );
     const otherApps = allDiscovered.filter(
       (i) => i.kind === "app" && !i.isDockApp && !i.isResume && !i.isPrimaryMode && !i.isUtility
     );
@@ -1262,6 +1262,8 @@ app.post("/audit", async (req, res) => {
     const primaryModes = allDiscovered
       .filter((i) => i.isPrimaryMode && !i.isResume)
       .sort((a, b) => (/recruiter/i.test(a.label) ? 0 : 1) - (/recruiter/i.test(b.label) ? 0 : 1));
+    const recruiterModes = primaryModes.filter((i) => /recruiter/i.test(i.label));
+    const otherModes = primaryModes.filter((i) => !/recruiter/i.test(i.label));
     const functionalButtons = allDiscovered.filter(
       (i) => i.kind === "button" && !i.isResume && !i.isPrimaryMode && !i.isUtility
     );
@@ -1272,11 +1274,15 @@ app.post("/audit", async (req, res) => {
     const maxItems = isFullAtoZ ? 28 : 11;
     const orderedQueue = [
       ...resumeControls.slice(0, 1),
-      ...dockApps,
-      ...tabs,
-      ...primaryModes,
+      ...dockAppsPrimary,
+      ...tabs.slice(0, 3),
+      ...recruiterModes,
+      ...functionalButtons.slice(0, 4),
+      ...dockAppsSecondary,
+      ...otherModes,
       ...otherApps,
-      ...functionalButtons,
+      ...tabs.slice(3),
+      ...functionalButtons.slice(4),
       ...routeQueue,
       ...externalQueue,
       ...utilityQueue,
@@ -1302,7 +1308,7 @@ app.post("/audit", async (req, res) => {
     const aggregatedLinks = [];
     let discoveredResumeUrl = "";
     let resumeModalText = "";
-    const aToZDeadline = Date.now() + (isFullAtoZ ? 62000 : 14000);
+    const aToZDeadline = Date.now() + (isFullAtoZ ? 76000 : 14000);
     const maxAtoZScreenshots = isFullAtoZ ? 24 : 6;
     let aToZScreenshotIdx = 0;
     let lastScreenshotSig = "";
