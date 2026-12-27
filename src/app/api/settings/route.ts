@@ -139,9 +139,9 @@ export async function PATCH(request: Request) {
 
   const updated = await updateUserProfile(email, {
     domain: nextSettings.defaultDomain,
-    linkedinUrl: body.linkedinUrl !== undefined ? body.linkedinUrl : profile.linkedinUrl,
-    githubUrl: body.githubUrl !== undefined ? body.githubUrl : profile.githubUrl,
-    websiteUrl: body.websiteUrl !== undefined ? body.websiteUrl : profile.websiteUrl,
+    ...(typeof body.linkedinUrl === "string" ? { linkedinUrl: body.linkedinUrl } : {}),
+    ...(typeof body.githubUrl === "string" ? { githubUrl: body.githubUrl } : {}),
+    ...(typeof body.websiteUrl === "string" ? { websiteUrl: body.websiteUrl } : {}),
     settings: nextSettings,
   });
 

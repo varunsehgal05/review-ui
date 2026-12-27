@@ -64,6 +64,8 @@ function shouldSkipText(raw: string): boolean {
   if (/^[\d\s.,:%+\-–—/×·•✓✕↗→↓↑←⇄★🏆⚙🌐]+$/.test(t)) return true;
   if (/^https?:\/\//i.test(t) || /^@[a-z0-9_-]+$/i.test(t)) return true;
   if (/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(t)) return true;
+  if (/^(?:[a-z0-9-]+\.)+(?:com|app|studio|io|dev|org|net|ai|fyi)(?:\/[^\s]*)?$/i.test(t)) return true;
+  if (/^sitescope$/i.test(t)) return true;
   return false;
 }
 

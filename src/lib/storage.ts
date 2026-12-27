@@ -2509,16 +2509,16 @@ export async function updateUserProfile(
 
   const updated: PublicUserProfile = {
     ...current,
-    name: patch.name !== undefined ? patch.name.trim().slice(0, 80) || current.name : current.name,
+    name: typeof patch.name === "string" ? patch.name.trim().slice(0, 80) || current.name : current.name,
     handle: nextHandle,
     avatarUrl: patch.avatarUrl !== undefined ? patch.avatarUrl : current.avatarUrl,
     domain: patch.domain ?? current.domain,
-    headline: patch.headline !== undefined ? patch.headline.trim().slice(0, 140) : current.headline,
-    bio: patch.bio !== undefined ? patch.bio.trim().slice(0, 600) : current.bio,
-    linkedinUrl: patch.linkedinUrl !== undefined ? patch.linkedinUrl.trim() || undefined : current.linkedinUrl,
-    githubUrl: patch.githubUrl !== undefined ? patch.githubUrl.trim() || undefined : current.githubUrl,
-    websiteUrl: patch.websiteUrl !== undefined ? patch.websiteUrl.trim() || undefined : current.websiteUrl,
-    skills: patch.skills !== undefined ? patch.skills.slice(0, 16) : current.skills,
+    headline: typeof patch.headline === "string" ? patch.headline.trim().slice(0, 140) : current.headline,
+    bio: typeof patch.bio === "string" ? patch.bio.trim().slice(0, 600) : current.bio,
+    linkedinUrl: typeof patch.linkedinUrl === "string" ? patch.linkedinUrl.trim() || undefined : patch.linkedinUrl === null ? undefined : current.linkedinUrl,
+    githubUrl: typeof patch.githubUrl === "string" ? patch.githubUrl.trim() || undefined : patch.githubUrl === null ? undefined : current.githubUrl,
+    websiteUrl: typeof patch.websiteUrl === "string" ? patch.websiteUrl.trim() || undefined : patch.websiteUrl === null ? undefined : current.websiteUrl,
+    skills: Array.isArray(patch.skills) ? patch.skills.slice(0, 16) : current.skills,
     lastLeaderboardPostAt: patch.lastLeaderboardPostAt ?? current.lastLeaderboardPostAt,
     settings: patch.settings !== undefined ? patch.settings : current.settings,
   };

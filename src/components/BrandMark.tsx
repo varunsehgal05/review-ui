@@ -35,6 +35,7 @@ export function BrandMark({
         <circle cx="31" cy="9" r="2.8" fill="#e36d43" />
       </svg>
       <span
+        data-no-translate="true"
         className={`${
           compact ? "text-[21px]" : "text-[25px]"
         } font-semibold text-[#141b33] leading-none`}
