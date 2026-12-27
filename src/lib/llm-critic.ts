@@ -3,6 +3,7 @@ import OpenAI from "openai";
 import type { AuditArtifacts } from "@/lib/auditor";
 import { buildBaselineResumeReview } from "@/lib/resume-analyzer";
 import { wrapUntrustedPromptContent } from "@/lib/security";
+import { buildAnimationSuggestions } from "@/lib/animation-advisor";
 import type {
   DesignNote,
   GradeLevel,
@@ -1139,7 +1140,7 @@ export async function generateReportFromAudit(params: {
       }
     : undefined;
 
-  return {
+  const reportDraft: ReportData = {
     id,
     slug,
     ownerEmail,
@@ -1325,6 +1326,8 @@ export async function generateReportFromAudit(params: {
       resumeReview,
     },
   };
+  reportDraft.diagnostics.animationSuggestions = buildAnimationSuggestions(reportDraft);
+  return reportDraft;
 }
 
 export function sanitizeRewritePair(

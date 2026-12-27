@@ -19,6 +19,8 @@ import type {
 import { evaluateAtsAgainstJobDescription } from "@/lib/ats-scoring";
 import { checkSafeText } from "@/lib/moderation";
 import { BrandMark } from "@/components/BrandMark";
+import { AnimationSuggestionsSection } from "@/components/AnimationSuggestionsSection";
+import { InfoHintButton } from "@/components/InfoHintButton";
 import { LeaderboardPublishCard } from "@/components/LeaderboardPublishCard";
 import { ButtonSpinner } from "@/components/Spinner";
 import { TopographicWaves } from "@/components/TopographicWaves";
@@ -48,6 +50,7 @@ const SECTIONS = [
   { id: "arrival", label: "First visit" },
   { id: "review", label: "Human UX" },
   { id: "projects", label: "Projects" },
+  { id: "animations", label: "Motion" },
   { id: "agents", label: "AI access" },
   { id: "atoz", label: "A–Z" },
   { id: "resume", label: "Résumé" },
@@ -2479,6 +2482,8 @@ export function ReportView({
           </div>
         </section>
 
+        <AnimationSuggestionsSection report={report} />
+
         {/* 03 / AI READABILITY + TECHNICAL VITALS & OG CARD */}
         <section
           id="agents"
@@ -3663,8 +3668,18 @@ export function ReportView({
 
                 {/* Comparison Against Ongoing 2026 Skills & AI Usage */}
                 <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-6 space-y-4">
-                  <div className="font-eyebrow text-[#394982]">
-                    SKILLS VS LATEST ONGOING 2026 &amp; AI EXPECTATIONS
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-eyebrow text-[#394982]">
+                      <span>SKILLS VS LATEST ONGOING 2026 &amp; AI EXPECTATIONS</span>
+                      <InfoHintButton
+                        term="2026 Skill Benchmark"
+                        fallbackNote="We compare your portfolio & résumé skills against what hiring teams in AI and product engineering expect right now. Click any skill's ⓘ icon for a plain-English explanation."
+                        align="left"
+                      />
+                    </div>
+                    <span className="font-mono-meta text-[11px] text-[#4a5572]">
+                      Tap any ⓘ icon for an easy-words guide
+                    </span>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     {resumeReview.skillComparison.map((row) => {
@@ -3693,6 +3708,11 @@ export function ReportView({
                               <span className="font-medium text-[14px] text-[#141b33]">
                                 {row.skill}
                               </span>
+                              <InfoHintButton
+                                term={row.skill}
+                                fallbackNote={row.note}
+                                align="left"
+                              />
                             </div>
                             <p className="text-[12px] leading-[1.45] text-[#4a5572]">
                               {row.note}

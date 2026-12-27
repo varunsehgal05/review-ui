@@ -799,14 +799,17 @@ app.post("/audit", async (req, res) => {
         "--disable-setuid-sandbox",
         "--disable-dev-shm-usage",
         "--disable-gpu",
-        "--disable-features=IsolateOrigins,site-per-process",
+        "--disable-features=IsolateOrigins,site-per-process,Translate,BackForwardCache",
         "--renderer-process-limit=1",
         "--disable-extensions",
+        "--disable-component-extensions-with-background-pages",
         "--mute-audio",
         "--no-first-run",
         "--disable-background-networking",
         "--disable-sync",
-        "--js-flags=--max-old-space-size=160",
+        "--disk-cache-size=4194304",
+        "--media-cache-size=1048576",
+        `--js-flags=--max-old-space-size=${isRenderEnv ? 96 : 160}`,
       ],
     });
     const noJsContext = await browser.newContext({
@@ -827,6 +830,15 @@ app.post("/audit", async (req, res) => {
       reducedMotion: "no-preference",
       acceptDownloads: true,
     });
+    if (isRenderEnv) {
+      await desktopContext.route("**/*", async (route) => {
+        const rType = route.request().resourceType();
+        if (rType === "media" || rType === "eventsource" || rType === "websocket") {
+          return route.abort().catch(() => {});
+        }
+        return route.continue().catch(() => {});
+      });
+    }
 
     let appliedCookieCount = 0;
     if (authConfig?.mode === "cookie" && String(authConfig.cookieHeader || "").trim()) {
@@ -1524,19 +1536,19 @@ app.post("/audit", async (req, res) => {
     const externalQueue = allDiscovered.filter((i) => i.kind === "external").slice(0, isFullAtoZ ? 5 : 2);
     const utilityQueue = allDiscovered.filter((i) => i.isUtility && !i.isResume && !i.isPrimaryMode);
 
-    const maxItems = isFullAtoZ ? 16 : 8;
+    const maxItems = isFullAtoZ ? 24 : 10;
     const orderedQueue = [
       ...resumeControls.slice(0, 1),
-      ...dockAppsPrimary.slice(0, 10),
-      ...tabs.slice(0, 2),
-      ...functionalButtons.slice(0, 3),
-      ...recruiterModes.slice(0, 1),
-      ...externalQueue.slice(0, isFullAtoZ ? 4 : 2),
-      ...dockAppsSecondary.slice(0, 2),
-      ...otherApps.slice(0, 2),
-      ...otherModes.slice(0, 1),
-      ...tabs.slice(2),
-      ...functionalButtons.slice(3),
+      ...dockAppsPrimary.slice(0, 14),
+      ...tabs.slice(0, 6),
+      ...functionalButtons.slice(0, 6),
+      ...recruiterModes.slice(0, 2),
+      ...externalQueue.slice(0, isFullAtoZ ? 6 : 2),
+      ...dockAppsSecondary.slice(0, 4),
+      ...otherApps.slice(0, 4),
+      ...otherModes.slice(0, 2),
+      ...tabs.slice(6),
+      ...functionalButtons.slice(6),
       ...routeQueue,
     ].slice(0, maxItems);
 
@@ -1563,8 +1575,8 @@ app.post("/audit", async (req, res) => {
     let downloadedPdfText = "";
     let downloadedPdfUrl = "";
     let resumeModalText = "";
-    const aToZDeadline = Date.now() + (isFullAtoZ ? (isRenderEnv ? 12000 : 17000) : 7500);
-    const maxAtoZScreenshots = isFullAtoZ ? (isRenderEnv ? 9 : 12) : 6;
+    const aToZDeadline = Date.now() + (isFullAtoZ ? (isRenderEnv ? 18000 : 22000) : 8500);
+    const maxAtoZScreenshots = isFullAtoZ ? (isRenderEnv ? 12 : 16) : 6;
 
     const installExternalSpy = async () => {
       await page
@@ -1615,7 +1627,7 @@ app.post("/audit", async (req, res) => {
     const recordAtoZScreenshot = async (sig) => {
       if (aToZScreenshotIdx >= maxAtoZScreenshots || sig === lastScreenshotSig) return undefined;
       try {
-        const shotBuf = await captureViewportJpeg(42);
+        const shotBuf = await captureViewportJpeg(isRenderEnv ? 36 : 44);
         const key = `atoz_${aToZScreenshotIdx++}`;
         images[key] = shotBuf;
         lastScreenshotSig = sig;
@@ -1791,10 +1803,10 @@ app.post("/audit", async (req, res) => {
         }
       }
 
-      await page.waitForTimeout(item.isPrimaryMode ? 320 : item.isDockApp ? 230 : 150);
+      await page.waitForTimeout(item.isPrimaryMode ? 240 : item.isDockApp ? 190 : 130);
       if (page.url() !== beforeSnap.url) {
-        await page.waitForLoadState("networkidle", { timeout: 1800 }).catch(() => {});
-        await page.waitForTimeout(200);
+        await page.waitForLoadState("domcontentloaded", { timeout: 1000 }).catch(() => {});
+        await page.waitForTimeout(160);
       }
       const latencyMs = Math.max(15, Date.now() - clickT0);
       const popupPage = await Promise.race([
@@ -2310,7 +2322,7 @@ app.post("/audit", async (req, res) => {
     // Phase C: Dedicated Projects & Inside-Project Deep Audit
     const auditedProjects = [];
     let insideScreensAudited = 0;
-    const projectAuditDeadline = Date.now() + (isFullAtoZ ? (isRenderEnv ? 9000 : 12000) : 5500);
+    const projectAuditDeadline = Date.now() + (isFullAtoZ ? (isRenderEnv ? 14000 : 16000) : 6500);
     try {
       const hasHubControlNow = await page
         .evaluate(() =>
@@ -2506,7 +2518,7 @@ app.post("/audit", async (req, res) => {
               triggerLabel: rawLbl.slice(0, 40) || cleanHead,
               href: href && href.startsWith("http") ? href : href && href.startsWith("/") ? `${baseOrigin}${href}` : "",
             });
-            if (picks.length >= 4) break;
+            if (picks.length >= 6) break;
           }
           return picks;
         }, parsed.origin)
@@ -2625,7 +2637,7 @@ app.post("/audit", async (req, res) => {
                 const idx = out.length;
                 b.setAttribute("data-ss-projsub", String(idx));
                 out.push({ idx, label: lbl });
-                if (out.length >= 2) break;
+                if (out.length >= 3) break;
               }
               return out;
             })
@@ -3065,7 +3077,9 @@ app.post("/audit", async (req, res) => {
     const axeNodeSamples = [];
     if (!isRenderEnv || Date.now() - startTime < 56000) {
       try {
-        const axeD = await new AxeBuilder({ page }).analyze();
+        const axeD = await new AxeBuilder({ page })
+          .options({ resultTypes: ["violations"] })
+          .analyze();
         axeDesktopViolations = axeD.violations.length;
         for (const v of axeD.violations.slice(0, 6)) {
           axeSummary.push({ id: v.id, impact: v.impact || "moderate", description: v.help, nodes: v.nodes.length });
@@ -3079,8 +3093,20 @@ app.post("/audit", async (req, res) => {
     await desktopCdp?.detach().catch(() => {});
     await page.goto("about:blank").catch(() => {});
     await desktopContext.close();
+    if (typeof global.gc === "function") {
+      try { global.gc(); } catch {}
+    }
 
     const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
+    if (isRenderEnv) {
+      await mobileContext.route("**/*", async (route) => {
+        const rType = route.request().resourceType();
+        if (rType === "media" || rType === "eventsource" || rType === "websocket") {
+          return route.abort().catch(() => {});
+        }
+        return route.continue().catch(() => {});
+      });
+    }
     if (desktopCookiesAfterLogin.length > 0) {
       await mobileContext.addCookies(desktopCookiesAfterLogin).catch(() => {});
     }
@@ -3129,7 +3155,7 @@ app.post("/audit", async (req, res) => {
       const fcp = performance.getEntriesByType("paint").find((p) => p.name === "first-contentful-paint");
       return (window.__ssMobileLcp > 0 ? window.__ssMobileLcp : Math.round(fcp?.startTime || 0)) || fb;
     }, mobileElapsedMs).catch(() => mobileElapsedMs);
-    images.mobile3 = await mobilePage.screenshot({ type: "jpeg", quality: 78, animations: "disabled", timeout: 3500 }).catch(() => images.desktop10);
+    images.mobile3 = await mobilePage.screenshot({ type: "jpeg", quality: isRenderEnv ? 54 : 78, animations: "disabled", timeout: 3500 }).catch(() => images.desktop10);
 
     const mobileMetrics = await mobilePage.evaluate(() => {
       const horizontalOverflow = document.documentElement.scrollWidth > window.innerWidth + 4;
@@ -3150,23 +3176,27 @@ app.post("/audit", async (req, res) => {
 
     await mobilePage.evaluate(() => window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.35, 700), behavior: "instant" }));
     await mobilePage.waitForTimeout(180);
-    images.mobilefolders = await mobilePage.screenshot({ type: "jpeg", quality: 72, animations: "disabled", timeout: 3500 }).catch(() => images.mobile3);
+    images.mobilefolders = await mobilePage.screenshot({ type: "jpeg", quality: isRenderEnv ? 48 : 72, animations: "disabled", timeout: 3500 }).catch(() => images.mobile3);
     await mobilePage.evaluate(() => window.scrollTo({ top: Math.min(document.body.scrollHeight * 0.7, 1400), behavior: "instant" }));
     await mobilePage.waitForTimeout(180);
-    images.mobilecase = await mobilePage.screenshot({ type: "jpeg", quality: 72, animations: "disabled", timeout: 3500 }).catch(() => images.mobile3);
+    images.mobilecase = await mobilePage.screenshot({ type: "jpeg", quality: isRenderEnv ? 48 : 72, animations: "disabled", timeout: 3500 }).catch(() => images.mobile3);
 
     let axeMobileViolations = 0;
     const mobileAxeSummary = [];
-    if (Date.now() - startTime < 68000) {
+    if (!isRenderEnv && Date.now() - startTime < 68000) {
       try {
-        const axeM = await new AxeBuilder({ page: mobilePage }).analyze();
+        const axeM = await new AxeBuilder({ page: mobilePage }).options({ resultTypes: ["violations"] }).analyze();
         axeMobileViolations = axeM.violations.length;
         for (const v of axeM.violations.slice(0, 6)) {
           mobileAxeSummary.push({ id: v.id, impact: v.impact || "moderate", description: v.help, nodes: v.nodes.length });
         }
       } catch {}
     }
+    await mobilePage.goto("about:blank").catch(() => {});
     await mobileContext.close();
+    if (typeof global.gc === "function") {
+      try { global.gc(); } catch {}
+    }
 
     const modes = {
       raw: buildModeData("raw", "Initial HTML", category, rawSignals, "Content availability", rawSignals.textLength < 250 ? "The raw HTTP response ships minimal body copy." : "The initial HTML includes server-rendered headings and summary copy.", aiDiscovery),
@@ -3284,9 +3314,14 @@ app.post("/audit", async (req, res) => {
     }
 
     const siteTitle = (renderedSignals.h1 || renderedSignals.title.split(/[|\-–—]/)[0]?.trim() || host).slice(0, 64);
-    const imagesBase64 = Object.fromEntries(
-      Object.entries(images).map(([k, buf]) => [k, buf.toString("base64")])
-    );
+    const imagesBase64 = {};
+    for (const k of Object.keys(images)) {
+      const buf = images[k];
+      if (buf) {
+        imagesBase64[k] = Buffer.isBuffer(buf) ? buf.toString("base64") : String(buf);
+      }
+      delete images[k];
+    }
 
     res.json({
       artifacts: {

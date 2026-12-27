@@ -32,6 +32,9 @@ import {
   getWeeklyPostEligibility,
   validateLinkedinUrl,
 } from "@/lib/leaderboard";
+import { buildAnimationSuggestions } from "@/lib/animation-advisor";
+import { explainTermInEasyWords } from "@/lib/easy-glossary";
+import { SUPPORTED_LANGUAGES } from "@/lib/i18n";
 import { SAMPLE_REPORT } from "@/lib/seed-sample";
 import {
   checkDistributedRateLimit,
@@ -600,5 +603,18 @@ describe("SiteScope security hardening", () => {
 
     const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString();
     expect(getWeeklyPostEligibility(eightDaysAgo).canPost).toBe(true);
+  });
+
+  it("generates animation blueprints, easy-words explanations, and supported languages", () => {
+    const anims = buildAnimationSuggestions(SAMPLE_REPORT);
+    expect(anims.length).toBeGreaterThanOrEqual(4);
+    expect(anims.every((a) => a.where && a.animationType && a.howItWorks && a.codeSnippet)).toBe(true);
+
+    const mcp = explainTermInEasyWords("Agent Orchestration & Tool Calling (MCP)");
+    expect(mcp.inEasyWords.length).toBeGreaterThan(20);
+    expect(mcp.quickTip.length).toBeGreaterThan(10);
+
+    expect(SUPPORTED_LANGUAGES.length).toBeGreaterThanOrEqual(10);
+    expect(SUPPORTED_LANGUAGES.some((l) => l.code === "hi")).toBe(true);
   });
 });

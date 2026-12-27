@@ -1883,19 +1883,19 @@ export async function runPlaywrightAudit(
     const externalQueue = allDiscovered.filter((i) => i.kind === "external").slice(0, isFullAtoZ ? 5 : 2);
     const utilityQueue = allDiscovered.filter((i) => i.isUtility && !i.isResume && !i.isPrimaryMode);
 
-    const maxItems = isFullAtoZ ? 16 : 8;
+    const maxItems = isFullAtoZ ? 24 : 10;
     const orderedQueue: typeof allDiscovered = [
       ...resumeControls.slice(0, 1),
-      ...dockAppsPrimary.slice(0, 10),
-      ...tabs.slice(0, 2),
-      ...functionalButtons.slice(0, 3),
-      ...recruiterModes.slice(0, 1),
-      ...externalQueue.slice(0, isFullAtoZ ? 4 : 2),
-      ...dockAppsSecondary.slice(0, 2),
-      ...otherApps.slice(0, 2),
-      ...otherModes.slice(0, 1),
-      ...tabs.slice(2),
-      ...functionalButtons.slice(3),
+      ...dockAppsPrimary.slice(0, 14),
+      ...tabs.slice(0, 6),
+      ...functionalButtons.slice(0, 6),
+      ...recruiterModes.slice(0, 2),
+      ...externalQueue.slice(0, isFullAtoZ ? 6 : 2),
+      ...dockAppsSecondary.slice(0, 4),
+      ...otherApps.slice(0, 4),
+      ...otherModes.slice(0, 2),
+      ...tabs.slice(6),
+      ...functionalButtons.slice(6),
       ...routeQueue,
     ].slice(0, maxItems);
 
@@ -2716,7 +2716,7 @@ export async function runPlaywrightAudit(
     // Phase C: Dedicated Projects & Inside-Project Deep Audit
     const auditedProjects: ProjectAuditSummary["projects"] = [];
     let insideScreensAudited = 0;
-    const projectAuditDeadline = Date.now() + (isFullAtoZ ? 12000 : 6500);
+    const projectAuditDeadline = Date.now() + (isFullAtoZ ? 16000 : 7500);
     try {
       const hasHubControlNow = await page
         .evaluate(() =>
@@ -2917,7 +2917,7 @@ export async function runPlaywrightAudit(
               triggerLabel: rawLbl.slice(0, 40) || cleanHead,
               href: href && href.startsWith("http") ? href : href && href.startsWith("/") ? `${baseOrigin}${href}` : "",
             });
-            if (picks.length >= 4) break;
+            if (picks.length >= 6) break;
           }
           return picks;
         }, parsed.origin)

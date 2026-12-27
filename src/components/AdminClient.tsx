@@ -230,6 +230,37 @@ export function AdminClient({
   const [activeStudioPinIdx, setActiveStudioPinIdx] = useState(0);
   const [savingStudio, setSavingStudio] = useState(false);
   const [studioStatus, setStudioStatus] = useState<string | null>(null);
+  const [emailTestBusy, setEmailTestBusy] = useState(false);
+  const [emailTestResult, setEmailTestResult] = useState<string | null>(null);
+
+  async function handleRunEmailTests() {
+    setEmailTestBusy(true);
+    setEmailTestResult(null);
+    try {
+      const res = await fetch("/api/admin/test-emails", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ recipient: adminEmail }),
+      });
+      const data = (await res.json()) as {
+        sentCount?: number;
+        totalCount?: number;
+        recipient?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        setEmailTestResult(data.error || "Email suite test failed.");
+        return;
+      }
+      setEmailTestResult(
+        `Sent ${data.sentCount ?? 0}/${data.totalCount ?? 6} transactional test emails to ${data.recipient || adminEmail} ✓`
+      );
+    } catch {
+      setEmailTestResult("Network error while testing emails.");
+    } finally {
+      setEmailTestBusy(false);
+    }
+  }
 
   const hasActiveJobs = requests.some(
     (r) => r.status === "New" || r.status === "Reviewing"
@@ -892,6 +923,15 @@ export function AdminClient({
             </button>
             <button
               type="button"
+              disabled={emailTestBusy}
+              onClick={() => void handleRunEmailTests()}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#141b33] text-[#f5d565] px-4 py-2 text-[13px] font-medium hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-60"
+            >
+              {emailTestBusy && <ButtonSpinner className="w-3.5 h-3.5" />}
+              <span>{emailTestBusy ? "Sending 6 emails…" : "Test all emails ✉"}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => void refreshOverview()}
               className="rounded-full border border-[#141b33] px-4 py-2 text-[13px] font-medium hover:bg-[#eef1f8] cursor-pointer"
             >
@@ -899,6 +939,11 @@ export function AdminClient({
             </button>
           </div>
         </div>
+        {emailTestResult && (
+          <div className="rounded-[12px] border border-[#b9decb] bg-[#eef7f3] px-4 py-2.5 text-[13px] text-[#245c4b]">
+            {emailTestResult}
+          </div>
+        )}
 
         {/* Multi-Cloud Stack Health */}
         {cloudStatus && (

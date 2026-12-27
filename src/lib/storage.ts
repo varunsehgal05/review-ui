@@ -18,6 +18,7 @@ import type {
   ReviewRequestRecord,
   ScheduledMonitor,
   UserFeedbackRecord,
+  UserSettings,
 } from "@/types/review";
 
 const DATA_ROOT = process.env.VERCEL
@@ -2465,6 +2466,7 @@ export async function updateUserProfile(
     websiteUrl?: string;
     skills?: string[];
     lastLeaderboardPostAt?: string;
+    settings?: UserSettings;
   }
 ): Promise<PublicUserProfile> {
   const current = await ensureUserProfile(email, patch.name);
@@ -2494,6 +2496,7 @@ export async function updateUserProfile(
     websiteUrl: patch.websiteUrl !== undefined ? patch.websiteUrl.trim() || undefined : current.websiteUrl,
     skills: patch.skills !== undefined ? patch.skills.slice(0, 16) : current.skills,
     lastLeaderboardPostAt: patch.lastLeaderboardPostAt ?? current.lastLeaderboardPostAt,
+    settings: patch.settings !== undefined ? patch.settings : current.settings,
   };
 
   await saveRawProfile(updated);

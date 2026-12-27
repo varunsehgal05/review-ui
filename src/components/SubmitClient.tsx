@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { signIn, signOut } from "next-auth/react";
 import { Ban, FileText, Upload, X } from "lucide-react";
 import { BrandMark } from "@/components/BrandMark";
+import { useSitePreferences } from "@/components/SitePreferencesProvider";
 import { ButtonSpinner } from "@/components/Spinner";
 import {
   signInWithFirebaseGoogle,
@@ -147,6 +148,35 @@ export function SubmitClient({
   const [resumeUploading, setResumeUploading] = useState(false);
   const [resumeUploadError, setResumeUploadError] = useState<string | null>(null);
   const [resumeDragOver, setResumeDragOver] = useState(false);
+
+  const { settings: savedSettings } = useSitePreferences();
+  const [appliedSavedDefaults, setAppliedSavedDefaults] = useState(false);
+  useEffect(() => {
+    if (appliedSavedDefaults) return;
+    if (savedSettings.defaultTargetRole && !targetRole) {
+      setTargetRole(savedSettings.defaultTargetRole);
+    }
+    if (savedSettings.defaultReviewLevel) {
+      setReviewLevel(savedSettings.defaultReviewLevel);
+    }
+    if (!initialRereviewUrl && savedSettings.defaultAuditDepth) {
+      setAuditDepth(savedSettings.defaultAuditDepth);
+    }
+    if (savedSettings.defaultResumeUrl && !resumeUrlInput) {
+      setResumeUrlInput(savedSettings.defaultResumeUrl);
+    }
+    if (savedSettings.defaultResumeText && !resumeTextInput) {
+      setResumeTextInput(savedSettings.defaultResumeText);
+    }
+    setAppliedSavedDefaults(true);
+  }, [
+    appliedSavedDefaults,
+    initialRereviewUrl,
+    resumeTextInput,
+    resumeUrlInput,
+    savedSettings,
+    targetRole,
+  ]);
 
   const [linkCheck, setLinkCheck] = useState<{
     status: "idle" | "checking" | "valid" | "invalid";

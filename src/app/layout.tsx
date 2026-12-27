@@ -1,5 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { FeedbackWidget } from "@/components/FeedbackWidget";
+import { SiteGlobalToolbar } from "@/components/SiteGlobalToolbar";
+import { SitePreferencesProvider } from "@/components/SitePreferencesProvider";
 import "./globals.css";
 
 const APP_URL =
@@ -59,8 +61,11 @@ export default function RootLayout({
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
         />
-        {children}
-        <FeedbackWidget />
+        <SitePreferencesProvider>
+          <SiteGlobalToolbar />
+          {children}
+          <FeedbackWidget />
+        </SitePreferencesProvider>
       </body>
     </html>
   );

@@ -465,6 +465,20 @@ export interface LeaderboardEntry {
   updatedAt: string;
 }
 
+export interface UserSettings {
+  language: string;
+  density: "cozy" | "compact";
+  defaultReviewLevel: ReviewLevel;
+  defaultAuditDepth: "standard" | "full";
+  defaultDomain: LeaderboardDomain;
+  defaultTargetRole: string;
+  defaultResumeUrl?: string;
+  defaultResumeText?: string;
+  emailOnAuditDone: boolean;
+  emailOnComment: boolean;
+  weeklyLeaderboardReminder: boolean;
+}
+
 export interface PublicUserProfile {
   email: string;
   handle: string;
@@ -484,6 +498,7 @@ export interface PublicUserProfile {
   leaderboardEntriesCount: number;
   reviewsCount: number;
   lastLeaderboardPostAt?: string;
+  settings?: UserSettings;
   joinedAt: string;
 }
 
@@ -593,7 +608,20 @@ export interface ReportData {
     resumeReview?: ResumeReviewData;
     loadingScreenReview?: LoadingScreenReview;
     projectReview?: ProjectAuditSummary;
+    animationSuggestions?: AnimationSuggestion[];
   };
+}
+
+export interface AnimationSuggestion {
+  id: string;
+  where: string;
+  animationType: string;
+  trigger: string;
+  durationAndEasing: string;
+  howItWorks: string;
+  whyItHelps: string;
+  codeSnippet: string;
+  previewEffect: "fade_rise" | "card_lift" | "dock_spring" | "crossfade" | "tactile_press";
 }
 
 export interface ApiKeyRecord {

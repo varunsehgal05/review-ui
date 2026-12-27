@@ -58,6 +58,16 @@
   text-transform: uppercase;
 }
 
+html[data-density="compact"] .wrap-landing,
+html[data-density="compact"] .wrap-editorial {
+  font-size: 14px;
+}
+
+html[data-density="compact"] section {
+  padding-top: 2.25rem;
+  padding-bottom: 2.25rem;
+}
+
 .font-mono-meta {
   font-family: "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
 }
