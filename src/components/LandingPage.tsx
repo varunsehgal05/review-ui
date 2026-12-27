@@ -102,6 +102,52 @@ export function LandingPage() {
           </div>
         </section>
 
+        {/* Hero 4-Lens Capability Strip */}
+        <section
+          aria-label="What SiteScope inspects"
+          className="wrap-landing pb-14 lg:pb-16"
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            {[
+              {
+                eyebrow: "01 · TWO VIEWPORTS",
+                title: "Desktop & Mobile Frames",
+                desc: "Captures real 1440×900 desktop & 390×844 mobile frames at 1s, 3s, 10s, and settled states.",
+              },
+              {
+                eyebrow: "02 · A–Z INTERACTION",
+                title: "Every App, Tab & Button",
+                desc: "Clicks through dock windows, nav dropdowns, tabs, and modals to verify live state changes.",
+              },
+              {
+                eyebrow: "03 · VITALS & A11Y",
+                title: "LCP, CLS & Axe Checks",
+                desc: "Measures load timing, layout shift, keyboard focus traps, tap target sizing, and broken links.",
+              },
+              {
+                eyebrow: "04 · AI DISCOVERY",
+                title: "4-Depth Crawl & /llms.txt",
+                desc: "Compares raw HTML against rendered JS output and generates ready-to-paste JSON-LD & AI fixes.",
+              },
+            ].map((item) => (
+              <div
+                key={item.eyebrow}
+                className="card-lift rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-4 space-y-1.5"
+              >
+                <div className="font-eyebrow text-[10px] text-[#394982]">
+                  {item.eyebrow}
+                </div>
+                <div className="font-editorial text-[19px] leading-snug text-[#141b33]">
+                  {item.title}
+                </div>
+                <p className="text-[13px] leading-[1.5] text-[#4a5572]">
+                  {item.desc}
+                </p>
+              </div>
+            ))}
+          </div>
+        </section>
+
         {/* Section 01 / Inside a review */}
         <section
           id="inside"
@@ -299,16 +345,41 @@ export function LandingPage() {
       </main>
 
       {/* Footer */}
-      <footer className="wrap-landing py-8 border-t border-[#cbd0de] flex flex-wrap items-center justify-between gap-4 text-[14px] text-[#4a5572]">
-        <a href="#top" className="no-underline">
-          <BrandMark />
-        </a>
-        <div className="flex flex-wrap items-center gap-5">
+      <footer className="wrap-landing pt-8 pb-20 sm:pb-12 border-t border-[#cbd0de] flex flex-wrap items-center justify-between gap-4 text-[14px] text-[#4a5572]">
+        <div className="flex items-center gap-4">
+          <a href="#top" className="no-underline shrink-0">
+            <BrandMark compact />
+          </a>
+          <span className="text-[13px] text-[#4a5572]">
+            Dual-lens UX &amp; AI readability audits
+          </span>
+        </div>
+        <nav
+          aria-label="Footer navigation"
+          className="flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px]"
+        >
+          <Link href="/submit" className="hover:text-[#141b33] underline underline-offset-4">
+            Submit URL
+          </Link>
+          <Link href="/explore" className="hover:text-[#141b33] underline underline-offset-4">
+            Explore
+          </Link>
+          <Link href="/leaderboard" className="hover:text-[#141b33] underline underline-offset-4">
+            Leaderboard
+          </Link>
+          <Link href="/compare" className="hover:text-[#141b33] underline underline-offset-4">
+            Compare
+          </Link>
+          <Link
+            href="/r/portfolio-review-varun-sehgal#review"
+            className="hover:text-[#141b33] underline underline-offset-4"
+          >
+            Sample report
+          </Link>
           <Link href="/admin" className="hover:text-[#141b33] underline underline-offset-4">
             Admin desk
           </Link>
-          <span>SiteScope · Dual-lens UX &amp; AI readability reviews</span>
-        </div>
+        </nav>
       </footer>
     </div>
   );

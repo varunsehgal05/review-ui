@@ -78,6 +78,25 @@ export function QuickAuditForm() {
           Opens internal apps, sidebar tabs, modals &amp; interactive buttons
         </span>
       </div>
+
+      <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px]">
+        <span className="font-mono-meta uppercase tracking-wider text-[#6d7690] mr-1">
+          Try:
+        </span>
+        {[
+          { label: "linear.app", url: "https://linear.app/" },
+          { label: "sparkcloud.studio", url: "https://sparkcloud.studio/" },
+        ].map((sample) => (
+          <button
+            key={sample.label}
+            type="button"
+            onClick={() => setUrl(sample.url)}
+            className="rounded-full border border-[#d4d8e4] bg-[#fffefa] px-2.5 py-0.5 font-mono-meta text-[#394982] hover:border-[#141b33] hover:bg-[#eef1f8] transition-colors cursor-pointer"
+          >
+            {sample.label}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }

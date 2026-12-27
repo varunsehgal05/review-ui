@@ -143,10 +143,15 @@ export function SiteGlobalToolbar() {
                 setQuery(e.target.value);
                 setSearchOpen(true);
               }}
-              placeholder="Search sites, leaderboard, creators, pages... (Ctrl+K)"
+              placeholder="Search sites, leaderboard, creators, pages..."
               aria-label="Global search across SiteScope"
-              className="w-full rounded-full border border-[#2d3a68] bg-[#192244] pl-8 pr-8 py-1.5 text-[12px] text-[#faf9f4] placeholder:text-[#8e9ac0] focus:outline-none focus:border-[#f5d565]"
+              className="w-full rounded-full border border-[#2d3a68] bg-[#192244] pl-8 pr-16 py-1.5 text-[12px] text-[#faf9f4] placeholder:text-[#8e9ac0] focus:outline-none focus:border-[#f5d565] transition-colors"
             />
+            {!query && (
+              <kbd className="hidden sm:inline-flex items-center rounded border border-[#36467a] bg-[#141b33] px-1.5 py-0.5 font-mono-meta text-[10px] text-[#9aa4bf] absolute right-2.5 pointer-events-none">
+                Ctrl K
+              </kbd>
+            )}
             {query && (
               <button
                 type="button"
@@ -168,10 +173,35 @@ export function SiteGlobalToolbar() {
                 <div className="rounded-[8px] bg-[#fce8e6] text-[#963c29] px-3 py-2">
                   {searchError}
                 </div>
-              ) : loading && !results ? (
-                <div className="text-[#4a5572] px-2 py-2">Searching SiteScope…</div>
-              ) : results ? (
+              ) : (
                 <>
+                  {!query.trim() && (
+                    <div className="flex flex-wrap items-center gap-1.5 pb-2 border-b border-[#eceef5]">
+                      <span className="font-mono-meta text-[10px] uppercase text-[#4a5572] mr-1">
+                        Jump to:
+                      </span>
+                      {[
+                        { label: "Review Desk", href: "/submit" },
+                        { label: "Leaderboard", href: "/leaderboard" },
+                        { label: "Explore", href: "/explore" },
+                        { label: "Compare", href: "/compare" },
+                        { label: "Sample Report", href: "/r/portfolio-review-varun-sehgal#review" },
+                      ].map((item) => (
+                        <Link
+                          key={item.href}
+                          href={item.href}
+                          onClick={() => setSearchOpen(false)}
+                          className="rounded-full border border-[#cbd0de] bg-[#faf9f4] px-2.5 py-1 text-[11px] font-medium text-[#141b33] hover:bg-[#141b33] hover:text-[#f5d565] transition-colors no-underline"
+                        >
+                          {item.label}
+                        </Link>
+                      ))}
+                    </div>
+                  )}
+                  {loading && !results ? (
+                    <div className="text-[#4a5572] px-2 py-2">Searching SiteScope…</div>
+                  ) : results ? (
+                    <>
                   {results.leaderboard.length > 0 && (
                     <div className="space-y-1">
                       <div className="font-mono-meta text-[10px] uppercase text-[#394982] px-2">
@@ -262,6 +292,8 @@ export function SiteGlobalToolbar() {
                   )}
                 </>
               ) : null}
+                </>
+              )}
             </div>
           )}
         </div>

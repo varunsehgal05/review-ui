@@ -175,9 +175,9 @@ export function FeedbackWidget() {
         type="button"
         onClick={() => void openDialog()}
         aria-label="Send feedback to SiteScope team"
-        className="no-print fixed bottom-4 left-4 sm:bottom-5 sm:left-5 z-40 inline-flex items-center gap-1.5 rounded-full bg-[#141b33] text-[#faf9f4] border border-[#3a4773] px-3 py-1.5 sm:px-3.5 sm:py-2 text-[11px] sm:text-[12px] font-medium shadow-lg hover:bg-[#1f2a4d] hover:-translate-y-0.5 transition-all cursor-pointer"
+        className="no-print fixed bottom-4 left-4 sm:bottom-5 sm:left-5 z-40 inline-flex items-center gap-1.5 rounded-full bg-[#141b33]/92 backdrop-blur-md text-[#faf9f4] border border-[#3a4773]/80 px-3 py-1.5 sm:px-3.5 sm:py-2 text-[11px] sm:text-[12px] font-medium shadow-lg hover:bg-[#1f2a4d] hover:border-[#f5d565]/60 hover:-translate-y-0.5 transition-all cursor-pointer"
       >
-        <MessageSquarePlus className="w-4 h-4 text-[#f5d565]" aria-hidden="true" />
+        <MessageSquarePlus className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#f5d565]" aria-hidden="true" />
         <span>Feedback</span>
       </button>
 

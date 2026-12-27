@@ -133,6 +133,7 @@ export function SubmitClient({
   const [monitorActionId, setMonitorActionId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingReviewId, setDeletingReviewId] = useState<string | null>(null);
+  const [historyFilter, setHistoryFilter] = useState<"all" | "completed" | "failed">("all");
 
   // Ephemeral Post-Login Audit Session state (never stored in DB)
   const [useAuthAudit, setUseAuthAudit] = useState(false);
@@ -946,7 +947,7 @@ export function SubmitClient({
         </nav>
       </header>
 
-      <main className="flex-1 wrap-landing py-12 lg:py-16">
+      <main className="flex-1 wrap-landing pt-10 lg:pt-14 pb-24">
         {!userEmail ? (
           <div className="max-w-[480px] mx-auto rounded-[18px] border border-[#cbd0de] bg-[#fffefa] p-6 sm:p-8 shadow-xs space-y-6">
             <div className="space-y-2 border-b border-[#e5e8f1] pb-5">
@@ -1343,24 +1344,74 @@ export function SubmitClient({
                 })()}
 
                 {/* Your Review History */}
-                {requests.length > 0 && (
+                {requests.length > 0 && (() => {
+                  const completedCount = requests.filter((r) => r.status === "Completed").length;
+                  const failedCount = requests.filter((r) => r.status === "Failed").length;
+                  const visibleRequests = requests
+                    .filter((r) => {
+                      if (historyFilter === "completed") return r.status === "Completed";
+                      if (historyFilter === "failed") return r.status === "Failed";
+                      return true;
+                    })
+                    .slice(0, 6);
+                  return (
                   <div className="space-y-3 pt-2 border-t border-[#d4d8e4]">
-                    <h2 className="font-eyebrow text-[#394982]">
-                      Your reviews ({requests.length})
-                    </h2>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="font-eyebrow text-[#394982]">
+                        Your reviews ({requests.length})
+                      </h2>
+                      {requests.length > 1 && (
+                        <div className="flex items-center gap-1 text-[11px] font-mono-meta">
+                          {(
+                            [
+                              { id: "all", label: `All (${requests.length})` },
+                              { id: "completed", label: `Ready (${completedCount})` },
+                              ...(failedCount > 0
+                                ? [{ id: "failed" as const, label: `Failed (${failedCount})` }]
+                                : []),
+                            ] as const
+                          ).map((tab) => (
+                            <button
+                              key={tab.id}
+                              type="button"
+                              onClick={() => setHistoryFilter(tab.id)}
+                              className={`rounded-full px-2.5 py-0.5 cursor-pointer transition-colors ${
+                                historyFilter === tab.id
+                                  ? "bg-[#141b33] text-[#f5d565]"
+                                  : "bg-[#eef1f8] text-[#4a5572] hover:text-[#141b33]"
+                              }`}
+                            >
+                              {tab.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                     <div className="space-y-2.5">
-                      {requests.slice(0, 6).map((req) => {
+                      {visibleRequests.length === 0 ? (
+                        <div className="rounded-[12px] border border-[#d4d8e4] bg-[#fffefa] p-4 text-[13px] text-[#4a5572]">
+                          No reviews in this filter.
+                        </div>
+                      ) : (
+                      visibleRequests.map((req) => {
                         const matchedReport = reports.find(
                           (rep) => rep.slug === req.reportSlug
                         );
                         return (
                           <div
                             key={req.id}
-                            className="rounded-[12px] border border-[#d4d8e4] bg-[#fffefa] p-4 flex flex-wrap items-center justify-between gap-3"
+                            className="card-lift rounded-[12px] border border-[#d4d8e4] bg-[#fffefa] p-4 flex flex-wrap items-center justify-between gap-3"
                           >
                             <div className="min-w-0 flex-1 space-y-0.5">
-                              <div className="text-[14px] font-medium text-[#141b33] truncate">
-                                {req.url}
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="text-[14px] font-medium text-[#141b33] truncate">
+                                  {req.url}
+                                </span>
+                                {matchedReport?.diagnostics?.scores?.grade && (
+                                  <span className="rounded-full bg-[#141b33] text-[#f5d565] px-2 py-0.5 font-mono-meta text-[10px] font-semibold shrink-0">
+                                    GRADE {matchedReport.diagnostics.scores.grade}
+                                  </span>
+                                )}
                               </div>
                               <div className="font-mono-meta text-[11px] text-[#4a5572]">
                                 {req.siteCategory.toUpperCase()} · v{req.version} ·{" "}
@@ -1444,10 +1495,12 @@ export function SubmitClient({
                             </div>
                           </div>
                         );
-                      })}
+                      })
+                      )}
                     </div>
                   </div>
-                )}
+                  );
+                })()}
 
                 {/* Shared With You */}
                 <div className="space-y-3 pt-2 border-t border-[#d4d8e4]">
@@ -1713,6 +1766,29 @@ export function SubmitClient({
                           ⚠ {linkCheck.message}
                         </p>
                       )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px]">
+                      <span className="font-mono-meta uppercase text-[#6d7690] mr-0.5">
+                        Quick test:
+                      </span>
+                      {[
+                        { label: "sparkcloud.studio", url: "https://sparkcloud.studio/", cat: "landing" as const },
+                        { label: "linear.app", url: "https://linear.app/", cat: "saas" as const },
+                        { label: "stripe.com", url: "https://stripe.com/", cat: "saas" as const },
+                      ].map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => {
+                            setUrl(preset.url);
+                            setSiteCategory(preset.cat);
+                            setLinkCheck({ status: "idle" });
+                          }}
+                          className="rounded-full border border-[#d4d8e4] bg-[#faf9f4] px-2.5 py-0.5 font-mono-meta text-[#394982] hover:border-[#141b33] hover:bg-[#eef1f8] transition-colors cursor-pointer"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
                     </div>
                   </div>
 

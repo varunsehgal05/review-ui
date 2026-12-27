@@ -29,7 +29,7 @@ import { InfoHintButton } from "@/components/InfoHintButton";
 import { LeaderboardPublishCard } from "@/components/LeaderboardPublishCard";
 import { ButtonSpinner } from "@/components/Spinner";
 import { TopographicWaves } from "@/components/TopographicWaves";
-import { MoreHorizontal, RotateCw } from "lucide-react";
+import { ArrowUp, MoreHorizontal, RotateCw } from "lucide-react";
 
 interface ReportViewProps {
   report: ReportData;
@@ -534,6 +534,7 @@ export function ReportView({
   // Export & More menus
   const [exportOpen, setExportOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [showBackToTop, setShowBackToTop] = useState(false);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
@@ -711,6 +712,13 @@ export function ReportView({
 
     elements.forEach((el) => observer.observe(el));
     return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const onScroll = () => setShowBackToTop(window.scrollY > 520);
+    onScroll();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
   }, []);
 
   function switchDevice(next: "desktop" | "skip" | "mobile") {
@@ -1230,7 +1238,50 @@ export function ReportView({
                 <em className="italic text-[#394982]">{report.siteNameLast}</em>
               </h1>
 
-              {/* Overall Scorecard Strip */}
+              {/* 4-Tile Core Scorecard Grid */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2">
+                <div className="rounded-[12px] border border-[#cbd0de] bg-[#fffefa] px-3 py-2.5">
+                  <div className="font-mono-meta text-[10px] uppercase text-[#4a5572]">
+                    Desktop UX
+                  </div>
+                  <div className="font-editorial text-[22px] leading-tight text-[#141b33]">
+                    {report.diagnostics.scores?.desktopScore ?? sumRubric(report, "desktop")}
+                    <span className="font-mono-meta text-[12px] text-[#4a5572]">/10</span>
+                  </div>
+                </div>
+                <div className="rounded-[12px] border border-[#cbd0de] bg-[#fffefa] px-3 py-2.5">
+                  <div className="font-mono-meta text-[10px] uppercase text-[#4a5572]">
+                    Mobile UX
+                  </div>
+                  <div className="font-editorial text-[22px] leading-tight text-[#141b33]">
+                    {report.diagnostics.scores?.mobileScore ?? sumRubric(report, "mobile")}
+                    <span className="font-mono-meta text-[12px] text-[#4a5572]">/10</span>
+                  </div>
+                </div>
+                <div className="rounded-[12px] border border-[#cbd0de] bg-[#fffefa] px-3 py-2.5">
+                  <div className="font-mono-meta text-[10px] uppercase text-[#4a5572]">
+                    AI Access
+                  </div>
+                  <div className="font-editorial text-[22px] leading-tight text-[#141b33]">
+                    {report.diagnostics.scores?.aiScore ?? report.agents.modes.rendered.score}
+                    <span className="font-mono-meta text-[12px] text-[#4a5572]">/9</span>
+                  </div>
+                </div>
+                <div className="rounded-[12px] border border-[#cbd0de] bg-[#fffefa] px-3 py-2.5">
+                  <div className="font-mono-meta text-[10px] uppercase text-[#4a5572]">
+                    LCP Speed
+                  </div>
+                  <div className="font-editorial text-[22px] leading-tight text-[#141b33]">
+                    {vitals
+                      ? vitals.lcpMs >= 1000
+                        ? `${(vitals.lcpMs / 1000).toFixed(1)}s`
+                        : `${vitals.lcpMs}ms`
+                      : `${(report.diagnostics.loadTimeMs / 1000).toFixed(1)}s`}
+                  </div>
+                </div>
+              </div>
+
+              {/* Overall Scorecard Badges */}
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <span className="rounded-full bg-[#141b33] text-[#f5d565] px-3 py-0.5 font-mono-meta text-[11px] font-semibold">
                   GRADE {report.diagnostics.scores?.grade ?? "B"}
@@ -1264,23 +1315,9 @@ export function ReportView({
                     </span>
                   );
                 })()}
-                <span className="rounded-full bg-[#eef1f8] border border-[#cbd0de] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#141b33]">
-                  Desktop {report.diagnostics.scores?.desktopScore ?? sumRubric(report, "desktop")}/10
-                </span>
-                <span className="rounded-full bg-[#eef1f8] border border-[#cbd0de] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#141b33]">
-                  Mobile {report.diagnostics.scores?.mobileScore ?? sumRubric(report, "mobile")}/10
-                </span>
-                <span className="rounded-full bg-[#eef1f8] border border-[#cbd0de] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#141b33]">
-                  AI {report.diagnostics.scores?.aiScore ?? report.agents.modes.rendered.score}/9
-                </span>
                 {typeof aiDiscovery?.webAiScore === "number" && (
                   <span className="rounded-full bg-[#eef1f8] border border-[#cbd0de] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#394982]">
                     Web AI {aiDiscovery.webAiScore}%
-                  </span>
-                )}
-                {vitals && (
-                  <span className="rounded-full bg-[#eef1f8] border border-[#cbd0de] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#4a5572]">
-                    LCP {vitals.lcpMs}ms
                   </span>
                 )}
                 {aToZAudit && (
@@ -4967,6 +5004,18 @@ export function ReportView({
           </div>
         </div>
       </dialog>
+
+      {showBackToTop && (
+        <button
+          type="button"
+          onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+          aria-label="Scroll back to top of report"
+          className="no-print fixed bottom-4 right-4 sm:bottom-5 sm:right-5 z-30 inline-flex items-center gap-1.5 rounded-full border border-[#cbd0de] bg-[#fffefa]/92 backdrop-blur-md px-3.5 py-1.5 sm:py-2 text-[11px] sm:text-[12px] font-medium text-[#141b33] shadow-lg hover:bg-[#141b33] hover:text-[#f5d565] transition-all cursor-pointer"
+        >
+          <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Top</span>
+        </button>
+      )}
     </div>
   );
 }

@@ -112,20 +112,26 @@ export function CompareClient({
         <Link href="/" className="no-underline shrink-0">
           <BrandMark />
         </Link>
-        <nav className="flex flex-wrap items-center gap-4 sm:gap-6 text-[13px] sm:text-[14px]">
-          <Link href="/leaderboard" className="hover:underline underline-offset-4 whitespace-nowrap font-medium text-[#394982]">
+        <nav className="flex flex-wrap items-center gap-2 sm:gap-4 text-[13px] sm:text-[14px]">
+          <Link href="/leaderboard" className="px-2 py-1 hover:underline underline-offset-4 whitespace-nowrap font-medium text-[#394982]">
             Leaderboard 🏆
           </Link>
-          <Link href="/explore" className="hover:underline underline-offset-4 whitespace-nowrap">
+          <Link href="/explore" className="px-2 py-1 hover:underline underline-offset-4 whitespace-nowrap">
             Explore gallery
           </Link>
-          <Link href="/submit" className="hover:underline underline-offset-4 whitespace-nowrap">
+          <span className="rounded-full bg-[#eef1f8] text-[#141b33] font-semibold px-3 py-1 whitespace-nowrap">
+            Compare ⇄
+          </span>
+          <Link
+            href="/submit"
+            className="rounded-full bg-[#141b33] text-[#f5d565] px-4 py-1.5 text-[13px] font-medium hover:bg-[#1f2a4d] no-underline whitespace-nowrap"
+          >
             Submit desk ↗
           </Link>
         </nav>
       </header>
 
-      <main className="flex-1 wrap-landing py-12 space-y-10">
+      <main className="flex-1 wrap-landing pt-10 sm:pt-14 pb-24 space-y-10">
         <div className="max-w-[760px] space-y-3">
           <p className="font-eyebrow text-[#394982]">COMPETITOR &amp; PEER BENCHMARK</p>
           <h1 className="editorial-h1 text-[44px] sm:text-[56px] text-[#141b33]">
@@ -196,8 +202,46 @@ export function CompareClient({
           </div>
         </div>
 
-        {left && right && (
-          <div className="space-y-10">
+        {left && right && (() => {
+          let aLeads = 0;
+          let bLeads = 0;
+          let tied = 0;
+          for (const row of rows) {
+            const a = getMetric(left, row.key);
+            const b = getMetric(right, row.key);
+            const aWins = row.higherBetter ? a > b : a < b;
+            const bWins = row.higherBetter ? b > a : b < a;
+            if (aWins) aLeads++;
+            else if (bWins) bLeads++;
+            else tied++;
+          }
+          return (
+          <div className="space-y-8">
+            {/* Scoreboard Winner Summary Bar */}
+            <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] px-5 py-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2 font-mono-meta text-[12px]">
+                <span className="rounded-full bg-[#141b33] text-[#f5d565] px-3 py-1 font-semibold">
+                  {left.siteTitle}: {aLeads} wins
+                </span>
+                <span className="text-[#4a5572]">vs</span>
+                <span className="rounded-full bg-[#394982] text-[#faf9f4] px-3 py-1 font-semibold">
+                  {right.siteTitle}: {bLeads} wins
+                </span>
+                {tied > 0 && (
+                  <span className="rounded-full bg-[#eef1f8] text-[#4a5572] px-3 py-1">
+                    {tied} tied
+                  </span>
+                )}
+              </div>
+              <div className="font-mono-meta text-[12px] font-medium text-[#245c4b]">
+                {aLeads === bLeads
+                  ? "Dead even across all benchmark checks"
+                  : aLeads > bLeads
+                    ? `${left.siteTitle} leads ${aLeads} of ${rows.length} checks`
+                    : `${right.siteTitle} leads ${bLeads} of ${rows.length} checks`}
+              </div>
+            </div>
+
             {/* Visual Screenshots & Thesis */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               {[
@@ -278,7 +322,8 @@ export function CompareClient({
               </table>
             </div>
           </div>
-        )}
+          );
+        })()}
       </main>
     </div>
   );

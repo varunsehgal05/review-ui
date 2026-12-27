@@ -63,25 +63,31 @@ export function ExploreClient({ reports, userEmail }: ExploreClientProps) {
           <BrandMark />
         </Link>
 
-        <nav className="flex flex-wrap items-center gap-4 sm:gap-6 text-[13px] sm:text-[14px]">
-          <Link href="/leaderboard" className="hover:underline underline-offset-4 whitespace-nowrap font-medium text-[#394982]">
+        <nav className="flex flex-wrap items-center gap-2 sm:gap-4 text-[13px] sm:text-[14px]">
+          <Link href="/leaderboard" className="px-2 py-1 hover:underline underline-offset-4 whitespace-nowrap font-medium text-[#394982]">
             Leaderboard 🏆
           </Link>
-          <Link href="/compare" className="hover:underline underline-offset-4 whitespace-nowrap">
-            Compare sites ⇄
+          <span className="rounded-full bg-[#eef1f8] text-[#141b33] font-semibold px-3 py-1 whitespace-nowrap">
+            Explore gallery
+          </span>
+          <Link href="/compare" className="px-2 py-1 hover:underline underline-offset-4 whitespace-nowrap">
+            Compare ⇄
           </Link>
           {userEmail && (
-            <Link href="/profile" className="hover:underline underline-offset-4 whitespace-nowrap">
+            <Link href="/profile" className="px-2 py-1 hover:underline underline-offset-4 whitespace-nowrap">
               My profile
             </Link>
           )}
-          <Link href="/submit" className="hover:underline underline-offset-4 whitespace-nowrap">
+          <Link
+            href="/submit"
+            className="rounded-full bg-[#141b33] text-[#f5d565] px-4 py-1.5 text-[13px] font-medium hover:bg-[#1f2a4d] no-underline whitespace-nowrap"
+          >
             {userEmail ? "Review desk ↗" : "Submit a site ↗"}
           </Link>
         </nav>
       </header>
 
-      <main className="flex-1 wrap-landing py-12 lg:py-16 space-y-10">
+      <main className="flex-1 wrap-landing pt-10 sm:pt-14 pb-24 space-y-8">
         <div className="max-w-[720px] space-y-3">
           <p className="font-eyebrow text-[#394982]">PUBLIC BENCHMARK GALLERY</p>
           <h1 className="editorial-h1 text-[46px] sm:text-[58px] text-[#141b33]">
@@ -116,6 +122,9 @@ export function ExploreClient({ reports, userEmail }: ExploreClientProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+            <span className="font-mono-meta text-[11px] text-[#4a5572] mr-1">
+              Showing {filtered.length} of {reports.length}
+            </span>
             <select
               aria-label="Sort public reviews"
               value={sortBy}
@@ -145,12 +154,26 @@ export function ExploreClient({ reports, userEmail }: ExploreClientProps) {
             <p className="text-[15px] text-[#4a5572]">
               No public reviews match that filter yet.
             </p>
-            <Link
-              href="/submit"
-              className="inline-block rounded-full bg-[#141b33] text-[#f5d565] px-5 py-2 text-[13px] font-medium"
-            >
-              Audit a site &amp; make it public ↗
-            </Link>
+            <div className="flex flex-wrap items-center justify-center gap-2.5">
+              {(category !== "all" || query.trim() !== "") && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCategory("all");
+                    setQuery("");
+                  }}
+                  className="rounded-full border border-[#cbd0de] bg-[#eef1f8] text-[#141b33] px-4 py-2 text-[13px] font-medium hover:bg-[#dfe6f5] cursor-pointer"
+                >
+                  Reset filters
+                </button>
+              )}
+              <Link
+                href="/submit"
+                className="inline-block rounded-full bg-[#141b33] text-[#f5d565] px-5 py-2 text-[13px] font-medium"
+              >
+                Audit a site &amp; make it public ↗
+              </Link>
+            </div>
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
