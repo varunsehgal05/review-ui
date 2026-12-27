@@ -16,6 +16,7 @@ import type {
 import { BrandMark } from "@/components/BrandMark";
 import { ButtonSpinner } from "@/components/Spinner";
 import { TopographicWaves } from "@/components/TopographicWaves";
+import { MoreHorizontal, RotateCw } from "lucide-react";
 
 interface ReportViewProps {
   report: ReportData;
@@ -32,9 +33,9 @@ const SECTIONS = [
   { id: "arrival", label: "First visit" },
   { id: "review", label: "Human UX" },
   { id: "agents", label: "AI access" },
-  { id: "atoz", label: "A–Z Explorer" },
-  { id: "resume", label: "Résumé & Skills" },
-  { id: "plan", label: "Next steps" },
+  { id: "atoz", label: "A–Z" },
+  { id: "resume", label: "Résumé" },
+  { id: "plan", label: "Next" },
 ] as const;
 
 function GradeBadge({ grade }: { grade: GradeLevel | null }) {
@@ -196,13 +197,15 @@ export function ReportView({
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
   const [copiedShareLink, setCopiedShareLink] = useState(false);
 
-  // Export menu
+  // Export & More menus
   const [exportOpen, setExportOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!exportOpen) return;
+    if (!exportOpen && !moreOpen) return;
     const onPointer = (e: MouseEvent) => {
       if (
         exportMenuRef.current &&
@@ -210,9 +213,18 @@ export function ReportView({
       ) {
         setExportOpen(false);
       }
+      if (
+        moreMenuRef.current &&
+        !moreMenuRef.current.contains(e.target as Node)
+      ) {
+        setMoreOpen(false);
+      }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setExportOpen(false);
+      if (e.key === "Escape") {
+        setExportOpen(false);
+        setMoreOpen(false);
+      }
     };
     document.addEventListener("mousedown", onPointer);
     document.addEventListener("keydown", onKey);
@@ -220,7 +232,7 @@ export function ReportView({
       document.removeEventListener("mousedown", onPointer);
       document.removeEventListener("keydown", onKey);
     };
-  }, [exportOpen]);
+  }, [exportOpen, moreOpen]);
 
   const [agentMode, setAgentMode] = useState<AgentModeKey>(report.agents.defaultMode);
   const [promptOpen, setPromptOpen] = useState<boolean>(false);
@@ -511,16 +523,16 @@ export function ReportView({
   return (
     <div className="min-h-screen bg-[#faf9f4] text-[#141b33]">
       {/* Sticky Top Navigation */}
-      <header className="no-print sticky top-0 z-40 h-[78px] bg-[#faf9f4]/95 backdrop-blur-xs border-b border-[#d4d8e4]">
-        <div className="wrap-editorial h-full flex items-center justify-between gap-4">
-          <div className="flex items-center gap-6 lg:gap-10 min-w-0">
+      <header className="no-print sticky top-0 z-40 bg-[#faf9f4]/95 backdrop-blur-md border-b border-[#d4d8e4]">
+        <div className="wrap-editorial h-[70px] flex items-center justify-between gap-3">
+          <div className="flex items-center gap-4 xl:gap-6 min-w-0">
             <Link href="/" className="no-underline shrink-0">
               <BrandMark compact />
             </Link>
 
             <nav
               aria-label="Report sections"
-              className="hidden md:flex items-center gap-6 text-[14px]"
+              className="hidden lg:flex items-center gap-0.5 rounded-full border border-[#dce1ee] bg-[#eef1f8]/80 p-1 whitespace-nowrap"
             >
               {SECTIONS.map((sec) => {
                 const isActive = activeSection === sec.id;
@@ -528,10 +540,10 @@ export function ReportView({
                   <a
                     key={sec.id}
                     href={`#${sec.id}`}
-                    className={`py-2 border-b-2 transition-colors ${
+                    className={`rounded-full px-3 py-1.5 text-[13px] whitespace-nowrap transition-all ${
                       isActive
-                        ? "border-[#141b33] text-[#141b33] font-medium"
-                        : "border-transparent text-[#4a5572] hover:text-[#141b33]"
+                        ? "bg-[#141b33] text-[#f5d565] font-medium shadow-xs"
+                        : "text-[#4a5572] hover:text-[#141b33] hover:bg-[#fffefa]/80"
                     }`}
                   >
                     {sec.label}
@@ -541,51 +553,21 @@ export function ReportView({
             </nav>
           </div>
 
-          <div className="flex items-center gap-2.5 sm:gap-3.5 shrink-0 text-[13px] relative">
-            {isAdmin && (
-              <Link
-                href="/admin"
-                className="hidden sm:inline-block rounded-full bg-[#e8ecf5] text-[#394982] px-3 py-1 font-mono-meta text-[11px] uppercase tracking-wider hover:bg-[#d8dfef]"
-              >
-                Admin
-              </Link>
-            )}
+          <div className="flex items-center gap-2 shrink-0 text-[13px] relative whitespace-nowrap">
             <Link
               href={`/submit?rereviewUrl=${encodeURIComponent(report.targetUrl)}&previousSlug=${encodeURIComponent(report.slug)}&auditDepth=full`}
-              className="hidden sm:inline-flex items-center gap-1 rounded-full border border-[#394982] bg-[#eef1f8] px-3 py-1 font-mono-meta text-[11px] text-[#394982] hover:bg-[#dfe6f5] transition-colors"
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-[#cbd0de] bg-[#fffefa] px-3.5 py-1.5 text-[12px] font-medium text-[#141b33] hover:bg-[#eef1f8] transition-colors whitespace-nowrap"
               title="Run a fresh Full A–Z interactive re-audit across all apps, tabs & buttons"
             >
-              <span>A–Z Re-audit ↻</span>
+              <RotateCw className="w-3.5 h-3.5 text-[#394982]" aria-hidden="true" />
+              <span>A–Z Re-audit</span>
             </Link>
-            <Link
-              href="/submit"
-              className="hidden lg:inline-block text-[#4a5572] hover:text-[#141b33] underline underline-offset-4"
-            >
-              Review another
-            </Link>
-
-            {userEmail ? (
-              <button
-                type="button"
-                onClick={() => signOut({ callbackUrl: "/submit" })}
-                className="text-[#4a5572] hover:text-[#141b33] underline underline-offset-4 cursor-pointer"
-              >
-                Sign out
-              </button>
-            ) : (
-              <Link
-                href={`/submit?callbackUrl=${encodeURIComponent(`/r/${report.slug}`)}`}
-                className="text-[#4a5572] hover:text-[#141b33] underline underline-offset-4"
-              >
-                Sign in
-              </Link>
-            )}
 
             {isOwner && !report.isPublicSample ? (
               <button
                 type="button"
                 onClick={() => shareDialogRef.current?.showModal()}
-                className="rounded-full bg-[#141b33] text-[#f5d565] px-4 py-1.5 font-medium hover:bg-[#1f2a4d] transition-colors cursor-pointer"
+                className="btn-interactive rounded-full bg-[#141b33] text-[#f5d565] px-4 py-1.5 text-[13px] font-medium hover:bg-[#1f2a4d] cursor-pointer whitespace-nowrap"
               >
                 Share ↗
               </button>
@@ -593,9 +575,9 @@ export function ReportView({
               <button
                 type="button"
                 onClick={handleCopyShareUrl}
-                className="rounded-full border border-[#cbd0de] px-3.5 py-1.5 font-medium text-[#141b33] hover:bg-[#eef1f8] transition-colors cursor-pointer"
+                className="btn-interactive rounded-full border border-[#cbd0de] bg-[#fffefa] px-3.5 py-1.5 text-[13px] font-medium text-[#141b33] hover:bg-[#eef1f8] cursor-pointer whitespace-nowrap"
               >
-                {copiedShareLink ? "Copied link" : "Copy link"}
+                {copiedShareLink ? "Copied ✓" : "Copy link"}
               </button>
             )}
 
@@ -603,8 +585,11 @@ export function ReportView({
             <div className="relative" ref={exportMenuRef}>
               <button
                 type="button"
-                onClick={() => setExportOpen((v) => !v)}
-                className="rounded-full border border-[#141b33] px-4 py-1.5 font-medium text-[#141b33] hover:bg-[#eef1f8] transition-colors cursor-pointer"
+                onClick={() => {
+                  setMoreOpen(false);
+                  setExportOpen((v) => !v);
+                }}
+                className="btn-interactive rounded-full border border-[#141b33] bg-[#fffefa] px-3.5 py-1.5 text-[13px] font-medium text-[#141b33] hover:bg-[#eef1f8] cursor-pointer whitespace-nowrap"
               >
                 {exportStatus || "Export ▾"}
               </button>
@@ -693,8 +678,103 @@ export function ReportView({
                 </div>
               )}
             </div>
+
+            {/* Secondary navigation / account menu */}
+            <div className="relative" ref={moreMenuRef}>
+              <button
+                type="button"
+                aria-label="Account and navigation menu"
+                aria-expanded={moreOpen}
+                onClick={() => {
+                  setExportOpen(false);
+                  setMoreOpen((v) => !v);
+                }}
+                className="inline-flex items-center justify-center w-8 h-8 rounded-full border border-[#cbd0de] bg-[#fffefa] text-[#4a5572] hover:text-[#141b33] hover:bg-[#eef1f8] transition-colors cursor-pointer"
+              >
+                <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
+              </button>
+              {moreOpen && (
+                <div className="absolute right-0 mt-2 w-52 rounded-[12px] border border-[#cbd0de] bg-[#fffefa] shadow-xl py-1.5 z-50 text-[13px]">
+                  <Link
+                    href="/submit"
+                    onClick={() => setMoreOpen(false)}
+                    className="block px-4 py-2 text-[#141b33] hover:bg-[#eef1f8] no-underline"
+                  >
+                    Review another site ↗
+                  </Link>
+                  <Link
+                    href="/explore"
+                    onClick={() => setMoreOpen(false)}
+                    className="block px-4 py-2 text-[#141b33] hover:bg-[#eef1f8] no-underline"
+                  >
+                    Explore gallery
+                  </Link>
+                  <Link
+                    href={`/submit?rereviewUrl=${encodeURIComponent(report.targetUrl)}&previousSlug=${encodeURIComponent(report.slug)}&auditDepth=full`}
+                    onClick={() => setMoreOpen(false)}
+                    className="sm:hidden block px-4 py-2 text-[#394982] hover:bg-[#eef1f8] no-underline"
+                  >
+                    A–Z Re-audit ↻
+                  </Link>
+                  {isAdmin && (
+                    <Link
+                      href="/admin"
+                      onClick={() => setMoreOpen(false)}
+                      className="block px-4 py-2 text-[#394982] font-medium hover:bg-[#eef1f8] no-underline"
+                    >
+                      Admin desk
+                    </Link>
+                  )}
+                  <div className="border-t border-[#e5e8f1] mt-1 pt-1">
+                    {userEmail ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          void signOut({ callbackUrl: "/submit" });
+                        }}
+                        className="w-full text-left px-4 py-2 text-[#4a5572] hover:text-[#141b33] hover:bg-[#eef1f8] cursor-pointer"
+                      >
+                        Sign out ({userEmail.split("@")[0]})
+                      </button>
+                    ) : (
+                      <Link
+                        href={`/submit?callbackUrl=${encodeURIComponent(`/r/${report.slug}`)}`}
+                        onClick={() => setMoreOpen(false)}
+                        className="block px-4 py-2 text-[#394982] font-medium hover:bg-[#eef1f8] no-underline"
+                      >
+                        Sign in ↗
+                      </Link>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
+
+        {/* Mobile & Tablet single-line scrollable section pills */}
+        <nav
+          aria-label="Report sections mobile"
+          className="lg:hidden border-t border-[#e5e8f1] bg-[#faf9f4] px-4 py-2 flex items-center gap-1.5 overflow-x-auto whitespace-nowrap"
+        >
+          {SECTIONS.map((sec) => {
+            const isActive = activeSection === sec.id;
+            return (
+              <a
+                key={sec.id}
+                href={`#${sec.id}`}
+                className={`rounded-full px-3 py-1 text-[12px] whitespace-nowrap transition-colors ${
+                  isActive
+                    ? "bg-[#141b33] text-[#f5d565] font-medium"
+                    : "bg-[#eef1f8] text-[#4a5572] hover:text-[#141b33]"
+                }`}
+              >
+                {sec.label}
+              </a>
+            );
+          })}
+        </nav>
       </header>
 
       <main>
