@@ -715,6 +715,8 @@ app.get("/health", (_req, res) => {
   });
 });
 
+let renderAuditLock = Promise.resolve();
+
 app.post("/audit", async (req, res) => {
   if (WORKER_SECRET) {
     const incoming = req.headers["x-worker-secret"];
@@ -722,6 +724,18 @@ app.post("/audit", async (req, res) => {
       return res.status(401).json({ error: "Unauthorized worker call." });
     }
   }
+
+  // Serialize headless Chromium audits on 512MB Render containers so concurrent requests never OOM
+  const releaseLock = await new Promise((resolve) => {
+    const prev = renderAuditLock;
+    let rel;
+    renderAuditLock = new Promise((r) => {
+      rel = r;
+    });
+    prev.then(() => resolve(rel), () => resolve(rel));
+  });
+
+  try {
 
   const { url, category = "other", focusQuestion = "", auditDepth = "full", authConfig, resumeInput } = req.body || {};
   let normalizedUrl;
@@ -777,6 +791,7 @@ app.post("/audit", async (req, res) => {
   let browser;
 
   try {
+    const isRenderEnv = Boolean(process.env.RENDER);
     browser = await chromium.launch({
       headless: true,
       args: [
@@ -787,7 +802,11 @@ app.post("/audit", async (req, res) => {
         "--disable-features=IsolateOrigins,site-per-process",
         "--renderer-process-limit=1",
         "--disable-extensions",
-        "--js-flags=--max-old-space-size=192",
+        "--mute-audio",
+        "--no-first-run",
+        "--disable-background-networking",
+        "--disable-sync",
+        "--js-flags=--max-old-space-size=160",
       ],
     });
     const noJsContext = await browser.newContext({
@@ -1060,10 +1079,19 @@ app.post("/audit", async (req, res) => {
     images.desktop3 = await captureViewportJpeg(78);
     await page.waitForLoadState("networkidle", { timeout: 2200 }).catch(() => {});
     const loadTimeMs = Date.now() - startTime;
-    images.desktop10 = await captureViewportJpeg(82);
-    images.desktopfull = await page
-      .screenshot({ type: "jpeg", quality: 70, fullPage: true, animations: "disabled", timeout: 4500 })
-      .catch(() => images.desktop10);
+    images.desktop10 = await captureViewportJpeg(isRenderEnv ? 72 : 82);
+    const bodyScrollH = await page.evaluate(() => document.body?.scrollHeight || 900).catch(() => 900);
+    if (bodyScrollH > 1050 && !isRenderEnv) {
+      images.desktopfull = await page
+        .screenshot({ type: "jpeg", quality: 65, fullPage: true, animations: "disabled", timeout: 4000 })
+        .catch(() => images.desktop10);
+    } else if (bodyScrollH > 1050 && bodyScrollH <= 2600) {
+      images.desktopfull = await page
+        .screenshot({ type: "jpeg", quality: 52, fullPage: true, animations: "disabled", timeout: 3000 })
+        .catch(() => images.desktop10);
+    } else {
+      images.desktopfull = images.desktop10;
+    }
 
     const loadingScreenReview = (() => {
       if (!detectedLoadingScreen) {
@@ -1322,7 +1350,8 @@ app.post("/audit", async (req, res) => {
     await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
     await page.waitForTimeout(250);
 
-    for (let waitPass = 0; waitPass < 14; waitPass++) {
+    const settleMaxPasses = detectedLoadingScreen ? (isRenderEnv ? 3 : 4) : isRenderEnv ? 6 : 12;
+    for (let waitPass = 0; waitPass < settleMaxPasses; waitPass++) {
       const settled = await page
         .evaluate(() => {
           const animated = Array.from(
@@ -1534,8 +1563,8 @@ app.post("/audit", async (req, res) => {
     let downloadedPdfText = "";
     let downloadedPdfUrl = "";
     let resumeModalText = "";
-    const aToZDeadline = Date.now() + (isFullAtoZ ? 17000 : 8500);
-    const maxAtoZScreenshots = isFullAtoZ ? 12 : 6;
+    const aToZDeadline = Date.now() + (isFullAtoZ ? (isRenderEnv ? 12000 : 17000) : 7500);
+    const maxAtoZScreenshots = isFullAtoZ ? (isRenderEnv ? 9 : 12) : 6;
 
     const installExternalSpy = async () => {
       await page
@@ -2281,7 +2310,7 @@ app.post("/audit", async (req, res) => {
     // Phase C: Dedicated Projects & Inside-Project Deep Audit
     const auditedProjects = [];
     let insideScreensAudited = 0;
-    const projectAuditDeadline = Date.now() + (isFullAtoZ ? 12000 : 6500);
+    const projectAuditDeadline = Date.now() + (isFullAtoZ ? (isRenderEnv ? 9000 : 12000) : 5500);
     try {
       const hasHubControlNow = await page
         .evaluate(() =>
@@ -3034,17 +3063,19 @@ app.post("/audit", async (req, res) => {
     let axeDesktopViolations = 0;
     const axeSummary = [];
     const axeNodeSamples = [];
-    try {
-      const axeD = await new AxeBuilder({ page }).analyze();
-      axeDesktopViolations = axeD.violations.length;
-      for (const v of axeD.violations.slice(0, 6)) {
-        axeSummary.push({ id: v.id, impact: v.impact || "moderate", description: v.help, nodes: v.nodes.length });
-        const fn = v.nodes[0];
-        if (fn && axeNodeSamples.length < 4) {
-          axeNodeSamples.push({ ruleId: v.id, target: String(fn.target?.[0] ?? ""), html: String(fn.html ?? "").slice(0, 140) });
+    if (!isRenderEnv || Date.now() - startTime < 56000) {
+      try {
+        const axeD = await new AxeBuilder({ page }).analyze();
+        axeDesktopViolations = axeD.violations.length;
+        for (const v of axeD.violations.slice(0, 6)) {
+          axeSummary.push({ id: v.id, impact: v.impact || "moderate", description: v.help, nodes: v.nodes.length });
+          const fn = v.nodes[0];
+          if (fn && axeNodeSamples.length < 4) {
+            axeNodeSamples.push({ ruleId: v.id, target: String(fn.target?.[0] ?? ""), html: String(fn.html ?? "").slice(0, 140) });
+          }
         }
-      }
-    } catch {}
+      } catch {}
+    }
     await desktopCdp?.detach().catch(() => {});
     await page.goto("about:blank").catch(() => {});
     await desktopContext.close();
@@ -3317,6 +3348,9 @@ app.post("/audit", async (req, res) => {
     res.status(500).json({ error: error instanceof Error ? error.message : "Worker audit error" });
   } finally {
     await browser?.close().catch(() => {});
+  }
+  } finally {
+    releaseLock();
   }
 });
 
