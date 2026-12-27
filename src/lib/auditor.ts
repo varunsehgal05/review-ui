@@ -1184,20 +1184,20 @@ export async function runPlaywrightAudit(
     });
 
     // Capture 1s frame & early text hydration check
-    await page.waitForTimeout(700);
-    images.desktop1 = await page.screenshot({ type: "jpeg", quality: 82 });
+    await page.waitForTimeout(350);
+    images.desktop1 = await page.screenshot({ type: "jpeg", quality: 80 });
     const earlyTextLength = await page
       .evaluate(() => (document.body?.innerText || "").trim().length)
       .catch(() => 0);
 
     // Capture 3s frame
-    await page.waitForTimeout(1300);
-    images.desktop3 = await page.screenshot({ type: "jpeg", quality: 82 });
+    await page.waitForTimeout(650);
+    images.desktop3 = await page.screenshot({ type: "jpeg", quality: 80 });
 
     // Wait for network idle / fonts for settled hero (10s slot)
-    await page.waitForLoadState("networkidle", { timeout: 6000 }).catch(() => {});
+    await page.waitForLoadState("networkidle", { timeout: 2200 }).catch(() => {});
     const loadTimeMs = Date.now() - startTime;
-    images.desktop10 = await page.screenshot({ type: "jpeg", quality: 85 });
+    images.desktop10 = await page.screenshot({ type: "jpeg", quality: 84 });
     await onPreview?.(images.desktop10);
 
     // Check post-login landing state before interactive clicks mutate the URL
@@ -1615,7 +1615,7 @@ export async function runPlaywrightAudit(
     const externalQueue = allDiscovered.filter((i) => i.kind === "external").slice(0, isFullAtoZ ? 5 : 2);
     const utilityQueue = allDiscovered.filter((i) => i.isUtility && !i.isResume && !i.isPrimaryMode);
 
-    const maxItems = isFullAtoZ ? 28 : 11;
+    const maxItems = isFullAtoZ ? 18 : 8;
     const orderedQueue: typeof allDiscovered = [
       ...resumeControls.slice(0, 1),
       ...dockAppsPrimary,
@@ -1655,8 +1655,8 @@ export async function runPlaywrightAudit(
     let downloadedPdfText = "";
     let downloadedPdfUrl = "";
     let resumeModalText = "";
-    const aToZDeadline = Date.now() + (isFullAtoZ ? 76000 : 14000);
-    const maxAtoZScreenshots = isFullAtoZ ? 24 : 6;
+    const aToZDeadline = Date.now() + (isFullAtoZ ? 24000 : 8500);
+    const maxAtoZScreenshots = isFullAtoZ ? 16 : 5;
     let aToZScreenshotIdx = 0;
     let lastScreenshotSig = "";
     const seenWindowSigs = new Set<string>();
@@ -1669,9 +1669,9 @@ export async function runPlaywrightAudit(
       try {
         const shotBuf = await page.screenshot({
           type: "jpeg",
-          quality: 52,
+          quality: 46,
           animations: "disabled",
-          timeout: 8000,
+          timeout: 4500,
         });
         const key = `atoz_${aToZScreenshotIdx++}`;
         images[key] = shotBuf;
@@ -1728,9 +1728,9 @@ export async function runPlaywrightAudit(
       }
 
       if (page.url() !== normalizedUrl) {
-        await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 12000 }).catch(() => {});
-        await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
-        await page.waitForTimeout(450);
+        await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 9000 }).catch(() => {});
+        await page.waitForLoadState("networkidle", { timeout: 1500 }).catch(() => {});
+        await page.waitForTimeout(180);
         await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" })).catch(() => {});
         for (let wp = 0; wp < 5; wp++) {
           const ok = await page
@@ -1849,10 +1849,10 @@ export async function runPlaywrightAudit(
         }
       }
 
-      await page.waitForTimeout(item.isPrimaryMode ? 550 : item.isDockApp ? 460 : 280);
+      await page.waitForTimeout(item.isPrimaryMode ? 320 : item.isDockApp ? 190 : 110);
       if (page.url() !== beforeSnap.url) {
-        await page.waitForLoadState("networkidle", { timeout: 5500 }).catch(() => {});
-        await page.waitForTimeout(750);
+        await page.waitForLoadState("networkidle", { timeout: 1800 }).catch(() => {});
+        await page.waitForTimeout(200);
       }
       const latencyMs = Math.max(15, Date.now() - clickT0);
       const popupPage = await Promise.race([
@@ -2762,11 +2762,11 @@ export async function runPlaywrightAudit(
     });
     const cdp = await mobileContext.newCDPSession(mobilePage).catch(() => null);
     if (cdp) {
-      await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 }).catch(() => {});
+      await cdp.send("Emulation.setCPUThrottlingRate", { rate: 2 }).catch(() => {});
     }
     const mobileStart = Date.now();
-    await mobilePage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
-    await mobilePage.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
+    await mobilePage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 20000 });
+    await mobilePage.waitForLoadState("networkidle", { timeout: 2000 }).catch(() => {});
     const mobileElapsedMs = Date.now() - mobileStart;
     const throttledMobileLcpMs = await mobilePage
       .evaluate((fallbackMs) => {

@@ -173,6 +173,7 @@ export async function POST(request: Request) {
       siteCategory,
       reviewLevel,
       auditDepth,
+      estimatedDurationSec: auditDepth === "full" ? 55 : 28,
       resumeUrl,
       authenticatedVisit: Boolean(sanitizedAuth),
       targetRole: targetRole || "General visitor",

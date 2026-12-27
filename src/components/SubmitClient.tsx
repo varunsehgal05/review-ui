@@ -181,6 +181,18 @@ export function SubmitClient({
     );
     return running?.id ?? null;
   });
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  const hasRunningReview = requests.some(
+    (r) => r.status === "New" || r.status === "Reviewing"
+  );
+
+  useEffect(() => {
+    if (!hasRunningReview) return;
+    setNowMs(Date.now());
+    const secTimer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(secTimer);
+  }, [hasRunningReview]);
 
   // Magic token auto-complete
   useEffect(() => {
@@ -686,6 +698,42 @@ export function SubmitClient({
 
   const activeJob = requests.find((r) => r.id === activeRequestId);
 
+  function formatDuration(sec: number): string {
+    const clamped = Math.max(0, Math.round(sec));
+    const mins = Math.floor(clamped / 60);
+    const rem = clamped % 60;
+    return mins > 0 ? `${mins}m ${String(rem).padStart(2, "0")}s` : `${rem}s`;
+  }
+
+  function getReviewTiming(req: ReviewRequestRecord) {
+    const createdMs = new Date(req.createdAt).getTime();
+    const elapsedSec = Math.max(
+      0,
+      Math.floor(((Number.isFinite(createdMs) ? nowMs - createdMs : 0)) / 1000)
+    );
+    const estTotalSec =
+      req.estimatedDurationSec ?? (req.auditDepth === "standard" ? 28 : 55);
+    const stageLower = (req.progressStage || "").toLowerCase();
+
+    let remainingLabel: string;
+    let pct: number;
+    if (stageLower.includes("synthesizing")) {
+      remainingLabel = "~5s remaining";
+      pct = 90;
+    } else if (stageLower.includes("saving captured screenshots")) {
+      remainingLabel = "~10s remaining";
+      pct = 78;
+    } else if (elapsedSec < estTotalSec) {
+      const rem = Math.max(5, estTotalSec - elapsedSec);
+      remainingLabel = `~${formatDuration(rem)} remaining`;
+      pct = Math.min(86, Math.max(10, Math.round((elapsedSec / estTotalSec) * 84)));
+    } else {
+      remainingLabel = "Wrapping up final checks (~10s)";
+      pct = 92;
+    }
+    return { elapsedSec, estTotalSec, remainingLabel, pct };
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-[#faf9f4] text-[#141b33]">
       <header className="wrap-landing py-4 sm:py-[23px] border-b border-[#cbd0de] flex flex-wrap items-center justify-between gap-3 sm:gap-4">
@@ -1057,48 +1105,78 @@ export function SubmitClient({
                   </p>
                 </div>
 
-                {activeJob && (
-                  <div
-                    role="status"
-                    aria-live="polite"
-                    className="animate-fade-rise rounded-[14px] border border-[#394982] bg-[#e8ecf5] p-5 space-y-4 overflow-hidden"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-2 font-eyebrow text-[#394982]">
-                        <ButtonSpinner className="w-3.5 h-3.5 text-[#394982]" />
-                        <span>LIVE AUDIT · {activeJob.status}</span>
-                      </span>
-                      <span className="inline-block w-2.5 h-2.5 rounded-full bg-[#e36d43] animate-pulse" />
-                    </div>
-                    <div className="h-1.5 w-full rounded-full bg-[#d4d8e4] overflow-hidden">
-                      <div className="h-full w-2/5 rounded-full bg-[#141b33] animate-progress-sweep" />
-                    </div>
-                    <div className="font-editorial text-[22px] text-[#141b33] break-all">
-                      {activeJob.url}
-                    </div>
-
-                    {activeJob.previewImageUrl && (
-                      <div className="rounded-[10px] overflow-hidden border border-[#cbd0de] bg-[#fffefa]">
-                        <img
-                          src={activeJob.previewImageUrl}
-                          alt="Live captured preview"
-                          className="w-full h-32 object-cover"
-                        />
+                {activeJob && (() => {
+                  const timing = getReviewTiming(activeJob);
+                  return (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      className="animate-fade-rise rounded-[14px] border border-[#394982] bg-[#e8ecf5] p-5 space-y-4 overflow-hidden"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-2 font-eyebrow text-[#394982]">
+                          <ButtonSpinner className="w-3.5 h-3.5 text-[#394982]" />
+                          <span>LIVE AUDIT · {activeJob.status}</span>
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="rounded-full bg-[#141b33] text-[#f5d565] px-2.5 py-0.5 font-mono-meta text-[11px] font-medium">
+                            {timing.remainingLabel}
+                          </span>
+                          <span className="inline-block w-2.5 h-2.5 rounded-full bg-[#e36d43] animate-pulse" />
+                        </div>
                       </div>
-                    )}
 
-                    <ul className="space-y-1.5 font-mono-meta text-[12px]">
-                      {(activeJob.completedStages ?? []).map((st) => (
-                        <li key={st} className="text-[#245c4b]">
-                          ✓ {st}
+                      <div className="space-y-1.5">
+                        <div className="relative h-2 w-full rounded-full bg-[#d4d8e4] overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-[#141b33] transition-all duration-700"
+                            style={{ width: `${timing.pct}%` }}
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 font-mono-meta text-[11px] text-[#4a5572]">
+                          <span>Elapsed: {formatDuration(timing.elapsedSec)}</span>
+                          <span>
+                            Est. total: ~{formatDuration(timing.estTotalSec)} (
+                            {activeJob.auditDepth === "standard" ? "Quick scan" : "Full A–Z"})
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="font-editorial text-[22px] text-[#141b33] break-all">
+                        {activeJob.url}
+                      </div>
+
+                      {activeJob.previewImageUrl && (
+                        <div className="rounded-[10px] overflow-hidden border border-[#cbd0de] bg-[#fffefa]">
+                          <img
+                            src={activeJob.previewImageUrl}
+                            alt="Live captured preview"
+                            className="w-full h-32 object-cover"
+                          />
+                        </div>
+                      )}
+
+                      <ul className="space-y-1.5 font-mono-meta text-[12px]">
+                        {(activeJob.completedStages ?? []).map((st) => (
+                          <li key={st} className="text-[#245c4b]">
+                            ✓ {st}
+                          </li>
+                        ))}
+                        <li className="text-[#141b33] font-semibold">
+                          ● {activeJob.progressStage}…
                         </li>
-                      ))}
-                      <li className="text-[#141b33] font-semibold">
-                        ● {activeJob.progressStage}…
-                      </li>
-                    </ul>
-                  </div>
-                )}
+                      </ul>
+
+                      <div className="rounded-[10px] border border-[#b9c3dc] bg-[#fffefa]/90 px-3.5 py-2.5 text-[12px] text-[#333d58] leading-relaxed">
+                        <strong className="text-[#141b33]">Runs in background:</strong> You can
+                        safely close this page anytime — the audit will keep finishing on our
+                        servers and we’ll email the report link to{" "}
+                        <span className="font-mono-meta text-[#394982]">{userEmail}</span> once
+                        done.
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Your Review History */}
                 {requests.length > 0 && (
@@ -1126,7 +1204,7 @@ export function SubmitClient({
                                   ? "Review complete"
                                   : req.status === "Failed"
                                     ? req.errorMessage || "Failed"
-                                    : req.progressStage}
+                                    : `${req.progressStage} · ${getReviewTiming(req).remainingLabel}`}
                               </div>
                             </div>
 

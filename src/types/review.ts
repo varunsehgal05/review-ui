@@ -465,6 +465,7 @@ export interface ReviewRequestRecord {
   siteCategory: SiteCategory;
   reviewLevel?: ReviewLevel;
   auditDepth?: "standard" | "full";
+  estimatedDurationSec?: number;
   resumeUrl?: string;
   authenticatedVisit?: boolean;
   targetRole: string;

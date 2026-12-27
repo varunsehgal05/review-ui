@@ -41,7 +41,7 @@ async function tryRenderWorkerAudit(
         ...(authConfig ? { authConfig } : {}),
         ...(resumeInput?.resumeUrl || resumeInput?.resumeText ? { resumeInput } : {}),
       }),
-      signal: AbortSignal.timeout(185000),
+      signal: AbortSignal.timeout(125000),
     });
     if (!res.ok) return null;
 
@@ -136,8 +136,8 @@ export async function runReviewPipeline(
 
     const imageUrls: Record<string, string> = {};
     const imageEntries = Object.entries(artifacts.images);
-    for (let i = 0; i < imageEntries.length; i += 5) {
-      const batch = imageEntries.slice(i, i + 5);
+    for (let i = 0; i < imageEntries.length; i += 12) {
+      const batch = imageEntries.slice(i, i + 12);
       await Promise.all(
         batch.map(async ([key, buffer]) => {
           if (key === "desktop10" && earlyHeroUrl) {
@@ -206,7 +206,7 @@ export async function runReviewPipeline(
           : []),
       ];
 
-      await sendNotificationEmail({
+      const emailPayload = {
         to: record.ownerEmail,
         subject: `SiteScope review ready: ${report.siteTitle}${s ? ` (Grade ${s.grade})` : ""}`,
         text: `Your dual-lens review for ${report.targetUrl} is complete.\n${s ? `Scores: Grade ${s.grade} · Desktop ${s.desktopScore}/10 · Mobile ${s.mobileScore}/10 · AI ${s.aiScore}/9\n` : ""}\nOpen report: ${reportUrl}`,
@@ -221,7 +221,15 @@ export async function runReviewPipeline(
           ctaLabel: "Open full report →",
           ctaUrl: reportUrl,
         }),
-      }).catch(() => {});
+      };
+
+      const firstAttempt = await sendNotificationEmail(emailPayload).catch(() => ({
+        sent: false,
+      }));
+      if (!firstAttempt.sent) {
+        await new Promise((r) => setTimeout(r, 1200));
+        await sendNotificationEmail(emailPayload).catch(() => {});
+      }
     }
 
     return report;
@@ -239,7 +247,7 @@ export async function runReviewPipeline(
 
     if (hasEmailDelivery()) {
       const baseUrl = getPublicAppUrl();
-      await sendNotificationEmail({
+      const failPayload = {
         to: record.ownerEmail,
         subject: `SiteScope review failed: ${record.url}`,
         text: `We ran into an issue auditing ${record.url}:\n\n${message}\n\nTry again on Submit Desk: ${baseUrl}/submit`,
@@ -256,7 +264,14 @@ export async function runReviewPipeline(
           ctaLabel: "Retry on Submit Desk →",
           ctaUrl: `${baseUrl}/submit`,
         }),
-      }).catch(() => {});
+      };
+      const firstAttempt = await sendNotificationEmail(failPayload).catch(() => ({
+        sent: false,
+      }));
+      if (!firstAttempt.sent) {
+        await new Promise((r) => setTimeout(r, 1200));
+        await sendNotificationEmail(failPayload).catch(() => {});
+      }
     }
 
     return null;

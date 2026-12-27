@@ -938,16 +938,16 @@ app.post("/audit", async (req, res) => {
       iframeBlocked = true;
       iframeBlockReason = `CSP frame-ancestors ${faMatch[1].trim().slice(0, 60)}`;
     }
-    await page.waitForTimeout(700);
-    images.desktop1 = await page.screenshot({ type: "jpeg", quality: 82 });
+    await page.waitForTimeout(350);
+    images.desktop1 = await page.screenshot({ type: "jpeg", quality: 80 });
     const earlyTextLength = await page.evaluate(() => (document.body?.innerText || "").trim().length).catch(() => 0);
 
-    await page.waitForTimeout(1200);
-    images.desktop3 = await page.screenshot({ type: "jpeg", quality: 82 });
-    await page.waitForLoadState("networkidle", { timeout: 6000 }).catch(() => {});
+    await page.waitForTimeout(650);
+    images.desktop3 = await page.screenshot({ type: "jpeg", quality: 80 });
+    await page.waitForLoadState("networkidle", { timeout: 2200 }).catch(() => {});
     const loadTimeMs = Date.now() - startTime;
-    images.desktop10 = await page.screenshot({ type: "jpeg", quality: 85 });
-    images.desktopfull = await page.screenshot({ type: "jpeg", quality: 72, fullPage: true }).catch(() => images.desktop10);
+    images.desktop10 = await page.screenshot({ type: "jpeg", quality: 84 });
+    images.desktopfull = await page.screenshot({ type: "jpeg", quality: 70, fullPage: true }).catch(() => images.desktop10);
 
     const postAuthLanding = hasAuthSession
       ? await page
@@ -1285,7 +1285,7 @@ app.post("/audit", async (req, res) => {
     const externalQueue = allDiscovered.filter((i) => i.kind === "external").slice(0, isFullAtoZ ? 5 : 2);
     const utilityQueue = allDiscovered.filter((i) => i.isUtility && !i.isResume && !i.isPrimaryMode);
 
-    const maxItems = isFullAtoZ ? 28 : 11;
+    const maxItems = isFullAtoZ ? 18 : 8;
     const orderedQueue = [
       ...resumeControls.slice(0, 1),
       ...dockAppsPrimary,
@@ -1325,8 +1325,8 @@ app.post("/audit", async (req, res) => {
     let downloadedPdfText = "";
     let downloadedPdfUrl = "";
     let resumeModalText = "";
-    const aToZDeadline = Date.now() + (isFullAtoZ ? 76000 : 14000);
-    const maxAtoZScreenshots = isFullAtoZ ? 24 : 6;
+    const aToZDeadline = Date.now() + (isFullAtoZ ? 24000 : 8500);
+    const maxAtoZScreenshots = isFullAtoZ ? 16 : 5;
     let aToZScreenshotIdx = 0;
     let lastScreenshotSig = "";
     const seenWindowSigs = new Set();
@@ -1339,9 +1339,9 @@ app.post("/audit", async (req, res) => {
       try {
         const shotBuf = await page.screenshot({
           type: "jpeg",
-          quality: 52,
+          quality: 46,
           animations: "disabled",
-          timeout: 8000,
+          timeout: 4500,
         });
         const key = `atoz_${aToZScreenshotIdx++}`;
         images[key] = shotBuf;
@@ -1398,9 +1398,9 @@ app.post("/audit", async (req, res) => {
       }
 
       if (page.url() !== normalizedUrl) {
-        await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 12000 }).catch(() => {});
-        await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
-        await page.waitForTimeout(450);
+        await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 9000 }).catch(() => {});
+        await page.waitForLoadState("networkidle", { timeout: 1500 }).catch(() => {});
+        await page.waitForTimeout(180);
         await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" })).catch(() => {});
         for (let wp = 0; wp < 5; wp++) {
           const ok = await page
@@ -1505,10 +1505,10 @@ app.post("/audit", async (req, res) => {
         }
       }
 
-      await page.waitForTimeout(item.isPrimaryMode ? 550 : item.isDockApp ? 460 : 280);
+      await page.waitForTimeout(item.isPrimaryMode ? 320 : item.isDockApp ? 190 : 110);
       if (page.url() !== beforeSnap.url) {
-        await page.waitForLoadState("networkidle", { timeout: 5500 }).catch(() => {});
-        await page.waitForTimeout(750);
+        await page.waitForLoadState("networkidle", { timeout: 1800 }).catch(() => {});
+        await page.waitForTimeout(200);
       }
       const latencyMs = Math.max(15, Date.now() - clickT0);
       const popupPage = await Promise.race([
@@ -1848,8 +1848,8 @@ app.post("/audit", async (req, res) => {
           if (!(await subLoc.isVisible().catch(() => false))) continue;
           const subPreUrl = page.url();
           const subT0 = Date.now();
-          await subLoc.click({ timeout: 1400 }).catch(() => {});
-          await page.waitForTimeout(240);
+          await subLoc.click({ timeout: 1000 }).catch(() => {});
+          await page.waitForTimeout(140);
           const subPostSnap = await page
             .evaluate(() => {
               const txt = (document.body?.innerText || "").replace(/\s+/g, " ").trim();
@@ -2241,10 +2241,10 @@ app.post("/audit", async (req, res) => {
       } catch {}
     });
     const cdp = await mobileContext.newCDPSession(mobilePage).catch(() => null);
-    if (cdp) await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 }).catch(() => {});
+    if (cdp) await cdp.send("Emulation.setCPUThrottlingRate", { rate: 2 }).catch(() => {});
     const mobileStart = Date.now();
-    await mobilePage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 25000 });
-    await mobilePage.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
+    await mobilePage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 20000 });
+    await mobilePage.waitForLoadState("networkidle", { timeout: 2000 }).catch(() => {});
     const mobileElapsedMs = Date.now() - mobileStart;
     const throttledMobileLcpMs = await mobilePage.evaluate((fb) => {
       const fcp = performance.getEntriesByType("paint").find((p) => p.name === "first-contentful-paint");
