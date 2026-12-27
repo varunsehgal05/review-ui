@@ -27,6 +27,7 @@
     scroll-behavior: smooth;
     background-color: var(--paper);
     color: var(--ink);
+    overflow-x: clip;
   }
 
   body {
@@ -36,6 +37,7 @@
     font-size: 16px;
     line-height: 1.55;
     -webkit-font-smoothing: antialiased;
+    overflow-x: clip;
   }
 
   :focus-visible {
@@ -80,15 +82,50 @@
 }
 
 .wrap-editorial {
-  width: min(89%, 1310px);
+  width: 100%;
+  max-width: 1310px;
+  padding-left: 1rem;
+  padding-right: 1rem;
   margin-left: auto;
   margin-right: auto;
 }
 
 .wrap-landing {
-  width: min(90%, 1280px);
+  width: 100%;
+  max-width: 1280px;
+  padding-left: 1rem;
+  padding-right: 1rem;
   margin-left: auto;
   margin-right: auto;
+}
+
+@media (min-width: 640px) {
+  .wrap-editorial,
+  .wrap-landing {
+    padding-left: 2rem;
+    padding-right: 2rem;
+  }
+}
+
+@media (min-width: 1024px) {
+  .wrap-editorial {
+    width: min(89%, 1310px);
+    padding-left: 0;
+    padding-right: 0;
+  }
+  .wrap-landing {
+    width: min(90%, 1280px);
+    padding-left: 0;
+    padding-right: 0;
+  }
+}
+
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
 }
 
 @keyframes scopePulse {

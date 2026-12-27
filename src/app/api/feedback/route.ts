@@ -8,7 +8,15 @@ import {
   sendNotificationEmail,
 } from "@/lib/mailer";
 import {
+  checkDistributedRateLimit,
+  getClientIp,
+  hasDangerousObjectKey,
+  verifyImageMagicBytes,
+  verifySameOrigin,
+} from "@/lib/security";
+import {
   generateId,
+  getRedisClient,
   listAllFeedback,
   saveFeedback,
   saveFeedbackImage,
@@ -32,18 +40,6 @@ const ALLOWED_IMAGE_TYPES = new Set([
 ]);
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 
-const ipRate = new Map<string, number[]>();
-
-function allowFeedbackFromIp(ip: string): boolean {
-  const now = Date.now();
-  const windowMs = 60 * 60 * 1000;
-  const hits = (ipRate.get(ip) ?? []).filter((t) => now - t < windowMs);
-  if (hits.length >= 20) return false;
-  hits.push(now);
-  ipRate.set(ip, hits);
-  return true;
-}
-
 export async function GET() {
   const session = await auth();
   const email = session?.user?.email;
@@ -63,9 +59,17 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  const ip =
-    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
-  if (!allowFeedbackFromIp(ip)) {
+  if (!verifySameOrigin(request)) {
+    return NextResponse.json({ error: "Forbidden origin." }, { status: 403 });
+  }
+
+  const allowed = await checkDistributedRateLimit({
+    key: `feedback:${getClientIp(request)}`,
+    limit: 20,
+    windowMs: 60 * 60 * 1000,
+    redisClient: getRedisClient(),
+  });
+  if (!allowed) {
     return NextResponse.json(
       { error: "Too many feedback submissions. Please try again later." },
       { status: 429 }
@@ -113,8 +117,15 @@ export async function POST(request: Request) {
           );
         }
         const ab = await file.arrayBuffer();
+        const buf = Buffer.from(ab);
+        if (!verifyImageMagicBytes(buf, mime)) {
+          return NextResponse.json(
+            { error: "Image file contents do not match a valid PNG, JPG, WebP, or GIF signature." },
+            { status: 400 }
+          );
+        }
         uploadedImage = {
-          buffer: Buffer.from(ab),
+          buffer: buf,
           mimeType: mime === "image/jpg" ? "image/jpeg" : mime,
         };
       }
@@ -128,6 +139,9 @@ export async function POST(request: Request) {
         pageUrl?: string;
         reportSlug?: string;
       };
+      if (hasDangerousObjectKey(body)) {
+        return NextResponse.json({ error: "Invalid request payload." }, { status: 400 });
+      }
       rawCategory = body.category;
       rawRating = body.rating;
       rawMessage = body.message || "";

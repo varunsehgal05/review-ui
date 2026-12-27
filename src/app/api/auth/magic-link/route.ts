@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
 import { isAdminEmail } from "@/lib/admin";
-import { createMagicToken } from "@/lib/storage";
+import {
+  checkDistributedRateLimit,
+  getClientIp,
+  hasDangerousObjectKey,
+  verifySameOrigin,
+} from "@/lib/security";
+import { createMagicToken, getRedisClient } from "@/lib/storage";
 import {
   getPublicAppUrl,
   hasEmailDelivery,
@@ -9,17 +15,51 @@ import {
 } from "@/lib/mailer";
 
 export async function POST(request: Request) {
+  if (!verifySameOrigin(request)) {
+    return NextResponse.json({ error: "Forbidden origin." }, { status: 403 });
+  }
+
+  const redisClient = getRedisClient();
+  const ipAllowed = await checkDistributedRateLimit({
+    key: `magic:ip:${getClientIp(request)}`,
+    limit: 12,
+    windowMs: 15 * 60 * 1000,
+    redisClient,
+  });
+  if (!ipAllowed) {
+    return NextResponse.json(
+      { error: "Too many sign-in link requests. Please wait a few minutes." },
+      { status: 429 }
+    );
+  }
+
   try {
     const body = (await request.json()) as {
       email?: string;
       callbackUrl?: string;
     };
+    if (hasDangerousObjectKey(body)) {
+      return NextResponse.json({ error: "Invalid request payload." }, { status: 400 });
+    }
     const email = body.email?.trim().toLowerCase() ?? "";
 
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return NextResponse.json(
         { error: "Please enter a valid email address." },
         { status: 400 }
+      );
+    }
+
+    const emailAllowed = await checkDistributedRateLimit({
+      key: `magic:email:${email}`,
+      limit: 5,
+      windowMs: 15 * 60 * 1000,
+      redisClient,
+    });
+    if (!emailAllowed) {
+      return NextResponse.json(
+        { error: "Too many sign-in links requested for this address. Wait 15 minutes." },
+        { status: 429 }
       );
     }
 

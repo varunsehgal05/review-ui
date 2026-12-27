@@ -803,7 +803,7 @@ export function ReportView({
         {/* Mobile & Tablet single-line scrollable section pills */}
         <nav
           aria-label="Report sections mobile"
-          className="lg:hidden border-t border-[#e5e8f1] bg-[#faf9f4] px-4 py-2 flex items-center gap-1.5 overflow-x-auto whitespace-nowrap"
+          className="lg:hidden border-t border-[#e5e8f1] bg-[#faf9f4] px-4 py-2 flex items-center gap-1.5 overflow-x-auto whitespace-nowrap scrollbar-none"
         >
           {SECTIONS.map((sec) => {
             const isActive = activeSection === sec.id;
@@ -1485,7 +1485,7 @@ export function ReportView({
                       </a>
                     </div>
                     {embedStatus.blocked && !forceEmbed ? (
-                      <div className="relative h-[500px] bg-[#141b33] overflow-hidden">
+                      <div className="relative h-[340px] sm:h-[440px] lg:h-[500px] bg-[#141b33] overflow-hidden">
                         <img
                           src={report.hero.heroImage}
                           alt={`Captured preview of ${report.siteTitle}`}
@@ -1539,7 +1539,7 @@ export function ReportView({
                       </div>
                     ) : (
                       <>
-                        <div className="relative h-[500px] bg-[#faf9f4]">
+                        <div className="relative h-[340px] sm:h-[440px] lg:h-[500px] bg-[#faf9f4]">
                           <iframe
                             src={report.targetUrl}
                             title={`Live interactive preview of ${report.siteTitle}`}

@@ -58,16 +58,16 @@ export function ExploreClient({ reports, userEmail }: ExploreClientProps) {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#faf9f4] text-[#141b33]">
-      <header className="wrap-landing py-[23px] border-b border-[#cbd0de] flex flex-wrap items-center justify-between gap-4">
-        <Link href="/" className="no-underline">
+      <header className="wrap-landing py-4 sm:py-[23px] border-b border-[#cbd0de] flex flex-wrap items-center justify-between gap-3 sm:gap-4">
+        <Link href="/" className="no-underline shrink-0">
           <BrandMark />
         </Link>
 
-        <nav className="flex items-center gap-6 text-[14px]">
-          <Link href="/compare" className="hover:underline underline-offset-4">
+        <nav className="flex flex-wrap items-center gap-4 sm:gap-6 text-[13px] sm:text-[14px]">
+          <Link href="/compare" className="hover:underline underline-offset-4 whitespace-nowrap">
             Compare sites ⇄
           </Link>
-          <Link href="/submit" className="hover:underline underline-offset-4">
+          <Link href="/submit" className="hover:underline underline-offset-4 whitespace-nowrap">
             {userEmail ? "Review desk ↗" : "Submit a site ↗"}
           </Link>
         </nav>

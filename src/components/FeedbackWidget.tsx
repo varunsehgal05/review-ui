@@ -166,7 +166,7 @@ export function FeedbackWidget() {
         type="button"
         onClick={() => void openDialog()}
         aria-label="Send feedback to SiteScope team"
-        className="no-print fixed bottom-5 right-5 z-40 inline-flex items-center gap-2 rounded-full bg-[#141b33] text-[#faf9f4] border border-[#3a4773] px-4 py-2.5 text-[13px] font-medium shadow-lg hover:bg-[#1f2a4d] hover:-translate-y-0.5 transition-all cursor-pointer"
+        className="no-print fixed bottom-4 right-4 sm:bottom-5 sm:right-5 z-40 inline-flex items-center gap-2 rounded-full bg-[#141b33] text-[#faf9f4] border border-[#3a4773] px-3.5 py-2 sm:px-4 sm:py-2.5 text-[12px] sm:text-[13px] font-medium shadow-lg hover:bg-[#1f2a4d] hover:-translate-y-0.5 transition-all cursor-pointer"
       >
         <MessageSquarePlus className="w-4 h-4 text-[#f5d565]" aria-hidden="true" />
         <span>Feedback</span>
@@ -185,9 +185,9 @@ export function FeedbackWidget() {
             if (file) handleSelectImage(file);
           }
         }}
-        className="backdrop:bg-[#0c1021]/75 bg-transparent max-w-[540px] w-[94vw] m-auto p-0 rounded-[16px]"
+        className="backdrop:bg-[#0c1021]/75 bg-transparent max-w-[540px] w-[95vw] m-auto p-0 rounded-[16px]"
       >
-        <div className="bg-[#faf9f4] text-[#141b33] border border-[#cbd0de] rounded-[16px] p-6 sm:p-7 space-y-5 shadow-2xl max-h-[92vh] overflow-y-auto">
+        <div className="bg-[#faf9f4] text-[#141b33] border border-[#cbd0de] rounded-[16px] p-4 sm:p-7 space-y-5 shadow-2xl max-h-[92vh] overflow-y-auto">
           <div className="flex items-start justify-between gap-4 border-b border-[#e5e8f1] pb-4">
             <div className="space-y-1">
               <p className="font-eyebrow text-[#394982]">USER FEEDBACK</p>

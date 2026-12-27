@@ -3,6 +3,7 @@ import { auth } from "@/lib/auth";
 import { isAdminEmail } from "@/lib/admin";
 import { validateTargetUrl } from "@/lib/auditor";
 import { runReviewPipeline } from "@/lib/pipeline";
+import { hasDangerousObjectKey, verifySameOrigin } from "@/lib/security";
 import {
   countRecentRequestsByEmail,
   generateId,
@@ -47,6 +48,9 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  if (!verifySameOrigin(request)) {
+    return NextResponse.json({ error: "Forbidden origin." }, { status: 403 });
+  }
   const session = await auth();
   const email = session?.user?.email;
   if (!email) {
@@ -77,6 +81,9 @@ export async function POST(request: Request) {
       jobDescription?: string;
       authConfig?: AuditAuthConfig;
     };
+    if (hasDangerousObjectKey(body)) {
+      return NextResponse.json({ error: "Invalid request payload." }, { status: 400 });
+    }
 
     const normalizedUrl = validateTargetUrl(body.url || "");
     const resumeUrl = body.resumeUrl?.trim() ? validateTargetUrl(body.resumeUrl) : undefined;

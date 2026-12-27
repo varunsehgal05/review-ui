@@ -1,4 +1,5 @@
 import { extractText } from "unpdf";
+import { safeServerFetch, verifyPdfMagicBytes } from "@/lib/security";
 import type {
   AtsMatchResult,
   AtsParsabilityCheck,
@@ -190,6 +191,9 @@ export async function extractResumeTextFromPdfBytes(bytes: Uint8Array): Promise<
   if (bytes.byteLength < 64 || bytes.byteLength > 5 * 1024 * 1024) {
     throw new Error("PDF file must be between 64 bytes and 5 MB.");
   }
+  if (!verifyPdfMagicBytes(bytes)) {
+    throw new Error("Uploaded file does not have a valid %PDF header signature.");
+  }
   const extracted = await extractText(bytes, { mergePages: true });
   return String(extracted.text || "")
     .replace(/\s+/g, " ")
@@ -202,25 +206,27 @@ export async function fetchResumeTextFromUrl(
 ): Promise<{ text: string; isPdf: boolean; finalUrl: string } | null> {
   try {
     const fetchUrl = normalizeResumeUrl(rawUrl);
-    const res = await fetch(fetchUrl, {
-      signal: AbortSignal.timeout(9000),
-      redirect: "follow",
-      headers: {
-        "User-Agent": "Mozilla/5.0 (compatible; SiteScopeResumeReader/1.0)",
-        Accept: "application/pdf, text/html, text/plain, */*",
+    const { response: res, finalUrl } = await safeServerFetch(
+      fetchUrl,
+      {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (compatible; SiteScopeResumeReader/1.0)",
+          Accept: "application/pdf, text/html, text/plain, */*",
+        },
       },
-    });
+      { timeoutMs: 9000, maxRedirects: 3 }
+    );
     if (!res.ok) return null;
 
     const ct = (res.headers.get("content-type") || "").toLowerCase();
     const len = Number(res.headers.get("content-length") || "0");
     if (len > 5 * 1024 * 1024) return null;
 
-    if (ct.includes("application/pdf") || /\.pdf(?:$|[?#])/i.test(res.url || fetchUrl)) {
+    if (ct.includes("application/pdf") || /\.pdf(?:$|[?#])/i.test(finalUrl || fetchUrl)) {
       const ab = await res.arrayBuffer();
       if (ab.byteLength > 5 * 1024 * 1024 || ab.byteLength < 64) return null;
       const text = await extractResumeTextFromPdfBytes(new Uint8Array(ab));
-      return { text, isPdf: true, finalUrl: res.url || rawUrl };
+      return { text, isPdf: true, finalUrl: finalUrl || rawUrl };
     }
 
     if (ct.includes("text/html") || ct.includes("text/plain") || !ct) {
@@ -232,7 +238,7 @@ export async function fetchResumeTextFromUrl(
         .replace(/\s+/g, " ")
         .trim()
         .slice(0, 12000);
-      return { text, isPdf: false, finalUrl: res.url || rawUrl };
+      return { text, isPdf: false, finalUrl: finalUrl || rawUrl };
     }
 
     return null;

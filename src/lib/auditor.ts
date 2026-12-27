@@ -6,6 +6,7 @@ import {
   fetchResumeTextFromUrl,
   type ResumeArtifacts,
 } from "@/lib/resume-analyzer";
+import { validatePublicHttpUrl } from "@/lib/security";
 import type {
   AgentFact,
   AgentModeData,
@@ -524,24 +525,7 @@ export function computeWebAiReadinessScore(input: {
 }
 
 export function validateTargetUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) {
-    throw new Error("Please enter a website URL.");
-  }
-  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-  let parsed: URL;
-  try {
-    parsed = new URL(withScheme);
-  } catch {
-    throw new Error("That does not look like a valid http:// or https:// URL.");
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error("Only http:// and https:// URLs are supported.");
-  }
-  if (parsed.username || parsed.password) {
-    throw new Error("URLs with embedded credentials are not allowed.");
-  }
-  return parsed.toString();
+  return validatePublicHttpUrl(rawUrl);
 }
 
 function extractJsonLdTypes(html: string): string[] {

@@ -5,8 +5,14 @@ import {
   evaluateAtsAgainstJobDescription,
   fetchResumeTextFromUrl,
 } from "@/lib/resume-analyzer";
+import {
+  checkDistributedRateLimit,
+  getClientIp,
+  hasDangerousObjectKey,
+  verifySameOrigin,
+} from "@/lib/security";
 import { SAMPLE_REPORT_SLUG } from "@/lib/seed-sample";
-import { getReportBySlug, saveReport } from "@/lib/storage";
+import { getRedisClient, getReportBySlug, saveReport } from "@/lib/storage";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
@@ -15,9 +21,26 @@ export async function POST(
   request: Request,
   context: { params: Promise<{ slug: string }> }
 ) {
+  if (!verifySameOrigin(request)) {
+    return NextResponse.json({ error: "Forbidden origin." }, { status: 403 });
+  }
+
   const { slug } = await context.params;
   const session = await auth();
   const userEmail = session?.user?.email?.toLowerCase() ?? null;
+
+  const allowed = await checkDistributedRateLimit({
+    key: `ats:${userEmail || getClientIp(request)}`,
+    limit: 40,
+    windowMs: 60 * 60 * 1000,
+    redisClient: getRedisClient(),
+  });
+  if (!allowed) {
+    return NextResponse.json(
+      { error: "Rate limit reached for ATS checks. Please wait before trying again." },
+      { status: 429 }
+    );
+  }
 
   const report = await getReportBySlug(slug);
   if (!report) {
@@ -47,6 +70,9 @@ export async function POST(
     body = (await request.json()) as { jobDescription?: string };
   } catch {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
+  }
+  if (hasDangerousObjectKey(body)) {
+    return NextResponse.json({ error: "Invalid request payload." }, { status: 400 });
   }
 
   const jobDescription = (body.jobDescription || "").trim().slice(0, 10000);

@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
+import { auth } from "@/lib/auth";
+import { isAdminEmail } from "@/lib/admin";
 import { renderSampleSvgImage } from "@/lib/seed-sample";
-import { getReportImageBuffer } from "@/lib/storage";
+import { getReportById, getReportImageBuffer } from "@/lib/storage";
 
 export async function GET(
   _request: Request,
@@ -17,6 +19,35 @@ export async function GET(
         "Cache-Control": "public, max-age=3600",
       },
     });
+  }
+
+  const session = await auth();
+  const userEmail = session?.user?.email?.trim().toLowerCase() ?? null;
+
+  if (reportId === "feedback") {
+    if (!isAdminEmail(userEmail)) {
+      return new NextResponse("Forbidden", { status: 403 });
+    }
+  } else {
+    const report = await getReportById(reportId);
+    if (report) {
+      const visibility = report.visibility ?? (report.isPublicSample ? "public" : "private");
+      const isOwner = Boolean(userEmail && report.ownerEmail.toLowerCase() === userEmail);
+      const isShared = Boolean(
+        userEmail && (report.sharedWith ?? []).map((e) => e.toLowerCase()).includes(userEmail)
+      );
+      const allowed =
+        visibility === "public" ||
+        (visibility === "authenticated" && Boolean(userEmail)) ||
+        isOwner ||
+        isShared ||
+        isAdminEmail(userEmail);
+      if (!allowed) {
+        return new NextResponse("Forbidden", { status: 403 });
+      }
+    } else if (!userEmail) {
+      return new NextResponse("Unauthorized", { status: 401 });
+    }
   }
 
   const buffer = await getReportImageBuffer(reportId, key);
@@ -42,6 +73,7 @@ export async function GET(
     headers: {
       "Content-Type": contentType,
       "Cache-Control": "private, max-age=3600",
+      "X-Content-Type-Options": "nosniff",
     },
   });
 }

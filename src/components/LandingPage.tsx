@@ -6,30 +6,30 @@ export function LandingPage() {
   return (
     <div id="top" className="min-h-screen flex flex-col bg-[#faf9f4] text-[#141b33]">
       {/* Header */}
-      <header className="wrap-landing py-[23px] border-b border-[#cbd0de] flex flex-wrap items-center justify-between gap-4">
-        <Link href="/" className="no-underline">
+      <header className="wrap-landing py-4 sm:py-[23px] border-b border-[#cbd0de] flex flex-wrap items-center justify-between gap-3 sm:gap-4">
+        <Link href="/" className="no-underline shrink-0">
           <BrandMark />
         </Link>
 
         <nav
           aria-label="Primary"
-          className="flex flex-wrap items-center gap-5 sm:gap-8 text-[14px] text-[#141b33]"
+          className="order-3 lg:order-2 w-full lg:w-auto flex flex-wrap items-center gap-x-4 gap-y-2 sm:gap-6 lg:gap-7 text-[13px] sm:text-[14px] text-[#141b33] pt-1 lg:pt-0"
         >
-          <a href="#inside" className="hover:underline underline-offset-4">
+          <a href="#inside" className="hover:underline underline-offset-4 whitespace-nowrap">
             Inside a review
           </a>
-          <Link href="/explore" className="hover:underline underline-offset-4">
+          <Link href="/explore" className="hover:underline underline-offset-4 whitespace-nowrap">
             Explore gallery
           </Link>
-          <Link href="/compare" className="hover:underline underline-offset-4">
+          <Link href="/compare" className="hover:underline underline-offset-4 whitespace-nowrap">
             Compare ⇄
           </Link>
-          <Link href="/submit" className="hover:underline underline-offset-4">
+          <Link href="/submit" className="hover:underline underline-offset-4 whitespace-nowrap">
             Request a review ↗
           </Link>
           <Link
             href="/r/portfolio-review-varun-sehgal#review"
-            className="hover:underline underline-offset-4"
+            className="hover:underline underline-offset-4 whitespace-nowrap"
           >
             Sample report
           </Link>
@@ -37,7 +37,7 @@ export function LandingPage() {
 
         <Link
           href="/submit"
-          className="inline-flex items-center gap-1.5 rounded-[30px] border border-[#9aa4bf] px-4 py-1.5 text-[13px] font-medium text-[#141b33] hover:bg-[#eef1f8] transition-colors"
+          className="order-2 lg:order-3 inline-flex items-center gap-1.5 rounded-[30px] border border-[#9aa4bf] px-4 py-1.5 text-[13px] font-medium text-[#141b33] hover:bg-[#eef1f8] transition-colors shrink-0"
         >
           Open desk ↗
         </Link>
@@ -45,8 +45,8 @@ export function LandingPage() {
 
       {/* Hero */}
       <main className="flex-1">
-        <section className="wrap-landing py-14 lg:py-20 grid grid-cols-1 lg:grid-cols-2 gap-12 items-center">
-          <div className="space-y-7 animate-fade-rise">
+        <section className="wrap-landing py-10 sm:py-14 lg:py-20 grid grid-cols-1 lg:grid-cols-2 gap-10 lg:gap-12 items-center">
+          <div className="space-y-6 sm:space-y-7 animate-fade-rise min-w-0">
             <div className="inline-flex items-center gap-2.5 font-eyebrow text-[#394982]">
               <span
                 className="inline-block w-[9px] h-[9px] rounded-full bg-[#e36d43]"
@@ -57,14 +57,14 @@ export function LandingPage() {
 
             <h1
               className="editorial-h1 text-[#141b33]"
-              style={{ fontSize: "clamp(54px, 6.8vw, 96px)" }}
+              style={{ fontSize: "clamp(42px, 9.2vw, 96px)" }}
             >
               Your site,
               <br />
               through <em className="italic text-[#394982]">two lenses.</em>
             </h1>
 
-            <p className="text-[18px] leading-[1.6] text-[#4a5572] max-w-[475px]">
+            <p className="text-[16px] sm:text-[18px] leading-[1.6] text-[#4a5572] max-w-[475px]">
               We open your link in a real browser to review how people find
               their way through your work and what AI readers can pick up along
               the way.

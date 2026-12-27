@@ -6,6 +6,7 @@ import {
   renderSiteScopeEmailHtml,
   sendNotificationEmail,
 } from "@/lib/mailer";
+import { hasDangerousObjectKey, verifySameOrigin } from "@/lib/security";
 import { getReportBySlug, updateReportSharing } from "@/lib/storage";
 import type { ReportVisibility } from "@/types/review";
 
@@ -15,6 +16,9 @@ export async function POST(
   request: Request,
   context: { params: Promise<{ slug: string }> }
 ) {
+  if (!verifySameOrigin(request)) {
+    return NextResponse.json({ error: "Forbidden origin." }, { status: 403 });
+  }
   const session = await auth();
   const email = session?.user?.email;
   if (!email) {
@@ -40,6 +44,9 @@ export async function POST(
       addEmail?: string;
       removeEmail?: string;
     };
+    if (hasDangerousObjectKey(body)) {
+      return NextResponse.json({ error: "Invalid payload." }, { status: 400 });
+    }
 
     let nextShared = [...(existing.sharedWith ?? [])];
 

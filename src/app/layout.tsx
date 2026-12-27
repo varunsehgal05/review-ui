@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { FeedbackWidget } from "@/components/FeedbackWidget";
 import "./globals.css";
 
@@ -7,6 +7,13 @@ const APP_URL =
   (process.env.VERCEL_PROJECT_PRODUCTION_URL
     ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
     : "https://review-ui-tau.vercel.app");
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+  themeColor: "#141b33",
+};
 
 export const metadata: Metadata = {
   title: "SiteScope — Your site, through two lenses.",

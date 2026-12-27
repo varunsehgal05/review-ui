@@ -6,24 +6,26 @@ import {
   renderSiteScopeEmailHtml,
   sendNotificationEmail,
 } from "@/lib/mailer";
-import { createUserAccount } from "@/lib/storage";
-
-const regAttempts = new Map<string, number[]>();
-
-function checkIpLimit(ip: string): boolean {
-  const now = Date.now();
-  const windowMs = 60 * 60 * 1000;
-  const recent = (regAttempts.get(ip) ?? []).filter((t) => now - t < windowMs);
-  if (recent.length >= 15) return false;
-  recent.push(now);
-  regAttempts.set(ip, recent);
-  return true;
-}
+import {
+  checkDistributedRateLimit,
+  getClientIp,
+  hasDangerousObjectKey,
+  verifySameOrigin,
+} from "@/lib/security";
+import { createUserAccount, getRedisClient } from "@/lib/storage";
 
 export async function POST(request: Request) {
-  const ip =
-    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local";
-  if (!checkIpLimit(ip)) {
+  if (!verifySameOrigin(request)) {
+    return NextResponse.json({ error: "Forbidden origin." }, { status: 403 });
+  }
+
+  const allowed = await checkDistributedRateLimit({
+    key: `register:${getClientIp(request)}`,
+    limit: 15,
+    windowMs: 60 * 60 * 1000,
+    redisClient: getRedisClient(),
+  });
+  if (!allowed) {
     return NextResponse.json(
       { error: "Too many sign-up attempts from this IP. Please try again later." },
       { status: 429 }
@@ -36,6 +38,9 @@ export async function POST(request: Request) {
       email?: string;
       password?: string;
     };
+    if (hasDangerousObjectKey(body)) {
+      return NextResponse.json({ error: "Invalid request payload." }, { status: 400 });
+    }
 
     const name = (body.name || "").trim().slice(0, 80);
     const email = (body.email || "").trim().toLowerCase();

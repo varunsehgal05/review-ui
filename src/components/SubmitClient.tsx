@@ -688,35 +688,35 @@ export function SubmitClient({
 
   return (
     <div className="min-h-screen flex flex-col bg-[#faf9f4] text-[#141b33]">
-      <header className="wrap-landing py-[23px] border-b border-[#cbd0de] flex flex-wrap items-center justify-between gap-4">
-        <Link href="/" className="no-underline">
+      <header className="wrap-landing py-4 sm:py-[23px] border-b border-[#cbd0de] flex flex-wrap items-center justify-between gap-3 sm:gap-4">
+        <Link href="/" className="no-underline shrink-0">
           <BrandMark />
         </Link>
 
-        <div className="flex items-center gap-5 text-[14px]">
+        <div className="flex flex-wrap items-center gap-3 sm:gap-5 text-[13px] sm:text-[14px]">
           {isAdmin && (
             <Link
               href="/admin"
-              className="rounded-full bg-[#e8ecf5] text-[#394982] px-3.5 py-1 font-mono-meta text-[11px] uppercase tracking-wider hover:bg-[#d8dfef]"
+              className="rounded-full bg-[#e8ecf5] text-[#394982] px-3.5 py-1 font-mono-meta text-[11px] uppercase tracking-wider hover:bg-[#d8dfef] whitespace-nowrap"
             >
               Admin desk ↗
             </Link>
           )}
           <Link
             href="/explore"
-            className="hover:underline underline-offset-4"
+            className="hover:underline underline-offset-4 whitespace-nowrap"
           >
             Explore gallery
           </Link>
           <Link
             href="/compare"
-            className="hover:underline underline-offset-4"
+            className="hover:underline underline-offset-4 whitespace-nowrap"
           >
             Compare ⇄
           </Link>
           <Link
             href="/r/portfolio-review-varun-sehgal#review"
-            className="hover:underline underline-offset-4"
+            className="hover:underline underline-offset-4 whitespace-nowrap"
           >
             Sample report ↗
           </Link>
@@ -727,7 +727,8 @@ export function SubmitClient({
                 await signOutFirebaseClient();
                 await signOut({ callbackUrl: "/submit" });
               }}
-              className="text-[#4a5572] hover:text-[#141b33] underline underline-offset-4 cursor-pointer"
+              className="text-[#4a5572] hover:text-[#141b33] underline underline-offset-4 cursor-pointer max-w-[210px] sm:max-w-none truncate"
+              title={`Sign out (${userEmail})`}
             >
               Sign out ({userEmail})
             </button>

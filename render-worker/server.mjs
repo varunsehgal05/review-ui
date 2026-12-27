@@ -338,15 +338,28 @@ function validateTargetUrl(rawUrl) {
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error("Only http/https supported.");
   }
-  const host = parsed.hostname.toLowerCase();
+  if (parsed.username || parsed.password) {
+    throw new Error("URLs with embedded credentials are not allowed.");
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
   if (
     host === "localhost" ||
+    host.endsWith(".localhost") ||
     host === "127.0.0.1" ||
+    /^127\./.test(host) ||
+    host === "0.0.0.0" ||
     host === "::1" ||
+    host === "::" ||
+    host === "metadata" ||
+    host === "metadata.google.internal" ||
+    host.endsWith(".internal") ||
     host.endsWith(".local") ||
     /^10\./.test(host) ||
     /^192\.168\./.test(host) ||
-    /^169\.254\./.test(host)
+    /^169\.254\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
+    /^(fe80:|fc|fd|::ffff:127\.|::ffff:10\.|::ffff:192\.168\.|::ffff:169\.254\.)/i.test(host)
   ) {
     throw new Error("Private network hosts cannot be audited by the remote worker.");
   }

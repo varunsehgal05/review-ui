@@ -108,15 +108,15 @@ export function CompareClient({
 
   return (
     <div className="min-h-screen flex flex-col bg-[#faf9f4] text-[#141b33]">
-      <header className="wrap-landing py-[23px] border-b border-[#cbd0de] flex flex-wrap items-center justify-between gap-4">
-        <Link href="/" className="no-underline">
+      <header className="wrap-landing py-4 sm:py-[23px] border-b border-[#cbd0de] flex flex-wrap items-center justify-between gap-3 sm:gap-4">
+        <Link href="/" className="no-underline shrink-0">
           <BrandMark />
         </Link>
-        <nav className="flex items-center gap-6 text-[14px]">
-          <Link href="/explore" className="hover:underline underline-offset-4">
+        <nav className="flex flex-wrap items-center gap-4 sm:gap-6 text-[13px] sm:text-[14px]">
+          <Link href="/explore" className="hover:underline underline-offset-4 whitespace-nowrap">
             Explore gallery
           </Link>
-          <Link href="/submit" className="hover:underline underline-offset-4">
+          <Link href="/submit" className="hover:underline underline-offset-4 whitespace-nowrap">
             Submit desk ↗
           </Link>
         </nav>
@@ -233,12 +233,12 @@ export function CompareClient({
 
             {/* Metric Comparison Table */}
             <div className="overflow-x-auto border border-[#d4d8e4] rounded-[14px] bg-[#fffefa]">
-              <table className="w-full border-collapse text-left text-[14px]">
+              <table className="w-full min-w-[460px] border-collapse text-left text-[13px] sm:text-[14px]">
                 <thead>
                   <tr className="border-b border-[#d4d8e4] font-mono-meta text-[11px] uppercase tracking-wider text-[#394982] bg-[#f4f5fa]">
-                    <th className="py-3.5 px-4 font-medium">Metric</th>
-                    <th className="py-3.5 px-4 font-medium">{left.siteTitle}</th>
-                    <th className="py-3.5 px-4 font-medium">{right.siteTitle}</th>
+                    <th className="py-3 px-3 sm:py-3.5 sm:px-4 font-medium">Metric</th>
+                    <th className="py-3 px-3 sm:py-3.5 sm:px-4 font-medium">{left.siteTitle}</th>
+                    <th className="py-3 px-3 sm:py-3.5 sm:px-4 font-medium">{right.siteTitle}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#d4d8e4]">

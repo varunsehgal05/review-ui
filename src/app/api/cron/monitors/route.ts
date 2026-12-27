@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { runReviewPipeline } from "@/lib/pipeline";
+import { timingSafeCompare } from "@/lib/security";
 import {
   generateId,
   listAllMonitors,
@@ -11,11 +12,13 @@ import type { ReviewRequestRecord } from "@/types/review";
 export const maxDuration = 300;
 
 export async function GET(request: Request) {
-  const authHeader = request.headers.get("authorization");
-  if (
-    process.env.CRON_SECRET &&
-    authHeader !== `Bearer ${process.env.CRON_SECRET}`
-  ) {
+  const cronSecret = process.env.CRON_SECRET?.trim();
+  const authHeader = request.headers.get("authorization") || "";
+  if (!cronSecret) {
+    if (process.env.NODE_ENV === "production") {
+      return NextResponse.json({ error: "Cron secret not configured." }, { status: 503 });
+    }
+  } else if (!timingSafeCompare(authHeader, `Bearer ${cronSecret}`)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

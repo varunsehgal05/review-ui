@@ -7,6 +7,7 @@ import {
   renderSiteScopeEmailHtml,
   sendNotificationEmail,
 } from "@/lib/mailer";
+import { hasDangerousObjectKey, verifySameOrigin } from "@/lib/security";
 import { SAMPLE_REPORT_SLUG } from "@/lib/seed-sample";
 import {
   addNoteComment,
@@ -49,6 +50,9 @@ export async function POST(
   request: Request,
   context: { params: Promise<{ slug: string }> }
 ) {
+  if (!verifySameOrigin(request)) {
+    return NextResponse.json({ error: "Forbidden origin." }, { status: 403 });
+  }
   const session = await auth();
   const userEmail = session?.user?.email;
   if (!userEmail) {
@@ -63,7 +67,10 @@ export async function POST(
 
   try {
     const body = (await request.json()) as { noteIndex?: string; body?: string };
-    const text = (body.body || "").trim();
+    if (hasDangerousObjectKey(body)) {
+      return NextResponse.json({ error: "Invalid payload." }, { status: 400 });
+    }
+    const text = (body.body || "").trim().slice(0, 2000);
     const noteIndex = body.noteIndex || "01";
     if (!text) {
       return NextResponse.json({ error: "Comment cannot be empty." }, { status: 400 });
@@ -114,6 +121,9 @@ export async function PATCH(
   request: Request,
   context: { params: Promise<{ slug: string }> }
 ) {
+  if (!verifySameOrigin(request)) {
+    return NextResponse.json({ error: "Forbidden origin." }, { status: 403 });
+  }
   const session = await auth();
   const userEmail = session?.user?.email;
   if (!userEmail) {

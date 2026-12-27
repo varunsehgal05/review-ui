@@ -148,7 +148,7 @@ async function ensureSchema() {
   return sql;
 }
 
-function getRedisClient(): Redis | null {
+export function getRedisClient(): Redis | null {
   const url =
     process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL;
   const token =
@@ -689,6 +689,53 @@ export async function getReportBySlug(slug: string): Promise<ReportData | null> 
   } catch {
     return null;
   }
+}
+
+export async function getReportById(id: string): Promise<ReportData | null> {
+  const safeId = sanitizeId(id);
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const doc = await mongo
+      .collection<ReportData>("sitescope_reports")
+      .findOne({ id: safeId }, { projection: { _id: 0 } });
+    if (doc) return doc;
+  }
+
+  const sql = await ensureSchema();
+  if (sql) {
+    const rows = (await sql`
+      SELECT data, visibility, shared_with
+      FROM sitescope_reports
+      WHERE id = ${safeId}
+      LIMIT 1
+    `) as Array<{
+      data: ReportData;
+      visibility: ReportVisibility;
+      shared_with: string[];
+    }>;
+    const row = rows[0];
+    if (!row) return null;
+    return {
+      ...row.data,
+      visibility: row.visibility ?? row.data.visibility ?? "private",
+      sharedWith: row.shared_with ?? row.data.sharedWith ?? [],
+    };
+  }
+
+  try {
+    await ensureDir(REPORTS_DIR);
+    const entries = await fs.readdir(REPORTS_DIR);
+    for (const entry of entries) {
+      if (!entry.endsWith(".json")) continue;
+      const raw = await fs.readFile(path.join(REPORTS_DIR, entry), "utf-8").catch(() => "");
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as ReportData;
+      if (parsed.id === safeId) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
 }
 
 export async function listReportsByEmail(email: string): Promise<ReportData[]> {
