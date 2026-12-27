@@ -921,7 +921,7 @@ app.post("/audit", async (req, res) => {
       if (desktopCdp) {
         try {
           const { data } = await Promise.race([
-            desktopCdp.send("Page.captureScreenshot", { format: "jpeg", quality, optimizeForSpeed: true }),
+            desktopCdp.send("Page.captureScreenshot", { format: "jpeg", quality, optimizeForSpeed: true, fromSurface: true }),
             new Promise((_, rej) => setTimeout(() => rej(new Error("cdp_timeout")), 7500)),
           ]);
           if (data) {
@@ -1546,6 +1546,7 @@ app.post("/audit", async (req, res) => {
               /^(?:dismiss|close|hide)\s+(?:announcement|banner|notice|alert|cookie|modal|popup)/i.test(displayLabel) ||
               el.classList.contains("window-control") ||
               /^skip to\b/i.test(displayLabel) ||
+              /^[█▓▒░▄▀■□●○•\s]{3,}$/.test(displayLabel) ||
               /\b(sign out|log out|logout|delete account|unsubscribe)\b/i.test(displayLabel) ||
               /\b(currently installing|coming soon|under development|installing)\b|installing…/i.test(`${displayLabel} ${ariaOrTitle}`) ||
               /^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+\d{1,2}\s+\d/i.test(displayLabel)
@@ -1714,7 +1715,7 @@ app.post("/audit", async (req, res) => {
     let downloadedPdfText = "";
     let downloadedPdfUrl = "";
     let resumeModalText = "";
-    const aToZDeadline = Date.now() + (isFullAtoZ ? (isRenderEnv ? 36000 : 30000) : 10000);
+    const aToZDeadline = Date.now() + (isFullAtoZ ? (isRenderEnv ? 72000 : 45000) : 12000);
     const maxAtoZScreenshots = isFullAtoZ ? (isRenderEnv ? 16 : 18) : 6;
 
     const installExternalSpy = async () => {
@@ -1766,7 +1767,7 @@ app.post("/audit", async (req, res) => {
     const recordAtoZScreenshot = async (sig) => {
       if (aToZScreenshotIdx >= maxAtoZScreenshots || sig === lastScreenshotSig) return undefined;
       try {
-        const shotBuf = await captureViewportJpeg(isRenderEnv ? 34 : 44);
+        const shotBuf = await captureViewportJpeg(isRenderEnv ? 28 : 42);
         const key = `atoz_${aToZScreenshotIdx++}`;
         images[key] = shotBuf;
         lastScreenshotSig = sig;
@@ -1921,12 +1922,16 @@ app.post("/audit", async (req, res) => {
           { timeout: 600 }
         )
         .catch(() => "");
-      const popupPromise = desktopContext.waitForEvent("page", { timeout: 280 }).catch(() => null);
+      const skipPopupSpy = item.isDockApp && !item.href;
+      const popupPromise = skipPopupSpy
+        ? Promise.resolve(null)
+        : desktopContext.waitForEvent("page", { timeout: 240 }).catch(() => null);
 
       let hoverFeedback = undefined;
       let focusVisible = undefined;
       let hoverOpenedDropdown = false;
-      if (Date.now() < aToZDeadline - 12000 && aToZItems.length < 5) {
+      const maxHoverProbeCount = isRenderEnv ? 2 : 5;
+      if (Date.now() < aToZDeadline - 12000 && aToZItems.length < maxHoverProbeCount) {
         try {
           const preStyle = await loc
             .evaluate((el) => {
@@ -2044,16 +2049,18 @@ app.post("/audit", async (req, res) => {
         }
       }
 
-      await page.waitForTimeout(item.isPrimaryMode ? 240 : item.isDockApp ? 190 : 130);
+      await page.waitForTimeout(item.isPrimaryMode ? 220 : item.isDockApp ? 120 : 100);
       if (page.url() !== beforeSnap.url) {
         await page.waitForLoadState("domcontentloaded", { timeout: 1000 }).catch(() => {});
         await page.waitForTimeout(160);
       }
       const latencyMs = Math.max(15, Date.now() - clickT0);
-      const popupPage = await Promise.race([
-        popupPromise,
-        new Promise((resolve) => setTimeout(() => resolve(null), 60)),
-      ]);
+      const popupPage = skipPopupSpy
+        ? null
+        : await Promise.race([
+            popupPromise,
+            new Promise((resolve) => setTimeout(() => resolve(null), 50)),
+          ]);
       const spyOpened = await page
         .evaluate(() => ({
           opened: window.__ssLastOpened?.url || "",
@@ -2206,43 +2213,47 @@ app.post("/audit", async (req, res) => {
             ? afterSnap.activeTitle
             : afterSnap.headings.find((h) => !baselineHeadingSet.has(h)) || afterSnap.headings[0];
 
-        const modalResumeProbe = await page
-          .evaluate((baseOrigin) => {
-            const activeWin = document.querySelector(".app-window.active");
-            const modalEls = activeWin
-              ? [activeWin]
-              : Array.from(
-                  document.querySelectorAll('[role="dialog"], dialog[open], [aria-modal="true"]')
-                ).filter((d) => {
-                  const rect = d.getBoundingClientRect();
-                  const st = window.getComputedStyle(d);
-                  return rect.width > 0 && rect.height > 0 && st.display !== "none" && st.visibility !== "hidden";
-                });
-            const modalText = modalEls.map((m) => m.textContent || m.innerText || "").join(" ").replace(/\s+/g, " ").trim();
-            const pdfUrls = [];
-            const pdfLinks = Array.from(document.querySelectorAll("iframe[src], embed[src], object[data], a[href]"))
-              .filter((el) => {
-                const u = el.getAttribute("href") || el.getAttribute("src") || el.getAttribute("data") || "";
-                const txt = el.innerText || "";
-                return /\.pdf(?:$|[?#])/i.test(u) || /drive\.google\.com\/file/i.test(u) || /\b(download resume|download pdf|view pdf|resume pdf)\b/i.test(`${u} ${txt}`);
-              });
-            for (const el of pdfLinks) {
-              const rawAttr = el.getAttribute("href") || el.getAttribute("src") || el.getAttribute("data") || "";
-              if (rawAttr) {
-                try {
-                  pdfUrls.push(new URL(rawAttr, window.location.href).toString());
-                } catch {}
-              }
-            }
-            const filenameMatches = modalText.match(/\b([A-Za-z0-9_.-]{3,80}\.pdf)\b/gi) || [];
-            for (const fn of filenameMatches) {
-              try {
-                pdfUrls.push(new URL(`/${fn.replace(/^\/+/, "")}`, baseOrigin).toString());
-              } catch {}
-            }
-            return { modalText, pdfUrl: pdfUrls[0] || "", pdfUrls: Array.from(new Set(pdfUrls)) };
-          }, parsed.origin)
-          .catch(() => ({ modalText: "", pdfUrl: "", pdfUrls: [] }));
+        const needResumeModalProbe =
+          item.isResume || !discoveredResumeUrl || /resume|cv|pdf|notepad|guide/i.test(item.label);
+        const modalResumeProbe = needResumeModalProbe
+          ? await page
+              .evaluate((baseOrigin) => {
+                const activeWin = document.querySelector(".app-window.active");
+                const modalEls = activeWin
+                  ? [activeWin]
+                  : Array.from(
+                      document.querySelectorAll('[role="dialog"], dialog[open], [aria-modal="true"]')
+                    ).filter((d) => {
+                      const rect = d.getBoundingClientRect();
+                      const st = window.getComputedStyle(d);
+                      return rect.width > 0 && rect.height > 0 && st.display !== "none" && st.visibility !== "hidden";
+                    });
+                const modalText = modalEls.map((m) => m.textContent || m.innerText || "").join(" ").replace(/\s+/g, " ").trim();
+                const pdfUrls = [];
+                const pdfLinks = Array.from(document.querySelectorAll("iframe[src], embed[src], object[data], a[href]"))
+                  .filter((el) => {
+                    const u = el.getAttribute("href") || el.getAttribute("src") || el.getAttribute("data") || "";
+                    const txt = el.innerText || "";
+                    return /\.pdf(?:$|[?#])/i.test(u) || /drive\.google\.com\/file/i.test(u) || /\b(download resume|download pdf|view pdf|resume pdf)\b/i.test(`${u} ${txt}`);
+                  });
+                for (const el of pdfLinks) {
+                  const rawAttr = el.getAttribute("href") || el.getAttribute("src") || el.getAttribute("data") || "";
+                  if (rawAttr) {
+                    try {
+                      pdfUrls.push(new URL(rawAttr, window.location.href).toString());
+                    } catch {}
+                  }
+                }
+                const filenameMatches = modalText.match(/\b([A-Za-z0-9_.-]{3,80}\.pdf)\b/gi) || [];
+                for (const fn of filenameMatches) {
+                  try {
+                    pdfUrls.push(new URL(`/${fn.replace(/^\/+/, "")}`, baseOrigin).toString());
+                  } catch {}
+                }
+                return { modalText, pdfUrl: pdfUrls[0] || "", pdfUrls: Array.from(new Set(pdfUrls)) };
+              }, parsed.origin)
+              .catch(() => ({ modalText: "", pdfUrl: "", pdfUrls: [] }))
+          : { modalText: "", pdfUrl: "", pdfUrls: [] };
         const rawDialogTxt = modalResumeProbe.modalText || afterSnap.activeWinText;
         for (const u of modalResumeProbe.pdfUrls) candidatePdfUrls.add(u);
         if (modalResumeProbe.pdfUrl && !discoveredResumeUrl) {

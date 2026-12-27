@@ -1136,7 +1136,7 @@ export async function runPlaywrightAudit(
       if (desktopCdp) {
         try {
           const { data } = await Promise.race([
-            desktopCdp.send("Page.captureScreenshot", { format: "jpeg", quality, optimizeForSpeed: true }) as Promise<{
+            desktopCdp.send("Page.captureScreenshot", { format: "jpeg", quality, optimizeForSpeed: true, fromSurface: true }) as Promise<{
               data?: string;
             }>,
             new Promise<never>((_, rej) => setTimeout(() => rej(new Error("cdp_timeout")), 7500)),
@@ -1876,6 +1876,7 @@ export async function runPlaywrightAudit(
               /^(?:dismiss|close|hide)\s+(?:announcement|banner|notice|alert|cookie|modal|popup)/i.test(displayLabel) ||
               el.classList.contains("window-control") ||
               /^skip to\b/i.test(displayLabel) ||
+              /^[█▓▒░▄▀■□●○•\s]{3,}$/.test(displayLabel) ||
               /\b(sign out|log out|logout|delete account|unsubscribe)\b/i.test(displayLabel) ||
               /\b(currently installing|coming soon|under development|installing)\b|installing…/i.test(`${displayLabel} ${ariaOrTitle}`) ||
               /^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+\d{1,2}\s+\d/i.test(displayLabel)
@@ -2084,7 +2085,7 @@ export async function runPlaywrightAudit(
     let downloadedPdfText = "";
     let downloadedPdfUrl = "";
     let resumeModalText = "";
-    const aToZDeadline = Date.now() + (isFullAtoZ ? 34000 : 10000);
+    const aToZDeadline = Date.now() + (isFullAtoZ ? 45000 : 12000);
     const maxAtoZScreenshots = isFullAtoZ ? 18 : 6;
 
     const installExternalSpy = async () => {
@@ -2342,13 +2343,16 @@ export async function runPlaywrightAudit(
           { timeout: 600 }
         )
         .catch(() => "");
-      const popupPromise = desktopContext.waitForEvent("page", { timeout: 280 }).catch(() => null);
+      const skipPopupSpy = item.isDockApp && !item.href;
+      const popupPromise = skipPopupSpy
+        ? Promise.resolve(null)
+        : desktopContext.waitForEvent("page", { timeout: 240 }).catch(() => null);
 
       // Fast point-to-point Hover & Focus ring probe right before clicking (skip if budget nearly exhausted)
       let hoverFeedback: boolean | undefined = undefined;
       let focusVisible: boolean | undefined = undefined;
       let hoverOpenedDropdown = false;
-      if (Date.now() < aToZDeadline - 12000 && aToZItems.length < 5) {
+      if (Date.now() < aToZDeadline - 12000 && aToZItems.length < 4) {
         try {
           const preStyle = await loc
             .evaluate((el) => {
@@ -2469,16 +2473,18 @@ export async function runPlaywrightAudit(
         }
       }
 
-      await page.waitForTimeout(item.isPrimaryMode ? 320 : item.isDockApp ? 230 : 150);
+      await page.waitForTimeout(item.isPrimaryMode ? 240 : item.isDockApp ? 140 : 110);
       if (page.url() !== beforeSnap.url) {
         await page.waitForLoadState("networkidle", { timeout: 1800 }).catch(() => {});
         await page.waitForTimeout(200);
       }
       const latencyMs = Math.max(15, Date.now() - clickT0);
-      const popupPage = await Promise.race([
-        popupPromise,
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 60)),
-      ]);
+      const popupPage = skipPopupSpy
+        ? null
+        : await Promise.race([
+            popupPromise,
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 50)),
+          ]);
       const spyOpened = await page
         .evaluate(() => {
           const w = window as unknown as {
