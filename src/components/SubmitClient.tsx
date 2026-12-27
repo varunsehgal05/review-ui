@@ -1696,22 +1696,24 @@ export function SubmitClient({
                       placeholder="https://your-site.com"
                       className="w-full rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-4 py-3 text-[15px] text-[#141b33] placeholder:text-[#8690a9]"
                     />
-                    {linkCheck.status === "checking" && (
-                      <p className="font-mono-meta text-[11px] text-[#394982] flex items-center gap-1.5">
-                        <ButtonSpinner className="w-3 h-3" />
-                        <span>Checking if link is live and reachable…</span>
-                      </p>
-                    )}
-                    {linkCheck.status === "valid" && (
-                      <p className="font-mono-meta text-[11px] text-[#245c4b]">
-                        {linkCheck.message}
-                      </p>
-                    )}
-                    {linkCheck.status === "invalid" && (
-                      <p role="alert" className="font-mono-meta text-[11px] text-[#963c29]">
-                        ⚠ {linkCheck.message}
-                      </p>
-                    )}
+                    <div className="min-h-[20px]">
+                      {linkCheck.status === "checking" && (
+                        <p className="font-mono-meta text-[11px] text-[#394982] flex items-center gap-1.5">
+                          <ButtonSpinner className="w-3 h-3" />
+                          <span>Checking if link is live and reachable…</span>
+                        </p>
+                      )}
+                      {linkCheck.status === "valid" && (
+                        <p className="font-mono-meta text-[11px] text-[#245c4b]">
+                          {linkCheck.message}
+                        </p>
+                      )}
+                      {linkCheck.status === "invalid" && (
+                        <p role="alert" className="font-mono-meta text-[11px] text-[#963c29]">
+                          ⚠ {linkCheck.message}
+                        </p>
+                      )}
+                    </div>
                   </div>
 
                   <div className="space-y-2">

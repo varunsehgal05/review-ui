@@ -928,6 +928,12 @@ export function ReportView({
   const loadingScreenReview = report.diagnostics.loadingScreenReview;
   const projectReview = report.diagnostics.projectReview;
   const resumeReview = report.diagnostics.resumeReview;
+  const showResumeSection =
+    Boolean(resumeReview) &&
+    (report.siteCategory === "portfolio" || Boolean(resumeReview?.found));
+  const navSections = showResumeSection
+    ? SECTIONS
+    : SECTIONS.filter((s) => s.id !== "resume");
 
   return (
     <div className="min-h-screen bg-[#faf9f4] text-[#141b33]">
@@ -943,7 +949,7 @@ export function ReportView({
               aria-label="Report sections"
               className="hidden lg:flex items-center gap-0.5 rounded-full border border-[#dce1ee] bg-[#eef1f8]/80 p-1 whitespace-nowrap"
             >
-              {SECTIONS.map((sec) => {
+              {navSections.map((sec) => {
                 const isActive = activeSection === sec.id;
                 return (
                   <a
@@ -1285,7 +1291,7 @@ export function ReportView({
                     A–Z {aToZAudit.workingCount}/{aToZAudit.testedCount} active
                   </a>
                 )}
-                {resumeReview && (
+                {showResumeSection && resumeReview && (
                   <a
                     href="#resume"
                     className="rounded-full bg-[#fef7e2] border border-[#e7cf85] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#78530b] hover:bg-[#faefc9] no-underline"
@@ -3536,10 +3542,10 @@ export function ReportView({
                     {aToZAudit.subPagesAudited && aToZAudit.subPagesAudited.length > 0 && (
                       <div className="rounded-[12px] border border-[#cbd0de] bg-[#fffefa] p-4 space-y-2">
                         <div className="font-mono-meta text-[10px] uppercase text-[#394982]">
-                          Sub-Pages &amp; #Anchor Sweep ({aToZAudit.subPagesAudited.length})
+                          Sub-Pages &amp; #Anchor Sweep ({Math.min(5, aToZAudit.subPagesAudited.length)})
                         </div>
                         <div className="space-y-1.5">
-                          {aToZAudit.subPagesAudited.slice(0, 4).map((sp, spIdx) => (
+                          {aToZAudit.subPagesAudited.slice(0, 5).map((sp, spIdx) => (
                             <div
                               key={spIdx}
                               className="rounded-[8px] border border-[#e5e8f1] bg-[#faf9f4] px-2.5 py-1.5 flex items-center justify-between gap-2"
@@ -3619,12 +3625,16 @@ export function ReportView({
                                 decoding="async"
                                 className="w-full h-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.03]"
                               />
-                              {item.boundsPct && item.boundsPct.width > 0 && item.boundsPct.height > 0 && (
+                              {item.boundsPct &&
+                                item.boundsPct.width > 0 &&
+                                item.boundsPct.height > 0 &&
+                                item.boundsPct.y >= 0 &&
+                                item.boundsPct.y <= 92 && (
                                 <span
                                   aria-hidden="true"
                                   style={{
                                     left: `${Math.max(1, Math.min(92, item.boundsPct.x))}%`,
-                                    top: `${Math.max(1, Math.min(90, item.boundsPct.y))}%`,
+                                    top: `${Math.max(1, Math.min(88, item.boundsPct.y))}%`,
                                     width: `${Math.max(5, Math.min(35, item.boundsPct.width))}%`,
                                     height: `${Math.max(6, Math.min(28, item.boundsPct.height))}%`,
                                   }}
@@ -3815,12 +3825,14 @@ export function ReportView({
                                   alt={`Before clicking ${lightboxItem.label}`}
                                   className="w-full h-auto block"
                                 />
-                                {lightboxItem.boundsPct && (
+                                {lightboxItem.boundsPct &&
+                                  lightboxItem.boundsPct.y >= 0 &&
+                                  lightboxItem.boundsPct.y <= 92 && (
                                   <span
                                     aria-hidden="true"
                                     style={{
                                       left: `${Math.max(1, Math.min(92, lightboxItem.boundsPct.x))}%`,
-                                      top: `${Math.max(1, Math.min(90, lightboxItem.boundsPct.y))}%`,
+                                      top: `${Math.max(1, Math.min(88, lightboxItem.boundsPct.y))}%`,
                                       width: `${Math.max(5, Math.min(35, lightboxItem.boundsPct.width))}%`,
                                       height: `${Math.max(6, Math.min(28, lightboxItem.boundsPct.height))}%`,
                                     }}
@@ -3871,6 +3883,7 @@ export function ReportView({
         </section>
 
         {/* 05 / RÉSUMÉ & 2026 AI SKILLS BENCHMARK */}
+        {showResumeSection && (
         <section
           id="resume"
           className="border-t border-[#d4d8e4] bg-[#eef1f8]"
@@ -4485,6 +4498,7 @@ export function ReportView({
             )}
           </div>
         </section>
+        )}
 
         {/* 04 / OPTIONAL CODING AGENT PROMPT */}
         <section className="no-print wrap-editorial pt-16">

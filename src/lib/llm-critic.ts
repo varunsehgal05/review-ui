@@ -1072,38 +1072,44 @@ export async function generateReportFromAudit(params: {
   const recommendedLlmsTxt = buildRecommendedLlmsTxt(artifacts, category, targetRole);
   const recommendedJsonLd = buildRecommendedJsonLd(artifacts, category, targetRole);
 
-  const baselineResume = buildBaselineResumeReview({
-    resumeArtifacts: artifacts.resumeArtifacts,
-    siteText: `${artifacts.interactiveSignals.textSample}\n${artifacts.renderedSignals.textSample}`,
-    siteTitle: artifacts.siteTitle,
-    siteHost: artifacts.host,
-    targetUrl: artifacts.normalizedUrl,
-    targetRole,
-    category,
-    reviewLevel,
-    jobDescription,
-  });
+  const shouldIncludeResumeReview =
+    category === "portfolio" || Boolean(artifacts.resumeArtifacts?.found);
+  const baselineResume = shouldIncludeResumeReview
+    ? buildBaselineResumeReview({
+        resumeArtifacts: artifacts.resumeArtifacts,
+        siteText: `${artifacts.interactiveSignals.textSample}\n${artifacts.renderedSignals.textSample}`,
+        siteTitle: artifacts.siteTitle,
+        siteHost: artifacts.host,
+        targetUrl: artifacts.normalizedUrl,
+        targetRole,
+        category,
+        reviewLevel,
+        jobDescription,
+      })
+    : undefined;
 
-  const resumeReview: ResumeReviewData = {
-    ...baselineResume,
-    summary: critique.resumeSummary?.trim() || baselineResume.summary,
-    strengths:
-      Array.isArray(critique.resumeStrengths) && critique.resumeStrengths.length > 0
-        ? critique.resumeStrengths.slice(0, 4)
-        : baselineResume.strengths,
-    improvements:
-      Array.isArray(critique.resumeImprovements) && critique.resumeImprovements.length > 0
-        ? critique.resumeImprovements.slice(0, 4)
-        : baselineResume.improvements,
-    aiUsageInsights: {
-      verdict: critique.aiUsageVerdict?.trim() || baselineResume.aiUsageInsights.verdict,
-      adoptedPractices: baselineResume.aiUsageInsights.adoptedPractices,
-      recommendedAiUpgrades:
-        Array.isArray(critique.recommendedAiUpgrades) && critique.recommendedAiUpgrades.length > 0
-          ? critique.recommendedAiUpgrades.slice(0, 4)
-          : baselineResume.aiUsageInsights.recommendedAiUpgrades,
-    },
-  };
+  const resumeReview: ResumeReviewData | undefined = baselineResume
+    ? {
+        ...baselineResume,
+        summary: critique.resumeSummary?.trim() || baselineResume.summary,
+        strengths:
+          Array.isArray(critique.resumeStrengths) && critique.resumeStrengths.length > 0
+            ? critique.resumeStrengths.slice(0, 4)
+            : baselineResume.strengths,
+        improvements:
+          Array.isArray(critique.resumeImprovements) && critique.resumeImprovements.length > 0
+            ? critique.resumeImprovements.slice(0, 4)
+            : baselineResume.improvements,
+        aiUsageInsights: {
+          verdict: critique.aiUsageVerdict?.trim() || baselineResume.aiUsageInsights.verdict,
+          adoptedPractices: baselineResume.aiUsageInsights.adoptedPractices,
+          recommendedAiUpgrades:
+            Array.isArray(critique.recommendedAiUpgrades) && critique.recommendedAiUpgrades.length > 0
+              ? critique.recommendedAiUpgrades.slice(0, 4)
+              : baselineResume.aiUsageInsights.recommendedAiUpgrades,
+        },
+      }
+    : undefined;
 
   const enrichedAtoZAudit = artifacts.aToZAudit
     ? {

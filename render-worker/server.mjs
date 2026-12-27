@@ -1583,12 +1583,15 @@ app.post("/audit", async (req, res) => {
             const vw = Math.max(320, window.innerWidth || 1440);
             const vh = Math.max(400, window.innerHeight || 900);
             const clampPct = (n) => Math.max(0, Math.min(100, Math.round(n * 10) / 10));
-            const boundsPct = {
-              x: clampPct((r.left / vw) * 100),
-              y: clampPct((Math.max(0, r.top) / vh) * 100),
-              width: clampPct((r.width / vw) * 100),
-              height: clampPct((r.height / vh) * 100),
-            };
+            const boundsPct =
+              r.top >= 0 && r.bottom <= vh
+                ? {
+                    x: clampPct((r.left / vw) * 100),
+                    y: clampPct((r.top / vh) * 100),
+                    width: clampPct((r.width / vw) * 100),
+                    height: clampPct((r.height / vh) * 100),
+                  }
+                : undefined;
             const hitTarget = el.closest("button, a[href], [role='button']") || el;
             const hr = hitTarget.getBoundingClientRect();
             const hitboxPx = { width: Math.round(Math.max(r.width, hr.width)), height: Math.round(Math.max(r.height, hr.height)) };
@@ -1863,7 +1866,7 @@ app.post("/audit", async (req, res) => {
               .trim();
           const activeWins = document.querySelectorAll(".app-window").length;
           const openMenus = Array.from(
-            document.querySelectorAll('[role="menu"], [role="listbox"], [data-state="open"], [aria-expanded="true"], nav ul ul, [class*="dropdown" i][class*="open" i]')
+            document.querySelectorAll('[role="menu"], [role="listbox"], [data-state="open"], [aria-expanded="true"], nav ul ul, .w-dropdown-list.w--open, .w--open, [class*="dropdown" i][class*="open" i]')
           ).filter((m) => {
             const mr = m.getBoundingClientRect();
             const mst = window.getComputedStyle(m);
@@ -1911,7 +1914,7 @@ app.post("/audit", async (req, res) => {
               .evaluate((el) => {
                 const s = window.getComputedStyle(el);
                 const openCount = Array.from(
-                  document.querySelectorAll('[role="menu"], [role="listbox"], [data-state="open"], [aria-expanded="true"], nav ul ul')
+                  document.querySelectorAll('[role="menu"], [role="listbox"], [data-state="open"], [aria-expanded="true"], nav ul ul, .w-dropdown-list.w--open, .w--open')
                 ).filter((m) => {
                   const mr = m.getBoundingClientRect();
                   const mst = window.getComputedStyle(m);
@@ -1952,32 +1955,36 @@ app.post("/audit", async (req, res) => {
       let clickErr = "";
       if (item.isDockApp) {
         try {
-          await loc.evaluate((el) => el.click(), undefined, { timeout: 600 });
+          await loc.evaluate((el) => el.click(), undefined, { timeout: 500 });
         } catch {
           try {
-            await loc.click({ force: true, timeout: 550 });
-          } catch (err2) {
-            clickErr = err2 instanceof Error ? err2.message.slice(0, 80) : "click intercepted";
+            await loc.click({ force: true, timeout: 400 });
+          } catch {
+            clickErr = "Control is covered or did not respond cleanly within timeout";
           }
         }
       } else if (item.kind === "route") {
         try {
-          await loc.click({ timeout: 800 });
+          await loc.click({ timeout: 600 });
         } catch {
           try {
-            await loc.click({ timeout: 550, force: true });
-          } catch (err2) {
-            clickErr = err2 instanceof Error ? err2.message.slice(0, 80) : "click intercepted";
+            await loc.click({ timeout: 400, force: true });
+          } catch {
+            try {
+              await loc.evaluate((el) => el.click(), undefined, { timeout: 400 });
+            } catch {
+              clickErr = "Navigation link could not be clicked (covered or offscreen)";
+            }
           }
         }
       } else {
         try {
-          await loc.click({ force: true, timeout: 550 });
+          await loc.click({ force: true, timeout: 380 });
         } catch {
           try {
-            await loc.evaluate((el) => el.click(), undefined, { timeout: 600 });
-          } catch (err3) {
-            clickErr = err3 instanceof Error ? err3.message.slice(0, 80) : "click intercepted";
+            await loc.evaluate((el) => el.click(), undefined, { timeout: 450 });
+          } catch {
+            clickErr = "Button did not respond within timeout (likely animated or covered)";
           }
         }
       }
@@ -2089,7 +2096,7 @@ app.post("/audit", async (req, res) => {
           const activeWinText = (activeEl?.textContent || "").replace(/\s+/g, " ").trim();
           const activeWins = document.querySelectorAll(".app-window").length;
           const openMenus = Array.from(
-            document.querySelectorAll('[role="menu"], [role="listbox"], [data-state="open"], [aria-expanded="true"], nav ul ul, [class*="dropdown" i][class*="open" i]')
+            document.querySelectorAll('[role="menu"], [role="listbox"], [data-state="open"], [aria-expanded="true"], nav ul ul, .w-dropdown-list.w--open, .w--open, [class*="dropdown" i][class*="open" i]')
           ).filter((m) => {
             const mr = m.getBoundingClientRect();
             const mst = window.getComputedStyle(m);
@@ -2277,10 +2284,16 @@ app.post("/audit", async (req, res) => {
           (Boolean(afterSnap.activeTitle) && afterSnap.activeTitle !== beforeSnap.activeTitle);
         const modalVisualSig = `${afterSnap.url}::${item.label}::${afterSnap.activeTitle || ""}::${afterSnap.activeWinText.slice(0, 80)}`;
 
+        const cleanTitleChip = newHeading
+          ? newHeading.length <= 44
+            ? newHeading
+            : newHeading.slice(0, 44).replace(/\s+\S*$/, "") || newHeading.slice(0, 44)
+          : "";
+
         if (afterSnap.url !== beforeSnap.url) {
           outcome = "navigated";
           responsive = true;
-          detail = `Switched to ${afterSnap.url.slice(0, 80)}${newHeading ? ` · "${newHeading.slice(0, 48)}"` : ""} (${afterSnap.len} chars)`;
+          detail = `Switched to ${afterSnap.url.slice(0, 80)}${cleanTitleChip ? ` · "${cleanTitleChip}"` : ""} (${afterSnap.len} chars)`;
           if (!journeyPages.includes(afterSnap.url)) journeyPages.push(afterSnap.url);
           itemImageKey = await recordAtoZScreenshot(`nav:${item.label}:${afterSnap.url}`);
         } else if (windowOpened || hoverOpenedDropdown) {
@@ -2288,7 +2301,7 @@ app.post("/audit", async (req, res) => {
           responsive = true;
           detail = hoverOpenedDropdown
             ? `Opened dropdown/popover menu on hover (${afterSnap.openMenus || 1} active panel)`
-            : `Opened window (${afterSnap.activeTitle || newHeading || "interactive view"} · ${afterSnap.activeWinText.length || afterSnap.len} chars)`;
+            : `Opened window (${afterSnap.activeTitle || cleanTitleChip || "interactive view"} · ${afterSnap.activeWinText.length || afterSnap.len} chars)`;
           if (!seenWindowSigs.has(modalVisualSig)) {
             seenWindowSigs.add(modalVisualSig);
             itemImageKey = await recordAtoZScreenshot(`dlg:${item.label}:${modalVisualSig}`);
@@ -2302,7 +2315,7 @@ app.post("/audit", async (req, res) => {
         ) {
           outcome = "switched_state";
           responsive = true;
-          detail = `Updated view (${newHeading?.slice(0, 48) || `${afterSnap.len} chars visible`})`;
+          detail = `Updated view (${cleanTitleChip || `${afterSnap.len} chars visible`})`;
         } else if (beforeAriaSelected === "true") {
           outcome = "switched_state";
           responsive = true;
