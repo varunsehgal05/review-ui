@@ -27,7 +27,7 @@ async function tryRenderWorkerAudit(
   try {
     await advanceStage("Dispatching browser audit to Render worker");
     const secret = process.env.RENDER_WORKER_SECRET?.trim() || "";
-    const res = await fetch(`${workerUrl}/audit`, {
+    const reqInit: RequestInit = {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -42,7 +42,15 @@ async function tryRenderWorkerAudit(
         ...(resumeInput?.resumeUrl || resumeInput?.resumeText ? { resumeInput } : {}),
       }),
       signal: AbortSignal.timeout(125000),
-    });
+    };
+    let res = await fetch(`${workerUrl}/audit`, reqInit);
+    if (res.status === 502 || res.status === 503) {
+      await new Promise((r) => setTimeout(r, 3000));
+      res = await fetch(`${workerUrl}/audit`, {
+        ...reqInit,
+        signal: AbortSignal.timeout(125000),
+      });
+    }
     if (!res.ok) return null;
 
     const payload = (await res.json()) as {

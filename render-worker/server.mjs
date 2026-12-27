@@ -782,6 +782,10 @@ app.post("/audit", async (req, res) => {
         "--disable-setuid-sandbox",
         "--disable-dev-shm-usage",
         "--disable-gpu",
+        "--disable-features=IsolateOrigins,site-per-process",
+        "--renderer-process-limit=1",
+        "--disable-extensions",
+        "--js-flags=--max-old-space-size=192",
       ],
     });
     const noJsContext = await browser.newContext({
@@ -1305,18 +1309,18 @@ app.post("/audit", async (req, res) => {
     const externalQueue = allDiscovered.filter((i) => i.kind === "external").slice(0, isFullAtoZ ? 5 : 2);
     const utilityQueue = allDiscovered.filter((i) => i.isUtility && !i.isResume && !i.isPrimaryMode);
 
-    const maxItems = isFullAtoZ ? 24 : 10;
+    const maxItems = isFullAtoZ ? 18 : 8;
     const orderedQueue = [
       ...resumeControls.slice(0, 1),
       ...dockAppsPrimary,
-      ...tabs.slice(0, 4),
-      ...functionalButtons.slice(0, 5),
+      ...tabs.slice(0, 3),
+      ...functionalButtons.slice(0, 4),
       ...dockAppsSecondary,
       ...otherApps,
       ...recruiterModes,
       ...otherModes,
-      ...tabs.slice(4),
-      ...functionalButtons.slice(5),
+      ...tabs.slice(3),
+      ...functionalButtons.slice(4),
       ...routeQueue,
       ...externalQueue,
       ...utilityQueue,
@@ -1345,8 +1349,8 @@ app.post("/audit", async (req, res) => {
     let downloadedPdfText = "";
     let downloadedPdfUrl = "";
     let resumeModalText = "";
-    const aToZDeadline = Date.now() + (isFullAtoZ ? 36000 : 11000);
-    const maxAtoZScreenshots = isFullAtoZ ? 20 : 6;
+    const aToZDeadline = Date.now() + (isFullAtoZ ? 32000 : 10000);
+    const maxAtoZScreenshots = isFullAtoZ ? 15 : 6;
     let aToZScreenshotIdx = 0;
     let lastScreenshotSig = "";
     const seenWindowSigs = new Set();
@@ -1357,7 +1361,7 @@ app.post("/audit", async (req, res) => {
     const recordAtoZScreenshot = async (sig) => {
       if (aToZScreenshotIdx >= maxAtoZScreenshots || sig === lastScreenshotSig) return undefined;
       try {
-        const shotBuf = await captureViewportJpeg(48);
+        const shotBuf = await captureViewportJpeg(42);
         const key = `atoz_${aToZScreenshotIdx++}`;
         images[key] = shotBuf;
         lastScreenshotSig = sig;
@@ -2223,6 +2227,8 @@ app.post("/audit", async (req, res) => {
         }
       }
     } catch {}
+    await desktopCdp?.detach().catch(() => {});
+    await page.goto("about:blank").catch(() => {});
     await desktopContext.close();
 
     const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
