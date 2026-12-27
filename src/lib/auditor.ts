@@ -1461,7 +1461,7 @@ export async function runPlaywrightAudit(
             isDockApp: boolean;
             isResume: boolean;
           }> = [];
-          const seenKeys = new Set<string>();
+          const seenKeys = new Map<string, number>();
 
           for (const el of els) {
             if ((el as HTMLButtonElement).disabled) continue;
@@ -1543,9 +1543,19 @@ export async function runPlaywrightAudit(
               kind = "tab";
             }
 
+            const isDockApp = Boolean(el.hasAttribute("data-app-id") || el.classList.contains("dock-item"));
             const dedupeKey = `${kind}:${displayLabel.toLowerCase()}:${href.slice(0, 60)}`;
-            if (seenKeys.has(dedupeKey)) continue;
-            seenKeys.add(dedupeKey);
+            const existingIdx = seenKeys.get(dedupeKey);
+            if (existingIdx !== undefined) {
+              if (isDockApp && !rawItems[existingIdx].isDockApp) {
+                const upgradedKey = `${kind}:${displayLabel.toLowerCase().replace(/[^a-z0-9:/._-]+/g, "_").slice(0, 40)}:dock`;
+                el.setAttribute("data-ss-probe", upgradedKey);
+                rawItems[existingIdx].probeKey = upgradedKey;
+                rawItems[existingIdx].isDockApp = true;
+              }
+              continue;
+            }
+            seenKeys.set(dedupeKey, rawItems.length);
 
             const isPrimaryMode = /\b(recruiter brief|simple mode|classic view|lo-fi|switch perspective|recruiter)\b/i.test(
               `${displayLabel} ${ariaOrTitle}`
@@ -1553,7 +1563,6 @@ export async function runPlaywrightAudit(
             const isUtility = /\b(12h|24h|sound|volume|wi-fi|wifi|battery|95%|100%|spotlight|screensaver|replay|rebuild|previous history|next history|icons grid|columns list)\b/i.test(
               `${displayLabel} ${ariaOrTitle}`
             );
-            const isDockApp = Boolean(el.hasAttribute("data-app-id") || el.classList.contains("dock-item"));
             const isResume = /\b(résumé|resume|\bcv\b)\b/i.test(`${displayLabel} ${ariaOrTitle} ${href}`);
             const stableKey = `${kind}:${displayLabel.toLowerCase().replace(/[^a-z0-9:/._-]+/g, "_").slice(0, 40)}:${href.replace(/[^a-z0-9:/._-]+/g, "_").slice(0, 40)}`;
             el.setAttribute("data-ss-probe", stableKey);
@@ -1664,7 +1673,7 @@ export async function runPlaywrightAudit(
           type: "jpeg",
           quality: 52,
           animations: "disabled",
-          timeout: 5000,
+          timeout: 8000,
         });
         const key = `atoz_${aToZScreenshotIdx++}`;
         images[key] = shotBuf;
