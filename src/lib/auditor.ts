@@ -1648,7 +1648,7 @@ export async function runPlaywrightAudit(
     const aggregatedLinks: Array<{ href: string; text: string }> = [];
     let discoveredResumeUrl = "";
     let resumeModalText = "";
-    const aToZDeadline = Date.now() + (isFullAtoZ ? 72000 : 16000);
+    const aToZDeadline = Date.now() + (isFullAtoZ ? 62000 : 14000);
     const maxAtoZScreenshots = isFullAtoZ ? 24 : 6;
     let aToZScreenshotIdx = 0;
     let lastScreenshotSig = "";
@@ -1810,7 +1810,17 @@ export async function runPlaywrightAudit(
 
       const clickT0 = Date.now();
       let clickErr = "";
-      if (item.kind === "route") {
+      if (item.isDockApp) {
+        try {
+          await loc.evaluate((el) => (el as HTMLElement).click());
+        } catch {
+          try {
+            await loc.click({ force: true, timeout: 450 });
+          } catch (err2) {
+            clickErr = err2 instanceof Error ? err2.message.slice(0, 80) : "click intercepted";
+          }
+        }
+      } else if (item.kind === "route") {
         try {
           await loc.click({ timeout: 1000 });
         } catch {
@@ -1832,7 +1842,7 @@ export async function runPlaywrightAudit(
         }
       }
 
-      await page.waitForTimeout(item.isPrimaryMode ? 550 : 280);
+      await page.waitForTimeout(item.isPrimaryMode ? 550 : item.isDockApp ? 460 : 280);
       if (page.url() !== beforeSnap.url) {
         await page.waitForLoadState("networkidle", { timeout: 5500 }).catch(() => {});
         await page.waitForTimeout(750);
