@@ -183,6 +183,17 @@ export function normalizeResumeUrl(rawUrl: string): string {
   return trimmed;
 }
 
+export async function extractResumeTextFromPdfBytes(bytes: Uint8Array): Promise<string> {
+  if (bytes.byteLength < 64 || bytes.byteLength > 5 * 1024 * 1024) {
+    throw new Error("PDF file must be between 64 bytes and 5 MB.");
+  }
+  const extracted = await extractText(bytes, { mergePages: true });
+  return String(extracted.text || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 12000);
+}
+
 export async function fetchResumeTextFromUrl(
   rawUrl: string
 ): Promise<{ text: string; isPdf: boolean; finalUrl: string } | null> {
@@ -205,11 +216,7 @@ export async function fetchResumeTextFromUrl(
     if (ct.includes("application/pdf") || /\.pdf(?:$|[?#])/i.test(res.url || fetchUrl)) {
       const ab = await res.arrayBuffer();
       if (ab.byteLength > 5 * 1024 * 1024 || ab.byteLength < 64) return null;
-      const extracted = await extractText(new Uint8Array(ab), { mergePages: true });
-      const text = String(extracted.text || "")
-        .replace(/\s+/g, " ")
-        .trim()
-        .slice(0, 12000);
+      const text = await extractResumeTextFromPdfBytes(new Uint8Array(ab));
       return { text, isPdf: true, finalUrl: res.url || rawUrl };
     }
 

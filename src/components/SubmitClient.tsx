@@ -4,7 +4,7 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { signIn, signOut } from "next-auth/react";
-import { Ban } from "lucide-react";
+import { Ban, FileText, Upload, X } from "lucide-react";
 import { BrandMark } from "@/components/BrandMark";
 import { ButtonSpinner } from "@/components/Spinner";
 import {
@@ -142,6 +142,10 @@ export function SubmitClient({
   const [useResumeBenchmark, setUseResumeBenchmark] = useState(false);
   const [resumeUrlInput, setResumeUrlInput] = useState("");
   const [resumeTextInput, setResumeTextInput] = useState("");
+  const [resumeFileName, setResumeFileName] = useState<string | null>(null);
+  const [resumeUploading, setResumeUploading] = useState(false);
+  const [resumeUploadError, setResumeUploadError] = useState<string | null>(null);
+  const [resumeDragOver, setResumeDragOver] = useState(false);
 
   // Lists & polling
   const [requests, setRequests] = useState<ReviewRequestRecord[]>(initialRequests);
@@ -381,6 +385,36 @@ export function SubmitClient({
       setAuthError("Network error while creating sign-in link.");
     } finally {
       setAuthBusy(false);
+    }
+  }
+
+  async function handleResumeFileSelect(file: File | null | undefined) {
+    if (!file) return;
+    setResumeUploadError(null);
+    setResumeUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch("/api/resume/parse", {
+        method: "POST",
+        body: fd,
+      });
+      const data = (await res.json()) as {
+        fileName?: string;
+        charCount?: number;
+        text?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.text) {
+        setResumeUploadError(data.error || "Could not extract text from uploaded file.");
+        return;
+      }
+      setResumeTextInput(data.text);
+      setResumeFileName(`${data.fileName || file.name} (${data.charCount || data.text.length} chars)`);
+    } catch {
+      setResumeUploadError("Failed to upload and parse résumé file.");
+    } finally {
+      setResumeUploading(false);
     }
   }
 
@@ -1642,12 +1676,94 @@ export function SubmitClient({
                     </div>
 
                     {useResumeBenchmark && (
-                      <div className="space-y-2.5 pt-2 border-t border-[#e5e8f1]">
+                      <div className="space-y-3 pt-2 border-t border-[#e5e8f1]">
+                        {/* Upload PDF / TXT / MD dropzone */}
+                        <div
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            setResumeDragOver(true);
+                          }}
+                          onDragLeave={() => setResumeDragOver(false)}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            setResumeDragOver(false);
+                            const dropped = e.dataTransfer.files?.[0];
+                            void handleResumeFileSelect(dropped);
+                          }}
+                          className={`rounded-[10px] border border-dashed px-4 py-3.5 transition-colors ${
+                            resumeDragOver
+                              ? "border-[#141b33] bg-[#eef1f8]"
+                              : "border-[#b9c3dc] bg-[#fffefa]"
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-[#eef1f8] text-[#394982] shrink-0">
+                                {resumeUploading ? (
+                                  <ButtonSpinner className="w-4 h-4" />
+                                ) : resumeFileName ? (
+                                  <FileText className="w-4 h-4 text-[#245c4b]" aria-hidden="true" />
+                                ) : (
+                                  <Upload className="w-4 h-4" aria-hidden="true" />
+                                )}
+                              </span>
+                              <div className="min-w-0">
+                                <div className="text-[13px] font-medium text-[#141b33] truncate">
+                                  {resumeUploading
+                                    ? "Extracting text from uploaded file…"
+                                    : resumeFileName || "Upload Résumé file (PDF, TXT, or MD)"}
+                                </div>
+                                <div className="text-[11px] text-[#6d7894]">
+                                  Drag &amp; drop here or choose a file (max 5 MB)
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              {resumeFileName && !resumeUploading && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setResumeFileName(null);
+                                    setResumeTextInput("");
+                                    setResumeUploadError(null);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-full border border-[#e6beb7] bg-[#fce8e6] px-2.5 py-1 text-[11px] text-[#963c29] cursor-pointer"
+                                >
+                                  <X className="w-3 h-3" aria-hidden="true" />
+                                  <span>Clear</span>
+                                </button>
+                              )}
+                              <label className="btn-interactive inline-flex items-center gap-1.5 rounded-full bg-[#141b33] text-[#f5d565] px-3.5 py-1.5 text-[12px] font-medium hover:bg-[#1f2a4d] cursor-pointer">
+                                <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>{resumeFileName ? "Replace file" : "Choose file"}</span>
+                                <input
+                                  type="file"
+                                  accept=".pdf,.txt,.md,application/pdf,text/plain,text/markdown"
+                                  disabled={resumeUploading}
+                                  onChange={(e) => {
+                                    const f = e.target.files?.[0];
+                                    e.target.value = "";
+                                    void handleResumeFileSelect(f);
+                                  }}
+                                  className="sr-only"
+                                />
+                              </label>
+                            </div>
+                          </div>
+
+                          {resumeUploadError && (
+                            <p className="mt-2 text-[12px] text-[#963c29]" role="alert">
+                              {resumeUploadError}
+                            </p>
+                          )}
+                        </div>
+
                         <input
                           type="text"
                           value={resumeUrlInput}
                           onChange={(e) => setResumeUrlInput(e.target.value)}
-                          placeholder="Optional direct Résumé PDF / Google Drive / /resume URL"
+                          placeholder="Or paste direct Résumé PDF / Google Drive / /resume URL"
                           className="w-full rounded-[8px] border border-[#cbd0de] bg-[#fffefa] px-3 py-2 text-[13px]"
                         />
                         <textarea

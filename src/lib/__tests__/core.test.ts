@@ -21,6 +21,7 @@ import {
 import {
   buildBaselineResumeReview,
   detectCandidateRole,
+  extractResumeTextFromPdfBytes,
   extractSkillsFromText,
   normalizeResumeUrl,
 } from "@/lib/resume-analyzer";
@@ -361,6 +362,12 @@ Allow: /
     expect(review.aiSkillsScore).toBeGreaterThanOrEqual(60);
     expect(review.skillComparison.some((s) => s.category === "ai" && s.status === "matched")).toBe(
       true
+    );
+  });
+
+  it("rejects invalid tiny or oversized PDF uploads cleanly", async () => {
+    await expect(extractResumeTextFromPdfBytes(new Uint8Array(10))).rejects.toThrow(
+      /between 64 bytes/i
     );
   });
 });
