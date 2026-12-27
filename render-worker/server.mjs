@@ -1103,6 +1103,9 @@ app.post("/audit", async (req, res) => {
     const journeyPages = [normalizedUrl];
     const isFullAtoZ = auditDepth !== "standard";
 
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+    await page.waitForTimeout(250);
+
     const discoverInteractiveControls = async () => {
       return page
         .evaluate((baseOrigin) => {
@@ -1120,7 +1123,15 @@ app.post("/audit", async (req, res) => {
             const r = el.getBoundingClientRect();
             if (r.width < 10 || r.height < 10) continue;
             const st = window.getComputedStyle(el);
-            if (st.visibility === "hidden" || st.display === "none" || st.opacity === "0") continue;
+            if (
+              st.visibility === "hidden" ||
+              st.display === "none" ||
+              st.opacity === "0" ||
+              st.clip === "rect(0px, 0px, 0px, 0px)"
+            ) {
+              continue;
+            }
+            if (r.bottom <= 0 && r.height < 48) continue;
 
             const href = (el.getAttribute("href") || "").trim();
             if (/^(mailto:|tel:|javascript:)/i.test(href)) continue;
@@ -1143,8 +1154,10 @@ app.post("/audit", async (req, res) => {
             const displayLabel = label || href.slice(0, 40) || `Icon control #${rawItems.length + 1}`;
 
             if (
-              /^(skip|skip intro|accept cookies)$/i.test(displayLabel) ||
-              /\b(sign out|log out|logout|delete account|unsubscribe)\b/i.test(displayLabel)
+              /^(skip|skip intro|accept cookies|close|close window|minimize|maximize|dismiss|×|✕|–|—)$/i.test(displayLabel) ||
+              /^skip to\b/i.test(displayLabel) ||
+              /\b(sign out|log out|logout|delete account|unsubscribe)\b/i.test(displayLabel) ||
+              /\b(currently installing|coming soon|under development)\b/i.test(ariaOrTitle)
             ) {
               continue;
             }
@@ -1159,8 +1172,8 @@ app.post("/audit", async (req, res) => {
             } else if (
               el.hasAttribute("data-app") ||
               inDock ||
-              /\b(open|inspect|code|vscode|terminal|figma|notepad|resume|pdf|folder|project|brief|music|mail|explorer|app|showcase)\b/i.test(
-                displayLabel
+              /\b(open|inspect|code|vscode|terminal|figma|notepad|resume|résumé|pdf|folder|project|brief|music|mail|explorer|app|showcase|work|contact|reviews|settings|trash|spotlight)\b/i.test(
+                `${displayLabel} ${ariaOrTitle}`
               )
             ) {
               kind = "app";
@@ -1173,13 +1186,17 @@ app.post("/audit", async (req, res) => {
               kind = "tab";
             }
 
-            const dedupeKey = `${kind}:${displayLabel.toLowerCase()}:${href.slice(0, 80)}`;
+            const dedupeKey = `${kind}:${displayLabel.toLowerCase()}:${href.slice(0, 60)}`;
             if (seenKeys.has(dedupeKey)) continue;
             seenKeys.add(dedupeKey);
 
-            const probeId = rawItems.length;
-            el.setAttribute("data-ss-probe", String(probeId));
-            rawItems.push({ probeId, label: displayLabel, kind, href, missingA11yLabel });
+            const deferLate = /\b(recruiter brief|simple mode|classic view|lo-fi|screensaver|replay|rebuild|switch perspective|coffee)\b/i.test(
+              `${displayLabel} ${ariaOrTitle}`
+            );
+            const isResume = /\b(résumé|resume|\bcv\b)\b/i.test(`${displayLabel} ${ariaOrTitle} ${href}`);
+            const stableKey = `${kind}:${displayLabel.toLowerCase().replace(/[^a-z0-9:/._-]+/g, "_").slice(0, 40)}:${href.replace(/[^a-z0-9:/._-]+/g, "_").slice(0, 40)}`;
+            el.setAttribute("data-ss-probe", stableKey);
+            rawItems.push({ probeKey: stableKey, label: displayLabel, kind, href, missingA11yLabel, deferLate, isResume });
           }
           return rawItems;
         }, parsed.origin)
@@ -1187,27 +1204,30 @@ app.post("/audit", async (req, res) => {
     };
 
     const allDiscovered = await discoverInteractiveControls();
+    const resumeControls = allDiscovered.filter((i) => i.isResume && i.kind !== "external");
+    const nonDeferInPage = allDiscovered.filter((i) => !i.deferLate && !i.isResume);
     const inPageBuckets = {
-      app: allDiscovered.filter((i) => i.kind === "app"),
-      tab: allDiscovered.filter((i) => i.kind === "tab"),
-      button: allDiscovered.filter((i) => i.kind === "button"),
+      app: nonDeferInPage.filter((i) => i.kind === "app"),
+      tab: nonDeferInPage.filter((i) => i.kind === "tab"),
+      button: nonDeferInPage.filter((i) => i.kind === "button"),
     };
-    const orderedQueue = [];
+    const orderedQueue = [...resumeControls];
     const maxItems = isFullAtoZ ? 28 : 11;
-    while (orderedQueue.length < (isFullAtoZ ? 20 : 8)) {
+    while (orderedQueue.length < (isFullAtoZ ? 22 : 8)) {
       let addedAny = false;
       for (const k of ["app", "tab", "button"]) {
         const next = inPageBuckets[k].shift();
         if (next) {
           orderedQueue.push(next);
           addedAny = true;
-          if (orderedQueue.length >= (isFullAtoZ ? 20 : 8)) break;
+          if (orderedQueue.length >= (isFullAtoZ ? 22 : 8)) break;
         }
       }
       if (!addedAny) break;
     }
     orderedQueue.push(
-      ...allDiscovered.filter((i) => i.kind === "route").slice(0, isFullAtoZ ? 5 : 2),
+      ...allDiscovered.filter((i) => i.deferLate && !i.isResume).slice(0, 3),
+      ...allDiscovered.filter((i) => i.kind === "route" && !i.isResume).slice(0, isFullAtoZ ? 4 : 2),
       ...allDiscovered.filter((i) => i.kind === "external").slice(0, isFullAtoZ ? 5 : 2)
     );
 
@@ -1225,8 +1245,8 @@ app.post("/audit", async (req, res) => {
     const aggregatedLinks = [];
     let discoveredResumeUrl = "";
     let resumeModalText = "";
-    const aToZDeadline = Date.now() + (isFullAtoZ ? 34000 : 12000);
-    const maxAtoZScreenshots = isFullAtoZ ? 14 : 6;
+    const aToZDeadline = Date.now() + (isFullAtoZ ? 42000 : 12000);
+    const maxAtoZScreenshots = isFullAtoZ ? 20 : 6;
     let aToZScreenshotIdx = 0;
     let lastScreenshotSig = "";
     let nestedSubScreensTested = 0;
@@ -1236,7 +1256,7 @@ app.post("/audit", async (req, res) => {
     const recordAtoZScreenshot = async (sig) => {
       if (aToZScreenshotIdx >= maxAtoZScreenshots || sig === lastScreenshotSig) return undefined;
       try {
-        const shotBuf = await page.screenshot({ type: "jpeg", quality: 68 });
+        const shotBuf = await page.screenshot({ type: "jpeg", quality: 65 });
         const key = `atoz_${aToZScreenshotIdx++}`;
         images[key] = shotBuf;
         lastScreenshotSig = sig;
@@ -1293,7 +1313,9 @@ app.post("/audit", async (req, res) => {
 
       if (page.url() !== normalizedUrl) {
         await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 12000 }).catch(() => {});
-        await page.waitForTimeout(300);
+        await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
+        await page.waitForTimeout(450);
+        await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" })).catch(() => {});
         await discoverInteractiveControls();
       }
 
@@ -1301,14 +1323,15 @@ app.post("/audit", async (req, res) => {
         .locator('[role="dialog"] button[aria-label*="close" i], [role="dialog"] button:has-text("Close"), [role="dialog"] button:has-text("×"), dialog[open] button:has-text("Close")')
         .first();
       if (await openModalClose.isVisible().catch(() => false)) {
-        await openModalClose.click({ timeout: 1000 }).catch(() => {});
+        await openModalClose.click({ timeout: 800 }).catch(() => {});
         await page.waitForTimeout(150);
       }
 
-      const loc = page.locator(`[data-ss-probe="${item.probeId}"]`).first();
+      const safeAttr = item.probeKey.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+      const loc = page.locator(`[data-ss-probe="${safeAttr}"]`).first();
       if (!(await loc.isVisible().catch(() => false))) continue;
 
-      await loc.scrollIntoViewIfNeeded({ timeout: 1200 }).catch(() => {});
+      await loc.scrollIntoViewIfNeeded({ timeout: 1000 }).catch(() => {});
 
       const beforeSnap = await page
         .evaluate(() => {
@@ -1325,7 +1348,10 @@ app.post("/audit", async (req, res) => {
             const st = window.getComputedStyle(d);
             return rect.width > 0 && rect.height > 0 && st.display !== "none" && st.visibility !== "hidden";
           }).length;
-          return { url: window.location.href, len: txt.length, sig: `${txt.slice(0, 180)}::${txt.slice(-180)}`, heads, dialogs };
+          const closeBtns = Array.from(
+            document.querySelectorAll('button[title*="close" i], button[aria-label*="close" i]')
+          ).filter((b) => b.getBoundingClientRect().width > 0).length;
+          return { url: window.location.href, len: txt.length, sig: `${txt.slice(0, 180)}::${txt.slice(-180)}`, heads, dialogs, closeBtns };
         })
         .catch(() => null);
       if (!beforeSnap) continue;
@@ -1338,12 +1364,16 @@ app.post("/audit", async (req, res) => {
       const clickT0 = Date.now();
       let clickErr = "";
       try {
-        await loc.click({ timeout: 2000 });
+        await loc.click({ timeout: 1800 });
       } catch (err) {
-        clickErr = err instanceof Error ? err.message.slice(0, 80) : "click intercepted";
+        try {
+          await loc.click({ timeout: 1200, force: true });
+        } catch (err2) {
+          clickErr = err2 instanceof Error ? err2.message.slice(0, 80) : err instanceof Error ? err.message.slice(0, 80) : "click intercepted";
+        }
       }
 
-      await page.waitForTimeout(260);
+      await page.waitForTimeout(320);
       const latencyMs = Math.max(15, Date.now() - clickT0);
       const popupPage = await popupPromise;
 
@@ -1383,6 +1413,9 @@ app.post("/audit", async (req, res) => {
             const st = window.getComputedStyle(d);
             return rect.width > 0 && rect.height > 0 && st.display !== "none" && st.visibility !== "hidden";
           }).length;
+          const closeBtns = Array.from(
+            document.querySelectorAll('button[title*="close" i], button[aria-label*="close" i]')
+          ).filter((b) => b.getBoundingClientRect().width > 0).length;
           return {
             url: window.location.href,
             len: txt.length,
@@ -1390,8 +1423,9 @@ app.post("/audit", async (req, res) => {
             headsJoined: heads.slice(0, 6).join("|"),
             headings: heads.slice(0, 10),
             links: links.slice(0, 20),
-            txtSample: txt.slice(0, 1400),
+            txtSample: txt.slice(0, 2600),
             dialogs,
+            closeBtns,
           };
         })
         .catch(() => null);
@@ -1432,12 +1466,11 @@ app.post("/audit", async (req, res) => {
               return rect.width > 0 && rect.height > 0 && st.display !== "none" && st.visibility !== "hidden";
             });
             const modalText = modalEls.map((m) => m.innerText || "").join(" ").replace(/\s+/g, " ").trim();
-            const pdfEl = modalEls
-              .flatMap((m) => Array.from(m.querySelectorAll("a[href], iframe[src], embed[src], object[data]")))
+            const pdfEl = Array.from(document.querySelectorAll("iframe[src], embed[src], object[data], a[href]"))
               .find((el) => {
                 const u = el.getAttribute("href") || el.getAttribute("src") || el.getAttribute("data") || "";
                 const txt = el.innerText || "";
-                return /\.pdf(?:$|[?#])/i.test(u) || /drive\.google\.com/i.test(u) || /\b(resume|résumé|cv|download pdf)\b/i.test(`${u} ${txt}`);
+                return /\.pdf(?:$|[?#])/i.test(u) || /drive\.google\.com\/file/i.test(u) || /\b(download resume|download pdf|view pdf|resume pdf)\b/i.test(`${u} ${txt}`);
               });
             const rawAttr = pdfEl?.getAttribute("href") || pdfEl?.getAttribute("src") || pdfEl?.getAttribute("data") || "";
             let pdfUrl = "";
@@ -1455,11 +1488,18 @@ app.post("/audit", async (req, res) => {
         if (modalResumeProbe.pdfUrl && !discoveredResumeUrl) {
           discoveredResumeUrl = modalResumeProbe.pdfUrl;
         }
-        if (/\b(résumé|resume|\bcv\b)\b/i.test(item.label)) {
-          if (rawDialogTxt.length > resumeModalText.length) {
-            resumeModalText = rawDialogTxt.slice(0, 6000);
-          } else if (afterSnap.sig !== beforeSnap.sig && afterSnap.txtSample.length >= 120 && !resumeModalText) {
-            resumeModalText = afterSnap.txtSample.slice(0, 6000);
+        if (item.isResume) {
+          const freshResumeChunks = (rawDialogTxt || afterSnap.txtSample)
+            .split(/(?<=[.!?])\s+|\n+/)
+            .map((s) => s.trim())
+            .filter((s) => s.length >= 6 && !baselineLines.has(s));
+          const capturedResume = rawDialogTxt.length >= 120
+            ? rawDialogTxt
+            : freshResumeChunks.join(" ").length >= 100
+              ? freshResumeChunks.join(" ")
+              : afterSnap.txtSample;
+          if (capturedResume.length > resumeModalText.length) {
+            resumeModalText = capturedResume.slice(0, 8000);
           }
           if (afterSnap.url !== beforeSnap.url && !discoveredResumeUrl) {
             discoveredResumeUrl = afterSnap.url;
@@ -1487,12 +1527,13 @@ app.post("/audit", async (req, res) => {
           }
         }
 
+        const windowOpened = afterSnap.dialogs > beforeSnap.dialogs || afterSnap.closeBtns > beforeSnap.closeBtns;
         if (afterSnap.url !== beforeSnap.url) {
           outcome = "navigated";
           responsive = true;
           detail = `Navigated to ${afterSnap.url.slice(0, 80)}${newHeading ? ` · Heading: "${newHeading.slice(0, 42)}"` : ""}`;
           if (!journeyPages.includes(afterSnap.url)) journeyPages.push(afterSnap.url);
-        } else if (afterSnap.dialogs > beforeSnap.dialogs) {
+        } else if (windowOpened) {
           outcome = "opened_view";
           responsive = true;
           detail = `Opened dialog/window (${newHeading || "interactive overlay"})`;
@@ -1510,7 +1551,7 @@ app.post("/audit", async (req, res) => {
         }
 
         if (responsive && !itemImageKey) {
-          itemImageKey = await recordAtoZScreenshot(`${item.kind}:${afterSnap.url}:${afterSnap.sig}`);
+          itemImageKey = await recordAtoZScreenshot(`${item.kind}:${item.label}:${afterSnap.url}:${afterSnap.sig}`);
         }
 
         if (responsive && !capturedProjectShot && (item.kind === "app" || item.kind === "tab")) {
@@ -1612,10 +1653,19 @@ app.post("/audit", async (req, res) => {
         }
       }
 
-      if (afterSnap && afterSnap.dialogs > beforeSnap.dialogs) {
+      if (afterSnap && (afterSnap.dialogs > beforeSnap.dialogs || afterSnap.closeBtns > beforeSnap.closeBtns)) {
         await page.keyboard.press("Escape").catch(() => {});
-        await page.waitForTimeout(180);
-        if (escapeClosedModal === null) {
+        await page.waitForTimeout(140);
+        if (afterSnap.closeBtns > beforeSnap.closeBtns) {
+          const topWindowClose = page
+            .locator('button[title*="close" i], button[aria-label*="close" i]')
+            .last();
+          if (await topWindowClose.isVisible().catch(() => false)) {
+            await topWindowClose.click({ timeout: 800 }).catch(() => {});
+            await page.waitForTimeout(140);
+          }
+        }
+        if (afterSnap.dialogs > beforeSnap.dialogs && escapeClosedModal === null) {
           const stillOpen = await page.locator('[role="dialog"], dialog[open], [aria-modal="true"]').first().isVisible().catch(() => false);
           escapeClosedModal = !stillOpen;
         }
