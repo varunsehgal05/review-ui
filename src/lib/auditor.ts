@@ -1374,11 +1374,25 @@ export async function runPlaywrightAudit(
     images.desktop10 = await captureViewportJpeg(82);
     await onPreview?.(images.desktop10);
 
+    const computeLoaderScore = (detected: boolean, durationMs: number, hasSkip: boolean, stuck: boolean): { score: number; grade: "A" | "B" | "C" | "D" } => {
+      if (!detected) return { score: 10, grade: "A" };
+      if (stuck) return { score: 2, grade: "D" };
+      if (durationMs <= 1800) return hasSkip ? { score: 9, grade: "A" } : { score: 8, grade: "B" };
+      if (durationMs <= 3200) return hasSkip ? { score: 7, grade: "B" } : { score: 6, grade: "C" };
+      if (durationMs <= 5500) return hasSkip ? { score: 5, grade: "C" } : { score: 4, grade: "D" };
+      return hasSkip ? { score: 4, grade: "C" } : { score: 2, grade: "D" };
+    };
+    const loaderRating = computeLoaderScore(detectedLoadingScreen, loadingDurationMs, loadingHasSkip, stuckOnLoader);
+    const postLoaderSettleMs = Math.max(300, loadTimeMs - (detectedLoadingScreen ? loadingDurationMs : 0));
+
     const loadingScreenReview: LoadingScreenReview = (() => {
       if (!detectedLoadingScreen) {
         return {
           detected: false,
           durationMs: loadingDurationMs,
+          postLoaderSettleMs,
+          score: loaderRating.score,
+          grade: loaderRating.grade,
           hasSkipOption: false,
           stuckBlocked: false,
           verdict: "good",
@@ -1394,6 +1408,9 @@ export async function runPlaywrightAudit(
         return {
           detected: true,
           durationMs: loadingDurationMs,
+          postLoaderSettleMs,
+          score: loaderRating.score,
+          grade: loaderRating.grade,
           hasSkipOption: loadingHasSkip,
           skipButtonText: loadingSkipLabel,
           stuckBlocked: stuckOnLoader,
@@ -1420,6 +1437,9 @@ export async function runPlaywrightAudit(
         return {
           detected: true,
           durationMs: loadingDurationMs,
+          postLoaderSettleMs,
+          score: loaderRating.score,
+          grade: loaderRating.grade,
           hasSkipOption: loadingHasSkip,
           skipButtonText: loadingSkipLabel,
           stuckBlocked: false,
@@ -1444,6 +1464,9 @@ export async function runPlaywrightAudit(
       return {
         detected: true,
         durationMs: loadingDurationMs,
+        postLoaderSettleMs,
+        score: loaderRating.score,
+        grade: loaderRating.grade,
         hasSkipOption: loadingHasSkip,
         skipButtonText: loadingSkipLabel,
         stuckBlocked: false,
@@ -2960,8 +2983,15 @@ export async function runPlaywrightAudit(
         if (projPop) {
           await projPop.waitForLoadState("domcontentloaded", { timeout: 2200 }).catch(() => {});
           try {
-            images[shotKey] = await projPop.screenshot({ type: "jpeg", quality: 54, timeout: 1500 });
-          } catch {}
+            const shotBuf = await projPop.screenshot({ type: "jpeg", quality: 54, timeout: 1500 });
+            if (shotBuf && shotBuf.length > 512) {
+              images[shotKey] = shotBuf;
+            } else {
+              shotKey = "";
+            }
+          } catch {
+            shotKey = "";
+          }
           projSnap = await projPop
             .evaluate(() => ({
               text: (document.body?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 3500),
@@ -2976,7 +3006,12 @@ export async function runPlaywrightAudit(
           await projPop.close().catch(() => {});
         } else {
           try {
-            images[shotKey] = await captureViewportJpeg(56);
+            const shotBuf = await captureViewportJpeg(56);
+            if (shotBuf && shotBuf.length > 512) {
+              images[shotKey] = shotBuf;
+            } else {
+              shotKey = "";
+            }
           } catch {
             shotKey = "";
           }
@@ -3043,7 +3078,7 @@ export async function runPlaywrightAudit(
                   .replace(/\s+/g, " ")
                   .trim()
                   .slice(0, 38);
-                if (!lbl || /^(close|×|x|—|–|-|□|dismiss|cancel|back|minimize|maximize|full screen|skip to content|home|all)$/i.test(lbl)) continue;
+                if (!lbl || /^(close|×|x|—|–|-|□|dismiss|cancel|back|minimize|maximize|full screen|skip to content|home|all|active|production|research|complete|featured works|tech stack|experience)$/i.test(lbl)) continue;
                 if (b.hasAttribute("data-ss-proj")) continue;
                 const idx = out.length;
                 b.setAttribute("data-ss-projsub", String(idx));

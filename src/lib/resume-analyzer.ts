@@ -1,3 +1,4 @@
+import zlib from "node:zlib";
 import { extractText } from "unpdf";
 import { safeServerFetch, verifyPdfMagicBytes } from "@/lib/security";
 import {
@@ -6,6 +7,7 @@ import {
   extractSkillsFromText,
 } from "@/lib/ats-scoring";
 import type {
+  ResumeIdentityMismatch,
   ResumeReviewData,
   ResumeSkillComparison,
   ReviewLevel,
@@ -146,18 +148,82 @@ export function normalizeResumeUrl(rawUrl: string): string {
   return trimmed;
 }
 
+function extractRawPdfStringsFallback(bytes: Uint8Array): string {
+  const buf = Buffer.from(bytes);
+  const chunks: string[] = [];
+
+  const collectTextOperators = (source: string) => {
+    const litMatches = source.matchAll(/\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*(?:Tj|'|")/g);
+    for (const m of litMatches) {
+      const cleaned = m[1]
+        .replace(/\\n|\\r/g, " ")
+        .replace(/\\([()\\])/g, "$1")
+        .replace(/[^\x20-\x7E]/g, " ")
+        .trim();
+      if (cleaned.length >= 2) chunks.push(cleaned);
+    }
+    const tjArrayMatches = source.matchAll(/\[([\s\S]{1,1200}?)\]\s*TJ/g);
+    for (const m of tjArrayMatches) {
+      const inner = Array.from(m[1].matchAll(/\(([^()\\]*(?:\\.[^()\\]*)*)\)/g))
+        .map((x) => x[1].replace(/\\([()\\])/g, "$1"))
+        .join("");
+      const cleaned = inner.replace(/[^\x20-\x7E]/g, " ").trim();
+      if (cleaned.length >= 2) chunks.push(cleaned);
+    }
+  };
+
+  const latin = buf.toString("latin1");
+  collectTextOperators(latin);
+
+  // Decompress FlateDecode content streams for PDFs whose text operators are compressed
+  let searchPos = 0;
+  let inflatedStreams = 0;
+  while (inflatedStreams < 40) {
+    const sIdx = buf.indexOf("stream", searchPos, "latin1");
+    if (sIdx === -1) break;
+    let dataStart = sIdx + 6;
+    if (buf[dataStart] === 0x0d && buf[dataStart + 1] === 0x0a) dataStart += 2;
+    else if (buf[dataStart] === 0x0a || buf[dataStart] === 0x0d) dataStart += 1;
+    const eIdx = buf.indexOf("endstream", dataStart, "latin1");
+    if (eIdx === -1 || eIdx <= dataStart) break;
+    const rawStream = buf.subarray(dataStart, eIdx);
+    if (rawStream.length > 8 && rawStream.length < 2 * 1024 * 1024) {
+      try {
+        const inflated = zlib.inflateSync(rawStream);
+        collectTextOperators(inflated.toString("latin1"));
+        inflatedStreams += 1;
+      } catch {}
+    }
+    searchPos = eIdx + 9;
+  }
+
+  return chunks.join(" ").replace(/\s+/g, " ").trim().slice(0, 12000);
+}
+
 export async function extractResumeTextFromPdfBytes(bytes: Uint8Array): Promise<string> {
-  if (bytes.byteLength < 64 || bytes.byteLength > 5 * 1024 * 1024) {
-    throw new Error("PDF file must be between 64 bytes and 5 MB.");
+  if (bytes.byteLength < 32 || bytes.byteLength > 5 * 1024 * 1024) {
+    throw new Error("PDF file must be between 32 bytes and 5 MB.");
   }
   if (!verifyPdfMagicBytes(bytes)) {
     throw new Error("Uploaded file does not have a valid %PDF header signature.");
   }
-  const extracted = await extractText(bytes, { mergePages: true });
-  return String(extracted.text || "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 12000);
+  // Copy bytes before passing to unpdf/pdf.js because pdf.js may detach the input ArrayBuffer
+  const stableCopy = new Uint8Array(bytes);
+  let unpdfText = "";
+  try {
+    const extracted = await extractText(bytes.slice(), { mergePages: true });
+    unpdfText = String(extracted.text || "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 12000);
+  } catch {
+    unpdfText = "";
+  }
+  if (unpdfText.length >= 40) {
+    return unpdfText;
+  }
+  const fallbackText = extractRawPdfStringsFallback(stableCopy);
+  return (fallbackText.length > unpdfText.length ? fallbackText : unpdfText).slice(0, 12000);
 }
 
 export async function fetchResumeTextFromUrl(
@@ -206,9 +272,232 @@ export async function fetchResumeTextFromUrl(
   }
 }
 
+export function detectResumeIdentityMismatch(params: {
+  resumeText: string;
+  resumeSource?: ResumeReviewData["source"];
+  siteTitle?: string;
+  siteHost?: string;
+  siteText?: string;
+  targetUrl?: string;
+}): ResumeIdentityMismatch | undefined {
+  const {
+    resumeText,
+    resumeSource,
+    siteTitle = "",
+    siteHost = "",
+    siteText = "",
+    targetUrl = "",
+  } = params;
+  const trimmed = (resumeText || "").trim();
+  if (!trimmed || resumeSource === "portfolio_fallback") return undefined;
+
+  const hasResumeSectionSignals =
+    /\b(experience|education|skills|projects|summary|work history|intern|internship|university|college|b\.tech|bachelor|master|gpa|cgpa|certifications)\b/i.test(
+      trimmed
+    );
+  const nonResumeSignals =
+    /\b(invoice\s*#|total amount due|bill to|tax id|privacy policy|terms of service|Lorem ipsum|cookie policy|flight itinerary|boarding pass|receipt number|select \* from)\b/i.test(
+      trimmed
+    );
+
+  if (nonResumeSignals && !hasResumeSectionSignals) {
+    return {
+      mismatch: true,
+      kind: "not_a_resume",
+      portfolioIdentity: siteHost || siteTitle || "Audited site",
+      resumeIdentity: "Non-résumé document",
+      headline: "Notice: Uploaded document does not appear to be a résumé",
+      reason:
+        "The uploaded file lacks standard résumé sections (Experience, Education, Skills, Projects) and reads like a different document type, so the score and ATS feedback below may not reflect your actual CV.",
+      suggestion:
+        "Upload your actual CV / résumé (PDF, DOCX, or TXT) or paste your résumé text directly.",
+    };
+  }
+
+  if (!hasResumeSectionSignals && trimmed.length < 220) {
+    return {
+      mismatch: true,
+      kind: "not_a_resume",
+      portfolioIdentity: siteHost || siteTitle || "Audited site",
+      resumeIdentity: "Unrecognized file text",
+      headline: "Notice: Minimal résumé signals found in uploaded file",
+      reason:
+        "Very little CV structure (Experience, Skills, Education) was detected in the file you provided. Double-check that you uploaded the right résumé document.",
+      suggestion:
+        "Export a clean searchable PDF or DOCX version of your résumé and re-run.",
+    };
+  }
+
+  const normalizedSiteHost = siteHost
+    .toLowerCase()
+    .replace(/^www\./, "")
+    .split("/")[0]
+    .trim();
+  const resumeHead = trimmed.slice(0, 2400);
+  const resumeLower = trimmed.toLowerCase();
+  const siteCorpus = `${siteTitle} ${siteText.slice(0, 2800)}`;
+  const siteCorpusLower = siteCorpus.toLowerCase();
+
+  // Extract explicit GitHub/LinkedIn handles from both site and résumé
+  const ghRegex = /github\.com\/([a-z0-9-]{2,39})/gi;
+  const liRegex = /linkedin\.com\/in\/([a-z0-9-]{2,60})/gi;
+  const collectHandles = (src: string, re: RegExp) =>
+    Array.from(src.matchAll(re))
+      .map((m) => m[1].toLowerCase())
+      .filter((h) => !/^(sharearticle|company|school|topics|features|about|login)$/i.test(h));
+
+  const siteGh = collectHandles(siteCorpus, ghRegex);
+  const resGh = collectHandles(trimmed, ghRegex);
+  const siteLi = collectHandles(siteCorpus, liRegex);
+  const resLi = collectHandles(trimmed, liRegex);
+
+  // Extract probable owner name tokens from site title / intro / host
+  const nameBlocklist = new Set([
+    "portfolio",
+    "website",
+    "personal",
+    "developer",
+    "engineer",
+    "designer",
+    "studio",
+    "welcome",
+    "about",
+    "hello",
+    "home",
+    "work",
+    "projects",
+    "resume",
+    "vercel",
+    "netlify",
+    "github",
+    "pages",
+    "app",
+    "dev",
+    "com",
+    "org",
+    "runs",
+  ]);
+
+  const ownerTokens = new Set<string>();
+  const introMatch = siteCorpus.match(
+    /(?:hi,?\s*i['’]?m|hello,?\s*i['’]?m|i['’]?m|my name is)\s+([A-Z][a-z]{2,18}(?:\s+[A-Z][a-z]{2,18})?)/i
+  );
+  if (introMatch) {
+    for (const part of introMatch[1].toLowerCase().split(/\s+/)) {
+      if (part.length >= 3 && !nameBlocklist.has(part)) ownerTokens.add(part);
+    }
+  }
+  const cleanTitle = siteTitle.split(/[|\-–—·:]/)[0] || "";
+  for (const w of cleanTitle.split(/[^a-zA-Z]+/)) {
+    const low = w.toLowerCase();
+    if (low.length >= 3 && !nameBlocklist.has(low)) ownerTokens.add(low);
+  }
+  const hostStem = normalizedSiteHost.split(".")[0]?.replace(/portfolio|site|app|dev|os/gi, "") || "";
+  if (hostStem.length >= 4 && !nameBlocklist.has(hostStem)) {
+    ownerTokens.add(hostStem);
+  }
+  for (const h of [...siteGh, ...siteLi]) {
+    if (h.length >= 3) ownerTokens.add(h);
+  }
+
+  // Extract résumé candidate header name tokens (first ~8 words before email/headings)
+  const resumeHeaderMatch = resumeHead
+    .slice(0, 140)
+    .match(/^\s*([A-Z][a-zA-Z'-]{1,20}\s+[A-Z][a-zA-Z'-]{1,20}(?:\s+[A-Z][a-zA-Z'-]{1,20})?)/);
+  const resumeName = resumeHeaderMatch ? resumeHeaderMatch[1].trim() : "";
+
+  // Extract personal website URLs inside résumé
+  const resUrls = Array.from(
+    trimmed.matchAll(/\bhttps?:\/\/([a-z0-9.-]+\.[a-z]{2,})/gi)
+  )
+    .map((m) => m[1].toLowerCase().replace(/^www\./, ""))
+    .filter(
+      (h) =>
+        !/^(github\.com|linkedin\.com|twitter\.com|x\.com|leetcode\.com|kaggle\.com|medium\.com|youtube\.com|coursera\.org|udemy\.com|fonts\.googleapis\.com)$/i.test(
+          h
+        )
+    );
+
+  // Check if any owner identity clue appears in the résumé
+  const tokenMatchesResume = Array.from(ownerTokens).some(
+    (tok) => tok.length >= 3 && resumeLower.includes(tok)
+  );
+  const handleShared =
+    siteGh.some((h) => resGh.includes(h)) ||
+    siteLi.some((h) => resLi.includes(h)) ||
+    (normalizedSiteHost && resUrls.some((u) => u === normalizedSiteHost || u.includes(hostStem || "__none__")));
+
+  // 1) Explicit GitHub/LinkedIn handle mismatch when neither handle appears in resume and handles actively differ
+  if (
+    siteGh.length > 0 &&
+    resGh.length > 0 &&
+    !siteGh.some((h) => resGh.includes(h)) &&
+    !tokenMatchesResume
+  ) {
+    return {
+      mismatch: true,
+      kind: "wrong_person",
+      portfolioIdentity: normalizedSiteHost || `github.com/${siteGh[0]}`,
+      resumeIdentity: resumeName ? `${resumeName} (github.com/${resGh[0]})` : `github.com/${resGh[0]}`,
+      headline: "Notice: Portfolio link and uploaded résumé do not match",
+      reason: `The portfolio references github.com/${siteGh[0]}, whereas the uploaded résumé belongs to github.com/${resGh[0]}${resumeName ? ` (${resumeName})` : ""}.`,
+      suggestion: "Attach the résumé belonging to this portfolio owner, or verify you audited the intended website URL.",
+    };
+  }
+
+  // 2) Explicit personal portfolio URL in résumé points to a completely different website domain
+  if (
+    normalizedSiteHost &&
+    resUrls.length > 0 &&
+    !handleShared &&
+    !tokenMatchesResume &&
+    resUrls.every((u) => u !== normalizedSiteHost)
+  ) {
+    return {
+      mismatch: true,
+      kind: "wrong_domain",
+      portfolioIdentity: normalizedSiteHost,
+      resumeIdentity: resUrls[0],
+      headline: "Notice: Portfolio link and résumé website URL do not match",
+      reason: `You audited ${normalizedSiteHost || targetUrl}, while the résumé lists ${resUrls[0]}${resumeName ? ` (${resumeName})` : ""}. Make sure you attached the résumé matching this portfolio.`,
+      suggestion: `Update the link on your résumé to https://${normalizedSiteHost} or re-upload the matching CV.`,
+    };
+  }
+
+  // 3) Distinct candidate name on résumé vs distinct owner identity on portfolio
+  if (
+    resumeName &&
+    ownerTokens.size > 0 &&
+    !tokenMatchesResume &&
+    !handleShared
+  ) {
+    const firstResumeTok = resumeName.toLowerCase().split(/\s+/)[0] || "";
+    const siteMentionsResumeName =
+      firstResumeTok.length >= 3 && siteCorpusLower.includes(firstResumeTok);
+    if (!siteMentionsResumeName) {
+      const portfolioLabel =
+        cleanTitle.trim() || normalizedSiteHost || Array.from(ownerTokens)[0];
+      return {
+        mismatch: true,
+        kind: "wrong_person",
+        portfolioIdentity: portfolioLabel,
+        resumeIdentity: resumeName,
+        headline: "Notice: Your portfolio link and résumé appear to belong to different people",
+        reason: `The portfolio (${portfolioLabel}) does not match the name on the uploaded résumé (${resumeName}). Check if you uploaded the wrong file or audited someone else's link.`,
+        suggestion: `Make sure the uploaded résumé belongs to ${portfolioLabel} before relying on this scorecard.`,
+      };
+    }
+  }
+
+  return undefined;
+}
+
 export function buildBaselineResumeReview(params: {
   resumeArtifacts?: ResumeArtifacts;
   siteText: string;
+  siteTitle?: string;
+  siteHost?: string;
+  targetUrl?: string;
   targetRole: string;
   category: SiteCategory;
   reviewLevel?: ReviewLevel;
@@ -217,6 +506,9 @@ export function buildBaselineResumeReview(params: {
   const {
     resumeArtifacts,
     siteText,
+    siteTitle,
+    siteHost,
+    targetUrl,
     targetRole,
     category,
     reviewLevel = "intermediate",
@@ -363,12 +655,22 @@ export function buildBaselineResumeReview(params: {
     allowBenchmarkFallback: true,
   });
 
+  const identityMismatch = detectResumeIdentityMismatch({
+    resumeText: primaryText,
+    resumeSource: source,
+    siteTitle,
+    siteHost,
+    siteText,
+    targetUrl,
+  });
+
   return {
     found: Boolean(resumeArtifacts?.found),
     source,
     resumeUrl: resumeArtifacts?.resumeUrl,
     extractedResumeText: hasDedicatedResume ? resumeArtifacts!.text.slice(0, 12000) : undefined,
     inSiteResumeNote,
+    identityMismatch,
     candidateRole: spec.roleLabel,
     experienceLevelLabel: levelLabel,
     resumeScore,

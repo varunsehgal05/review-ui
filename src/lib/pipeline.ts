@@ -1,5 +1,6 @@
 import { runPlaywrightAudit, type AuditArtifacts } from "@/lib/auditor";
 import { generateReportFromAudit } from "@/lib/llm-critic";
+import { explainAuditFailure } from "@/lib/error-explainer";
 import {
   getPublicAppUrl,
   hasEmailDelivery,
@@ -143,15 +144,26 @@ export async function runReviewPipeline(
     await advanceStage("Saving captured screenshots");
 
     const imageUrls: Record<string, string> = {};
-    const imageEntries = Object.entries(artifacts.images);
-    for (let i = 0; i < imageEntries.length; i += 12) {
-      const batch = imageEntries.slice(i, i + 12);
+    const imageEntries = Object.entries(artifacts.images).filter(
+      ([, buf]) => Buffer.isBuffer(buf) && buf.length > 256
+    );
+    for (let i = 0; i < imageEntries.length; i += 8) {
+      const batch = imageEntries.slice(i, i + 8);
       await Promise.all(
         batch.map(async ([key, buffer]) => {
           if (key === "desktop10" && earlyHeroUrl) {
             imageUrls[key] = earlyHeroUrl;
-          } else {
+            return;
+          }
+          try {
             imageUrls[key] = await saveReportImage(record.id, key, buffer);
+          } catch {
+            // 1 quick retry for transient Blob / network hiccup
+            try {
+              imageUrls[key] = await saveReportImage(record.id, key, buffer);
+            } catch {
+              // non-fatal: ReportView handles missing URL cleanly
+            }
           }
         })
       );
@@ -246,28 +258,32 @@ export async function runReviewPipeline(
       error instanceof Error
         ? error.message
         : "Failed to inspect the submitted site.";
+    const explained = explainAuditFailure(message, record.url);
     await updateRequest(record.id, {
       status: "Failed",
       progressStage: "Review failed",
       completedStages,
-      errorMessage: message,
+      errorMessage: `${explained.headline}: ${explained.easyReason}`,
+      errorEasySummary: `${explained.easyReason} ${explained.whatToDo}`,
     });
 
     if (hasEmailDelivery()) {
       const baseUrl = getPublicAppUrl();
       const failPayload = {
         to: record.ownerEmail,
-        subject: `SiteScope review failed: ${record.url}`,
-        text: `We ran into an issue auditing ${record.url}:\n\n${message}\n\nTry again on Submit Desk: ${baseUrl}/submit`,
+        subject: `SiteScope review failed: ${record.url} (${explained.headline})`,
+        text: `We couldn't finish auditing ${record.url}.\n\nIn Easy Words: ${explained.easyReason}\nWhat to do next: ${explained.whatToDo}\n\nRetry on Submit Desk: ${baseUrl}/submit`,
         html: renderSiteScopeEmailHtml({
-          eyebrow: "REVIEW FAILED",
-          title: "We couldn't finish your audit",
+          eyebrow: "REVIEW FAILED · EXPLAINED IN EASY WORDS",
+          title: explained.headline,
           paragraphs: [
-            `Our browser audit for ${record.url} encountered an error and could not complete.`,
+            explained.easyReason,
+            `What you can do: ${explained.whatToDo}`,
           ],
           highlightBox: [
             { label: "Target URL", value: record.url },
-            { label: "Reason", value: message },
+            { label: "What happened", value: explained.headline },
+            { label: "Technical detail", value: explained.technicalDetail.slice(0, 180) },
           ],
           ctaLabel: "Retry on Submit Desk →",
           ctaUrl: `${baseUrl}/submit`,

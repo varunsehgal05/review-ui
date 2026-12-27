@@ -244,6 +244,9 @@ export interface AtsMatchResult {
 export interface LoadingScreenReview {
   detected: boolean;
   durationMs: number;
+  postLoaderSettleMs?: number;
+  score?: number; // 0..10
+  grade?: "A" | "B" | "C" | "D";
   hasSkipOption: boolean;
   skipButtonText?: string;
   stuckBlocked: boolean;
@@ -297,6 +300,16 @@ export interface ProjectAuditSummary {
   projects: AuditedProjectItem[];
 }
 
+export interface ResumeIdentityMismatch {
+  mismatch: boolean;
+  kind: "wrong_person" | "wrong_domain" | "not_a_resume";
+  portfolioIdentity: string;
+  resumeIdentity: string;
+  headline: string;
+  reason: string;
+  suggestion: string;
+}
+
 export interface ResumeReviewData {
   found: boolean;
   source:
@@ -308,6 +321,7 @@ export interface ResumeReviewData {
   resumeUrl?: string;
   extractedResumeText?: string;
   inSiteResumeNote?: string;
+  identityMismatch?: ResumeIdentityMismatch;
   candidateRole: string;
   experienceLevelLabel: string;
   resumeScore: number;
@@ -498,6 +512,7 @@ export interface PublicUserProfile {
   leaderboardEntriesCount: number;
   reviewsCount: number;
   lastLeaderboardPostAt?: string;
+  lastRankDigestAt?: string;
   settings?: UserSettings;
   joinedAt: string;
 }
@@ -685,6 +700,7 @@ export interface ReviewRequestRecord {
   completedStages?: string[];
   previewImageUrl?: string;
   errorMessage?: string;
+  errorEasySummary?: string;
   reportSlug?: string;
   version: number;
   previousReportSlug?: string;

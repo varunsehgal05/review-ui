@@ -21,11 +21,13 @@ import {
 import {
   buildBaselineResumeReview,
   detectCandidateRole,
+  detectResumeIdentityMismatch,
   evaluateAtsAgainstJobDescription,
   extractResumeTextFromPdfBytes,
   extractSkillsFromText,
   normalizeResumeUrl,
 } from "@/lib/resume-analyzer";
+import { explainAuditFailure } from "@/lib/error-explainer";
 import { checkSafeFilename, checkSafeText } from "@/lib/moderation";
 import {
   computeLeaderboardPoints,
@@ -477,8 +479,54 @@ Allow: /
 
   it("rejects invalid tiny or oversized PDF uploads cleanly", async () => {
     await expect(extractResumeTextFromPdfBytes(new Uint8Array(10))).rejects.toThrow(
-      /between 64 bytes/i
+      /between \d+ bytes/i
     );
+  });
+
+  it("extracts text from synthetic PDF streams via raw PDF fallback and detects wrong or mismatched resumes", async () => {
+    const rawPdf =
+      "%PDF-1.4\n1 0 obj<<>>endobj\nstream\nBT (Priya Sharma Product Designer Experience Skills Education github.com/priyasharma https://priyasharma.dev) Tj ET\nendstream\n%%EOF";
+    const pdfText = await extractResumeTextFromPdfBytes(new TextEncoder().encode(rawPdf));
+    expect(pdfText).toContain("Priya Sharma");
+    expect(pdfText).toContain("priyasharma.dev");
+
+    // 1) Mismatched person / portfolio URL notice
+    const mismatch = detectResumeIdentityMismatch({
+      resumeText: pdfText,
+      resumeSource: "user_provided",
+      siteTitle: "Pushkar Om — AI Engineer Portfolio",
+      siteHost: "pushkarom.vercel.app",
+      siteText: "Hi, I'm Pushkar Om. Building RepoSage and PushkarOS. github.com/pushkarom",
+      targetUrl: "https://pushkarom.vercel.app",
+    });
+    expect(mismatch?.mismatch).toBe(true);
+    expect(mismatch?.kind).toBe("wrong_person");
+    expect(mismatch?.headline).toContain("do not match");
+
+    // 2) Wrong non-resume file notice (e.g., invoice uploaded instead of resume)
+    const notResume = detectResumeIdentityMismatch({
+      resumeText:
+        "Invoice #INV-9921 Total Amount Due $450.00 Bill To Acme Corp Receipt Number 88412",
+      resumeSource: "user_provided",
+      siteTitle: "Pushkar Om Portfolio",
+      siteHost: "pushkarom.vercel.app",
+      siteText: "Pushkar Om",
+      targetUrl: "https://pushkarom.vercel.app",
+    });
+    expect(notResume?.mismatch).toBe(true);
+    expect(notResume?.kind).toBe("not_a_resume");
+
+    // 3) Matching owner portfolio & resume must NOT trigger false alarm
+    const validMatch = detectResumeIdentityMismatch({
+      resumeText:
+        "Pushkar Om Experience Backend & AI Intern at Jaypee University Skills Python FastAPI PyTorch github.com/pushkarom",
+      resumeSource: "site_modal",
+      siteTitle: "PushkarOS — Pushkar Om Portfolio",
+      siteHost: "pushkarom.vercel.app",
+      siteText: "Hi, I'm Pushkar Om. AI Engineer. github.com/pushkarom",
+      targetUrl: "https://pushkarom.vercel.app",
+    });
+    expect(validMatch).toBeUndefined();
   });
 });
 
@@ -663,5 +711,23 @@ describe("SiteScope security hardening", () => {
     } finally {
       await deleteBanById(ban.id);
     }
+  });
+});
+
+describe("Plain-English audit failure explainer", () => {
+  it("translates technical worker and network errors into clear user-friendly explanations", () => {
+    const etxt = explainAuditFailure(
+      "browserType.launch: spawn ETXTBSY /tmp/chromium",
+      "https://varunsehgal.runs-on.dev/"
+    );
+    expect(etxt.headline).toContain("worker startup hiccup");
+    expect(etxt.easyReason).not.toContain("--disable-field-trial-config");
+
+    const dnsErr = explainAuditFailure("net::ERR_NAME_NOT_RESOLVED", "https://broken.invalid");
+    expect(dnsErr.headline).toContain("not found online");
+    expect(dnsErr.whatToDo).toMatch(/spelling|URL/i);
+
+    const cfErr = explainAuditFailure("HTTP 403 Cloudflare protection", "https://example.com");
+    expect(cfErr.headline).toContain("bot protection");
   });
 });

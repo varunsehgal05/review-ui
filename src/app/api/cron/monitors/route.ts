@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { runReviewPipeline } from "@/lib/pipeline";
+import { runWeeklyLeaderboardRankDigest } from "@/lib/rank-digest";
 import { timingSafeCompare } from "@/lib/security";
 import {
   generateId,
@@ -65,10 +66,22 @@ export async function GET(request: Request) {
     }
   }
 
+  let digestSummary: { checkedCreators: number; sentCount: number } | null = null;
+  try {
+    const digest = await runWeeklyLeaderboardRankDigest();
+    digestSummary = {
+      checkedCreators: digest.checkedCreators,
+      sentCount: digest.sentCount,
+    };
+  } catch (err) {
+    console.warn("Weekly rank digest failed in cron:", err);
+  }
+
   return NextResponse.json({
     ok: true,
     checked: monitors.length,
     due: due.length,
     executed,
+    digestSummary,
   });
 }

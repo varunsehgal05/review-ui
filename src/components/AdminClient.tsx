@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { BrandMark } from "@/components/BrandMark";
 import { ButtonSpinner } from "@/components/Spinner";
+import { explainAuditFailure } from "@/lib/error-explainer";
 import type { CloudStackStatus } from "@/lib/cloud-status";
 import type {
   BanScope,
@@ -253,6 +254,36 @@ export function AdminClient({
   const [studioStatus, setStudioStatus] = useState<string | null>(null);
   const [emailTestBusy, setEmailTestBusy] = useState(false);
   const [emailTestResult, setEmailTestResult] = useState<string | null>(null);
+  const [rankDigestBusy, setRankDigestBusy] = useState(false);
+  const [rankDigestResult, setRankDigestResult] = useState<string | null>(null);
+
+  async function handleSendWeeklyRankDigest() {
+    setRankDigestBusy(true);
+    setRankDigestResult(null);
+    try {
+      const res = await fetch("/api/admin/rank-digest", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ force: true }),
+      });
+      const data = (await res.json()) as {
+        checkedCreators?: number;
+        sentCount?: number;
+        error?: string;
+      };
+      if (!res.ok) {
+        setRankDigestResult(data.error || "Weekly rank digest dispatch failed.");
+        return;
+      }
+      setRankDigestResult(
+        `Sent weekly leaderboard rank digest to ${data.sentCount ?? 0}/${data.checkedCreators ?? 0} ranked creator(s) ✓`
+      );
+    } catch {
+      setRankDigestResult("Network error while dispatching weekly rank digest.");
+    } finally {
+      setRankDigestBusy(false);
+    }
+  }
 
   async function handleRunEmailTests() {
     setEmailTestBusy(true);
@@ -1012,6 +1043,15 @@ export function AdminClient({
             </button>
             <button
               type="button"
+              disabled={rankDigestBusy}
+              onClick={() => void handleSendWeeklyRankDigest()}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#394982] bg-[#eef1f8] text-[#141b33] px-4 py-2 text-[13px] font-medium hover:bg-[#e1e6f4] cursor-pointer disabled:opacity-60"
+            >
+              {rankDigestBusy && <ButtonSpinner className="w-3.5 h-3.5" />}
+              <span>{rankDigestBusy ? "Sending ranks…" : "Weekly Rank Digest ✉"}</span>
+            </button>
+            <button
+              type="button"
               disabled={emailTestBusy}
               onClick={() => void handleRunEmailTests()}
               className="inline-flex items-center gap-1.5 rounded-full bg-[#141b33] text-[#f5d565] px-4 py-2 text-[13px] font-medium hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-60"
@@ -1028,9 +1068,18 @@ export function AdminClient({
             </button>
           </div>
         </div>
-        {emailTestResult && (
-          <div className="rounded-[12px] border border-[#b9decb] bg-[#eef7f3] px-4 py-2.5 text-[13px] text-[#245c4b]">
-            {emailTestResult}
+        {(emailTestResult || rankDigestResult) && (
+          <div className="space-y-2">
+            {emailTestResult && (
+              <div className="rounded-[12px] border border-[#b9decb] bg-[#eef7f3] px-4 py-2.5 text-[13px] text-[#245c4b]">
+                {emailTestResult}
+              </div>
+            )}
+            {rankDigestResult && (
+              <div className="rounded-[12px] border border-[#b9decb] bg-[#eef1f8] px-4 py-2.5 text-[13px] text-[#141b33]">
+                {rankDigestResult}
+              </div>
+            )}
           </div>
         )}
 
@@ -1560,11 +1609,20 @@ export function AdminClient({
                             <span>· {formatDateShort(req.createdAt)}</span>
                             <span>· {req.progressStage}</span>
                           </div>
-                          {req.errorMessage && (
-                            <div className="text-[12px] text-[#963c29]">
-                              Error: {req.errorMessage}
-                            </div>
-                          )}
+                          {req.errorMessage && (() => {
+                            const info = explainAuditFailure(req.errorMessage, req.url);
+                            return (
+                              <div className="rounded-[8px] border border-[#e6beb7] bg-[#fce8e6]/70 px-3 py-2 text-[12px] text-[#7a2b1c] space-y-0.5">
+                                <div className="font-semibold">{info.headline}</div>
+                                <div className="text-[#141b33]">
+                                  {req.errorEasySummary || info.easyReason}
+                                </div>
+                                <div className="font-mono-meta text-[10px] text-[#6d7894] truncate">
+                                  Technical: {req.errorMessage}
+                                </div>
+                              </div>
+                            );
+                          })()}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">

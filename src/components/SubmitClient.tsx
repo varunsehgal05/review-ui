@@ -8,6 +8,7 @@ import { Ban, FileText, Upload, X } from "lucide-react";
 import { BrandMark } from "@/components/BrandMark";
 import { useSitePreferences } from "@/components/SitePreferencesProvider";
 import { ButtonSpinner } from "@/components/Spinner";
+import { explainAuditFailure } from "@/lib/error-explainer";
 import {
   signInWithFirebaseGoogle,
   signOutFirebaseClient,
@@ -484,6 +485,12 @@ export function SubmitClient({
   async function handleResumeFileSelect(file: File | null | undefined) {
     if (!file) return;
     setResumeUploadError(null);
+    if (file.size > 4.5 * 1024 * 1024) {
+      setResumeUploadError(
+        "File is larger than 4.5 MB. Compress your PDF under 4.5 MB or paste your résumé text directly below."
+      );
+      return;
+    }
     setResumeUploading(true);
     try {
       const fd = new FormData();
@@ -492,20 +499,39 @@ export function SubmitClient({
         method: "POST",
         body: fd,
       });
-      const data = (await res.json()) as {
+      const rawBody = await res.text();
+      let data: {
         fileName?: string;
         charCount?: number;
         text?: string;
         error?: string;
-      };
+      } = {};
+      try {
+        data = JSON.parse(rawBody) as typeof data;
+      } catch {
+        data = {
+          error:
+            res.status === 413
+              ? "Uploaded file was too large for the server (keep PDFs under 4.5 MB)."
+              : `Server returned an unexpected response (HTTP ${res.status}). Try exporting as TXT/DOCX or paste your résumé text below.`,
+        };
+      }
       if (!res.ok || !data.text) {
-        setResumeUploadError(data.error || "Could not extract text from uploaded file.");
+        setResumeUploadError(
+          data.error ||
+            "Could not extract text from uploaded file. Try a text PDF, DOCX, TXT, or paste your résumé below."
+        );
         return;
       }
+      setUseResumeBenchmark(true);
       setResumeTextInput(data.text);
-      setResumeFileName(`${data.fileName || file.name} (${data.charCount || data.text.length} chars)`);
+      setResumeFileName(
+        `${data.fileName || file.name} (${data.charCount || data.text.length} chars)`
+      );
     } catch {
-      setResumeUploadError("Failed to upload and parse résumé file.");
+      setResumeUploadError(
+        "Network error while uploading résumé file. Check your connection and try again."
+      );
     } finally {
       setResumeUploading(false);
     }
@@ -1309,9 +1335,25 @@ export function SubmitClient({
                                 {req.status === "Completed"
                                   ? "Review complete"
                                   : req.status === "Failed"
-                                    ? req.errorMessage || "Failed"
+                                    ? explainAuditFailure(req.errorMessage, req.url).headline
                                     : `${req.progressStage} · ${getReviewTiming(req).remainingLabel}`}
                               </div>
+                              {req.status === "Failed" && (() => {
+                                const info = explainAuditFailure(req.errorMessage, req.url);
+                                return (
+                                  <div className="mt-2 rounded-[10px] border border-[#e6beb7] bg-[#fce8e6]/80 px-3 py-2 text-[12px] text-[#7a2b1c] space-y-1">
+                                    <p className="font-medium">
+                                      Why it failed (in easy words):{" "}
+                                      <span className="font-normal text-[#141b33]">
+                                        {req.errorEasySummary || info.easyReason}
+                                      </span>
+                                    </p>
+                                    <p className="text-[11px] text-[#4a5572]">
+                                      <strong>What to do:</strong> {info.whatToDo}
+                                    </p>
+                                  </div>
+                                );
+                              })()}
                             </div>
 
                             <div className="flex flex-wrap items-center gap-2">
@@ -1932,10 +1974,10 @@ export function SubmitClient({
                                 <div className="text-[13px] font-medium text-[#141b33] truncate">
                                   {resumeUploading
                                     ? "Extracting text from uploaded file…"
-                                    : resumeFileName || "Upload Résumé file (PDF, TXT, or MD)"}
+                                    : resumeFileName || "Upload Résumé file (PDF, DOCX, TXT, MD, or PNG/JPG)"}
                                 </div>
                                 <div className="text-[11px] text-[#6d7894]">
-                                  Drag &amp; drop here or choose a file (max 5 MB)
+                                  Drag &amp; drop here or choose a file (max 4.5 MB · auto-checks if it matches your portfolio)
                                 </div>
                               </div>
                             </div>
@@ -1960,7 +2002,7 @@ export function SubmitClient({
                                 <span>{resumeFileName ? "Replace file" : "Choose file"}</span>
                                 <input
                                   type="file"
-                                  accept=".pdf,.txt,.md,application/pdf,text/plain,text/markdown"
+                                  accept=".pdf,.docx,.txt,.md,.png,.jpg,.jpeg,.webp,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown,image/png,image/jpeg,image/webp"
                                   disabled={resumeUploading}
                                   onChange={(e) => {
                                     const f = e.target.files?.[0];

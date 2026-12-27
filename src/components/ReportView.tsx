@@ -47,6 +47,7 @@ interface ReportViewProps {
 
 const SECTIONS = [
   { id: "overview", label: "Overview" },
+  { id: "loading-screen", label: "Loading" },
   { id: "arrival", label: "First visit" },
   { id: "review", label: "Human UX" },
   { id: "projects", label: "Projects" },
@@ -56,6 +57,45 @@ const SECTIONS = [
   { id: "resume", label: "Résumé" },
   { id: "plan", label: "Next" },
 ] as const;
+
+function SafeAuditImage({
+  candidates,
+  alt,
+  className,
+  fallbackText = "Visual capture unavailable for this interactive view",
+}: {
+  candidates: Array<string | undefined>;
+  alt: string;
+  className?: string;
+  fallbackText?: string;
+}) {
+  const validUrls = candidates.filter((u): u is string => Boolean(u && u.trim()));
+  const [idx, setIdx] = useState(0);
+  const activeSrc = validUrls[idx];
+
+  if (!activeSrc) {
+    return (
+      <div className="w-full h-44 rounded-[10px] border border-dashed border-[#cbd0de] bg-[#eef1f8] flex flex-col items-center justify-center px-4 text-center gap-1.5">
+        <span className="font-mono-meta text-[11px] uppercase tracking-wider text-[#394982]">
+          Capture fallback
+        </span>
+        <span className="text-[12px] text-[#4a5572]">{fallbackText}</span>
+      </div>
+    );
+  }
+
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={activeSrc}
+      alt={alt}
+      loading="lazy"
+      decoding="async"
+      onError={() => setIdx((prev) => prev + 1)}
+      className={className}
+    />
+  );
+}
 
 function GradeBadge({ grade }: { grade: GradeLevel | null }) {
   if (grade === 0) {
@@ -225,7 +265,16 @@ function evaluateArrivalStepAssessment(params: {
 }): ArrivalAssessment {
   const { deviceKey, step, report } = params;
   const vitals = report.diagnostics.webVitals;
-  const lcpMs = vitals?.lcpMs ?? report.diagnostics.loadTimeMs ?? 0;
+  const rawLcpMs = vitals?.lcpMs ?? report.diagnostics.loadTimeMs ?? 0;
+  const loader = report.diagnostics.loadingScreenReview;
+  const hasSeparateLoader = Boolean(loader?.detected && (loader?.durationMs ?? 0) > 0);
+  // When a site has a dedicated loading/boot screen, measure the MAIN site settle time AFTER the loading screen closes
+  const postLoaderMs =
+    loader?.postLoaderSettleMs ??
+    (hasSeparateLoader
+      ? Math.max(400, rawLcpMs - Math.round((loader?.durationMs ?? 0) * 0.85))
+      : rawLcpMs);
+  const lcpMs = hasSeparateLoader ? postLoaderMs : rawLcpMs;
   const cls = vitals?.cls ?? 0;
   const mobile = report.diagnostics.mobileMetrics;
   const rawScore = report.agents.modes.raw.score;
@@ -323,17 +372,22 @@ function evaluateArrivalStepAssessment(params: {
       lcpMs > 3500);
 
   if (stillBlankEarly || lcpMs > 4000) {
+    const timingLabel = hasSeparateLoader
+      ? `${lcpMs}ms after loader cleared`
+      : `${lcpMs}ms LCP`;
     return {
       status: lcpMs > 5000 ? "bad" : "needs_work",
-      badge: lcpMs > 5000 ? `BAD · VERY SLOW (${lcpMs}ms LCP) ✕` : `NEEDS WORK · SLOW (${lcpMs}ms) ⚠`,
-      why: `At ${step.time}, visitors are still waiting on heavy scripts/assets (measured LCP ${lcpMs}ms, CLS ${cls}). Over ~3s wait causes noticeable first-visit bounce.`,
+      badge: lcpMs > 5000 ? `BAD · VERY SLOW (${timingLabel}) ✕` : `NEEDS WORK · SLOW (${timingLabel}) ⚠`,
+      why: hasSeparateLoader
+        ? `Even after the initial loading screen (${((loader?.durationMs ?? 0) / 1000).toFixed(1)}s, rated separately above) finished, the main page still needed ${lcpMs}ms to settle.`
+        : `At ${step.time}, visitors are still waiting on heavy scripts/assets (measured LCP ${lcpMs}ms, CLS ${cls}). Over ~3s wait causes noticeable first-visit bounce.`,
       whatToImprove: [
-        `Speed up Largest Contentful Paint from ${lcpMs}ms to <= 2,500ms.`,
-        ...(rawScore <= 4 ? ["Ensure hero text renders before JS executes so 1s screenshot isn't empty."] : []),
+        `Speed up main content paint from ${lcpMs}ms to <= 2,500ms${hasSeparateLoader ? " once loading ends" : ""}.`,
+        ...(rawScore <= 4 ? ["Ensure hero text renders before JS executes so early frames aren't empty."] : []),
       ],
       howToFix: [
         "Render the hero headline and summary directly in initial server HTML (SSR/SSG) with `font-display: swap`.",
-        "Lazy-load secondary windows/embeds (`Figma`, third-party widgets) and use lighter compressed background assets.",
+        "Lazy-load secondary windows/embeds (`Figma`, third-party widgets) and pre-hydrate hero data behind the loader instead of fetching after it fades out.",
       ],
     };
   }
@@ -341,7 +395,7 @@ function evaluateArrivalStepAssessment(params: {
   if (cls > 0.1 || lcpMs > 2500) {
     return {
       status: "needs_work",
-      badge: `NEEDS WORK · ${cls > 0.1 ? `CLS ${cls}` : `${lcpMs}ms LCP`} ⚠`,
+      badge: `NEEDS WORK · ${cls > 0.1 ? `CLS ${cls}` : hasSeparateLoader ? `${lcpMs}ms POST-LOADER` : `${lcpMs}ms LCP`} ⚠`,
       why:
         cls > 0.1
           ? `Visible elements shifted during load (CLS ${cls} > 0.10), making buttons jump under the cursor.`
@@ -1582,6 +1636,177 @@ export function ReportView({
           </section>
         )}
 
+        {/* DEDICATED LOADING SCREEN RATING SECTION */}
+        <section
+          id="loading-screen"
+          className="print-break border-t border-[#d4d8e4] bg-[#f4f6fb]"
+        >
+          <div className="wrap-editorial py-14 sm:py-16 space-y-8">
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div className="max-w-2xl space-y-2">
+                <div className="flex items-center gap-2 font-eyebrow text-[#394982]">
+                  <span>SEPARATE GATE · LOADING SCREEN RATING</span>
+                  <InfoHintButton
+                    term="Separate Loading Screen Rating"
+                    fallbackNote="We grade your loading/boot splash separately from your actual portfolio or site content. That way, an intentional boot animation is rated fairly on speed, Skip control, and visual handoff while the main site is reviewed right after loading finishes."
+                    align="left"
+                  />
+                </div>
+                <h2 className="editorial-h2 text-[30px] sm:text-[38px] text-[#141b33]">
+                  {loadingScreenReview?.detected
+                    ? "Loading screen rated separately from your main site"
+                    : "Direct load (no blocking loading screen)"}
+                </h2>
+                <p className="text-[15px] leading-[1.6] text-[#4a5572]">
+                  {loadingScreenReview?.summary ||
+                    "Visitors entered directly without hitting an intro preloader. Below shows initial boot handoff metrics vs settled main content."}
+                </p>
+              </div>
+
+              {loadingScreenReview && (
+                <div className="flex items-center gap-3 rounded-[14px] border border-[#cbd0de] bg-[#fffefa] px-5 py-3 shadow-xs">
+                  <div className="text-right">
+                    <div className="font-mono-meta text-[10px] uppercase text-[#4a5572]">
+                      Loader Rating
+                    </div>
+                    <div className="font-editorial text-[26px] leading-none text-[#141b33]">
+                      {loadingScreenReview.score ??
+                        (loadingScreenReview.verdict === "good"
+                          ? 9
+                          : loadingScreenReview.verdict === "needs_work"
+                            ? 6
+                            : 3)}
+                      <span className="text-[14px] text-[#6d7894]">/10</span>
+                    </div>
+                  </div>
+                  <span
+                    className={`inline-flex items-center justify-center w-10 h-10 rounded-full font-editorial text-[20px] font-semibold border ${
+                      (loadingScreenReview.grade ||
+                        (loadingScreenReview.verdict === "good" ? "A" : "C")) === "A"
+                        ? "bg-[#e3f2ec] border-[#b9decb] text-[#245c4b]"
+                        : (loadingScreenReview.grade || "C") === "B"
+                          ? "bg-[#eef1f8] border-[#c4cde3] text-[#141b33]"
+                          : "bg-[#fce8e6] border-[#e6beb7] text-[#963c29]"
+                    }`}
+                  >
+                    {loadingScreenReview.grade ||
+                      (loadingScreenReview.verdict === "good"
+                        ? "A"
+                        : loadingScreenReview.verdict === "needs_work"
+                          ? "C"
+                          : "D")}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {loadingScreenReview ? (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <div className="lg:col-span-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-3.5 space-y-2">
+                    <div className="flex items-center justify-between font-mono-meta text-[10px] uppercase text-[#394982]">
+                      <span>1. Loading / Boot State</span>
+                      <span>{(loadingScreenReview.durationMs / 1000).toFixed(1)}s</span>
+                    </div>
+                    <div className="rounded-[10px] overflow-hidden border border-[#d4d8e4] bg-[#0f1428] aspect-[16/10] flex items-center justify-center">
+                      <SafeAuditImage
+                        candidates={[loadingScreenReview.screenshot]}
+                        alt="Captured initial loading screen state"
+                        className="w-full h-full object-contain"
+                        fallbackText={`Instant paint · ${(loadingScreenReview.durationMs / 1000).toFixed(1)}s (no separate splash)`}
+                      />
+                    </div>
+                    <div className="font-mono-meta text-[11px] text-[#4a5572]">
+                      Skip button:{" "}
+                      {loadingScreenReview.hasSkipOption
+                        ? `"${loadingScreenReview.skipButtonText || "Available"}" ✓`
+                        : loadingScreenReview.detected
+                          ? "None detected"
+                          : "Not needed"}
+                    </div>
+                  </div>
+
+                  <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-3.5 space-y-2">
+                    <div className="flex items-center justify-between font-mono-meta text-[10px] uppercase text-[#245c4b]">
+                      <span>2. Main Site After Loader</span>
+                      <span>
+                        {loadingScreenReview.postLoaderSettleMs
+                          ? `${(loadingScreenReview.postLoaderSettleMs / 1000).toFixed(1)}s`
+                          : "Settled ✓"}
+                      </span>
+                    </div>
+                    <div className="rounded-[10px] overflow-hidden border border-[#d4d8e4] bg-[#141b33] aspect-[16/10] flex items-center justify-center">
+                      <SafeAuditImage
+                        candidates={[report.hero.heroImage]}
+                        alt="Main site immediately after loading screen completes"
+                        className="w-full h-full object-contain"
+                        fallbackText="Main hero settled view"
+                      />
+                    </div>
+                    <div className="font-mono-meta text-[11px] text-[#245c4b]">
+                      Reviewed in 01–06 below after splash ends
+                    </div>
+                  </div>
+                </div>
+
+                <div className="lg:col-span-6 rounded-[16px] border border-[#cbd0de] bg-[#fffefa] p-5 sm:p-6 space-y-4">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`rounded-full border px-2.5 py-0.5 font-mono-meta text-[10px] font-semibold uppercase ${
+                        loadingScreenReview.verdict === "good"
+                          ? "bg-[#e3f2ec] text-[#245c4b] border-[#b9decb]"
+                          : loadingScreenReview.verdict === "needs_work"
+                            ? "bg-[#fdf6e2] text-[#78530b] border-[#e7cf85]"
+                            : "bg-[#fce8e6] text-[#963c29] border-[#e6beb7]"
+                      }`}
+                    >
+                      {loadingScreenReview.badge}
+                    </span>
+                    <span className="font-mono-meta text-[11px] text-[#4a5572]">
+                      Wait: {(loadingScreenReview.durationMs / 1000).toFixed(1)}s
+                      {loadingScreenReview.postLoaderSettleMs
+                        ? ` · Post-loader paint: ${(loadingScreenReview.postLoaderSettleMs / 1000).toFixed(1)}s`
+                        : ""}
+                    </span>
+                  </div>
+
+                  <p className="text-[13.5px] leading-[1.6] text-[#141b33]">
+                    <strong className="text-[#394982]">In easy words:</strong>{" "}
+                    {loadingScreenReview.why}
+                  </p>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-[13px] pt-1 border-t border-[#e5e8f1]">
+                    <div className="space-y-1.5">
+                      <div className="font-mono-meta text-[10px] uppercase font-semibold text-[#963c29]">
+                        What to improve in Loader
+                      </div>
+                      <ul className="list-disc pl-4 space-y-1 text-[#4a5572]">
+                        {loadingScreenReview.whatToImprove.map((item, idx) => (
+                          <li key={idx}>{item}</li>
+                        ))}
+                      </ul>
+                    </div>
+                    <div className="space-y-1.5">
+                      <div className="font-mono-meta text-[10px] uppercase font-semibold text-[#245c4b]">
+                        How to improve &amp; speed up
+                      </div>
+                      <ul className="list-disc pl-4 space-y-1 text-[#4a5572]">
+                        {loadingScreenReview.howToFix.map((item, idx) => (
+                          <li key={idx}>{item}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-5 text-[13.5px] text-[#4a5572]">
+                This report was created before standalone Loading Screen scoring was enabled. Re-audit to inspect initial preloader timing separately from main site paint.
+              </div>
+            )}
+          </div>
+        </section>
+
         {/* 01 / HUMAN REVIEW · MOTION & CONTROL */}
         <section
           id="arrival"
@@ -1740,81 +1965,6 @@ export function ReportView({
                 )}
               </div>
             </div>
-
-            {loadingScreenReview && (
-              <div className="rounded-[16px] border border-[#333f69] bg-[#1b2342] p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-                <div className="lg:col-span-5">
-                  {loadingScreenReview.screenshot ? (
-                    <div className="rounded-[10px] overflow-hidden border border-[#3a4773] bg-[#0f1428]">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img
-                        src={loadingScreenReview.screenshot}
-                        alt="Captured initial loading screen state"
-                        loading="lazy"
-                        decoding="async"
-                        className="w-full h-44 object-contain"
-                      />
-                    </div>
-                  ) : (
-                    <div className="h-36 rounded-[10px] border border-[#3a4773] bg-[#131932] flex items-center justify-center font-mono-meta text-[12px] text-[#9db0e0]">
-                      Direct first paint · {(loadingScreenReview.durationMs / 1000).toFixed(1)}s
-                    </div>
-                  )}
-                </div>
-                <div className="lg:col-span-7 space-y-3 text-[13px]">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-eyebrow text-[#9db0e0]">
-                      LOADING SCREEN VS MAIN SITE HANDOFF
-                    </span>
-                    <span
-                      className={`rounded-full border px-2.5 py-0.5 font-mono-meta text-[10px] font-semibold uppercase ${
-                        loadingScreenReview.verdict === "good"
-                          ? "bg-[#245c4b] text-[#e3f2ec] border-[#4ca68a]"
-                          : loadingScreenReview.verdict === "needs_work"
-                            ? "bg-[#78530b] text-[#fdf6e2] border-[#e7cf85]"
-                            : "bg-[#963c29] text-[#fce8e6] border-[#e6beb7]"
-                      }`}
-                    >
-                      {loadingScreenReview.badge}
-                    </span>
-                    <span className="font-mono-meta text-[11px] text-[#cad2e6]">
-                      Duration: {(loadingScreenReview.durationMs / 1000).toFixed(1)}s · Skip:{" "}
-                      {loadingScreenReview.hasSkipOption
-                        ? `"${loadingScreenReview.skipButtonText || "Yes"}"`
-                        : "None"}
-                    </span>
-                  </div>
-                  <p className="text-[15px] font-medium text-[#faf9f4]">
-                    {loadingScreenReview.summary}
-                  </p>
-                  <p className="text-[#cad2e6] leading-relaxed">
-                    <strong className="text-[#f5d565]">Why:</strong> {loadingScreenReview.why}
-                  </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                    <div>
-                      <div className="font-mono-meta text-[10px] uppercase text-[#9db0e0] mb-1">
-                        What to improve
-                      </div>
-                      <ul className="list-disc pl-4 space-y-1 text-[#d5dcf0]">
-                        {loadingScreenReview.whatToImprove.map((item, idx) => (
-                          <li key={idx}>{item}</li>
-                        ))}
-                      </ul>
-                    </div>
-                    <div>
-                      <div className="font-mono-meta text-[10px] uppercase text-[#f5d565] mb-1">
-                        How to improve
-                      </div>
-                      <ul className="list-disc pl-4 space-y-1 text-[#d5dcf0]">
-                        {loadingScreenReview.howToFix.map((item, idx) => (
-                          <li key={idx}>{item}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
           </div>
         </section>
 
@@ -2361,25 +2511,30 @@ export function ReportView({
                           </span>
                         </div>
 
-                        {proj.screenshot && (
+                        {(proj.screenshot || proj.insideActionsTested?.some((a) => a.screenshot)) && (
                           <button
                             type="button"
                             onClick={() =>
                               setProjectLightbox({
                                 title: proj.title,
-                                image: proj.screenshot!,
+                                image:
+                                  proj.screenshot ||
+                                  proj.insideActionsTested?.find((a) => a.screenshot)?.screenshot ||
+                                  report.hero.heroImage,
                                 detail: proj.summary,
                               })
                             }
                             className="group relative block w-full rounded-[12px] overflow-hidden border border-[#cbd0de] bg-[#fffefa] cursor-pointer text-left"
                           >
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img
-                              src={proj.screenshot}
+                            <SafeAuditImage
+                              candidates={[
+                                proj.screenshot,
+                                proj.insideActionsTested?.find((a) => a.screenshot)?.screenshot,
+                                report.hero.heroImage,
+                              ]}
                               alt={`Project view: ${proj.title}`}
-                              loading="lazy"
-                              decoding="async"
                               className="w-full h-52 object-cover group-hover:scale-[1.01] transition-transform"
+                              fallbackText={`Opened "${proj.title}" — inspect actions & improvements below`}
                             />
                             <span className="absolute bottom-2.5 right-2.5 rounded-full bg-[#141b33]/90 text-[#faf9f4] px-2.5 py-1 font-mono-meta text-[10px]">
                               Expand view ↗
@@ -2442,13 +2597,11 @@ export function ReportView({
                                       }
                                       className="block w-full rounded overflow-hidden border border-[#cbd0de] cursor-pointer"
                                     >
-                                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                                      <img
-                                        src={act.screenshot}
+                                      <SafeAuditImage
+                                        candidates={[act.screenshot, proj.screenshot, report.hero.heroImage]}
                                         alt={`${proj.title} ${act.label}`}
-                                        loading="lazy"
-                                        decoding="async"
                                         className="w-full h-24 object-cover"
+                                        fallbackText={`Tested "${act.label}" inside ${proj.title}`}
                                       />
                                     </button>
                                   )}
@@ -3394,6 +3547,35 @@ export function ReportView({
 
             {resumeReview ? (
               <div className="space-y-6">
+                {resumeReview.identityMismatch?.mismatch && (
+                  <div
+                    role="alert"
+                    className="rounded-[16px] border-2 border-[#e36d43] bg-[#fce8e6] px-5 py-4 text-[#141b33] space-y-1.5 shadow-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 font-mono-meta text-[11px] font-semibold uppercase tracking-wider text-[#963c29]">
+                        <span>⚠ PORTFOLIO VS RÉSUMÉ MISMATCH NOTICE</span>
+                      </div>
+                      {(resumeReview.identityMismatch.portfolioIdentity ||
+                        resumeReview.identityMismatch.resumeIdentity) && (
+                        <span className="font-mono-meta text-[11px] text-[#7a2b1c]">
+                          Site: {resumeReview.identityMismatch.portfolioIdentity || "?"} ≠ Résumé:{" "}
+                          {resumeReview.identityMismatch.resumeIdentity || "?"}
+                        </span>
+                      )}
+                    </div>
+                    <h3 className="font-editorial text-[22px] text-[#7a2b1c]">
+                      {resumeReview.identityMismatch.headline}
+                    </h3>
+                    <p className="text-[13.5px] leading-[1.55] text-[#4a1c13]">
+                      {resumeReview.identityMismatch.reason}
+                    </p>
+                    <p className="text-[12px] text-[#7a2b1c]">
+                      <strong>What to do:</strong> {resumeReview.identityMismatch.suggestion}
+                    </p>
+                  </div>
+                )}
+
                 {/* Summary Scorecard Cards */}
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-5 space-y-1.5">

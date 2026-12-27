@@ -1075,6 +1075,9 @@ export async function generateReportFromAudit(params: {
   const baselineResume = buildBaselineResumeReview({
     resumeArtifacts: artifacts.resumeArtifacts,
     siteText: `${artifacts.interactiveSignals.textSample}\n${artifacts.renderedSignals.textSample}`,
+    siteTitle: artifacts.siteTitle,
+    siteHost: artifacts.host,
+    targetUrl: artifacts.normalizedUrl,
     targetRole,
     category,
     reviewLevel,
