@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { signIn, signOut } from "next-auth/react";
@@ -117,7 +117,10 @@ export function SubmitClient({
     devLink?: string;
   } | null>(null);
 
-  // Submission state
+  const liveAuditCardRef = useRef<HTMLDivElement | null>(null);
+  const reviewFormRef = useRef<HTMLFormElement | null>(null);
+  const shouldScrollToLiveAuditRef = useRef(false);
+
   const [url, setUrl] = useState(initialRereviewUrl);
   const [siteCategory, setSiteCategory] = useState<SiteCategory>("portfolio");
   const [reviewLevel, setReviewLevel] = useState<ReviewLevel>("intermediate");
@@ -645,6 +648,7 @@ export function SubmitClient({
         router.push(`/r/${data.request.reportSlug}`);
         return;
       }
+      shouldScrollToLiveAuditRef.current = true;
       setActiveRequestId(data.request.id);
       setFocusQuestion("");
     } catch {
@@ -756,6 +760,7 @@ export function SubmitClient({
         return;
       }
       setRequests((prev) => [data.request!, ...prev]);
+      shouldScrollToLiveAuditRef.current = true;
       setActiveRequestId(data.request.id);
       setMonitorNotice("Started live monitor re-audit ✓");
     } finally {
@@ -803,6 +808,28 @@ export function SubmitClient({
   }
 
   const activeJob = requests.find((r) => r.id === activeRequestId);
+
+  useEffect(() => {
+    if (!userEmail || !initialRereviewUrl || activeJob) return;
+    if (typeof window !== "undefined" && window.innerWidth < 1024) {
+      const t = window.setTimeout(() => {
+        reviewFormRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 140);
+      return () => window.clearTimeout(t);
+    }
+  }, [userEmail, initialRereviewUrl, activeJob]);
+
+  useEffect(() => {
+    if (!activeJob || !shouldScrollToLiveAuditRef.current) return;
+    shouldScrollToLiveAuditRef.current = false;
+    const timer = window.setTimeout(() => {
+      liveAuditCardRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+    }, 90);
+    return () => window.clearTimeout(timer);
+  }, [activeJob]);
 
   function formatDuration(sec: number): string {
     const clamped = Math.max(0, Math.round(sec));
@@ -1223,8 +1250,8 @@ export function SubmitClient({
               </div>
             )}
 
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-start">
-              <div className="lg:col-span-5 space-y-8">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
+              <div className="lg:col-span-5 min-w-0 space-y-8">
                 <div className="space-y-4">
                   <p className="font-eyebrow text-[#394982]">
                     SITE REVIEW / 02 OF 02
@@ -1244,9 +1271,11 @@ export function SubmitClient({
                   const timing = getReviewTiming(activeJob);
                   return (
                     <div
+                      id="live-analyzing-card"
+                      ref={liveAuditCardRef}
                       role="status"
                       aria-live="polite"
-                      className="animate-fade-rise rounded-[14px] border border-[#394982] bg-[#e8ecf5] p-5 space-y-4 overflow-hidden"
+                      className="scroll-mt-16 animate-fade-rise rounded-[14px] border border-[#394982] bg-[#e8ecf5] p-5 space-y-4 overflow-hidden"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-2 font-eyebrow text-[#394982]">
@@ -1578,10 +1607,11 @@ export function SubmitClient({
                 </div>
               </div>
 
-              <div className="lg:col-span-7">
+              <div className="lg:col-span-7 min-w-0">
                 <form
+                  ref={reviewFormRef}
                   onSubmit={handleReviewSubmit}
-                  className="rounded-[18px] border border-[#cbd0de] bg-[#fffefa] p-6 sm:p-9 space-y-6 shadow-xs"
+                  className="scroll-mt-16 rounded-[18px] border border-[#cbd0de] bg-[#fffefa] p-5 sm:p-9 space-y-6 shadow-xs min-w-0 overflow-hidden"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[#e5e8f1]">
                     <span className="font-eyebrow text-[#394982]">
