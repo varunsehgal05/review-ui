@@ -1582,7 +1582,7 @@ app.post("/audit", async (req, res) => {
               kind = "tab";
             }
 
-            const isDockApp = Boolean(el.hasAttribute("data-app-id") || el.classList.contains("dock-item"));
+            const isDockApp = Boolean(isDockOrMenu || inDock);
             const dedupeKey = `${kind}:${displayLabel.toLowerCase()}:${href.slice(0, 60)}`;
             const existingIdx = seenKeys.get(dedupeKey);
             if (existingIdx !== undefined) {
@@ -1642,7 +1642,7 @@ app.post("/audit", async (req, res) => {
 
     const allDiscovered = await discoverInteractiveControls();
     const resumeControls = allDiscovered.filter((i) => i.isResume && i.kind !== "external");
-    const secondaryDockRe = /portfolio\s*&\s*projects|finder|show\s*apps|buy\s*me\s*a\s*coffee|coffee/i;
+    const secondaryDockRe = /show\s*apps|buy\s*me\s*a\s*coffee|coffee/i;
     const dockAppsPrimary = allDiscovered.filter(
       (i) => i.isDockApp && !i.isResume && !i.isUtility && !secondaryDockRe.test(i.label)
     );
@@ -1673,19 +1673,18 @@ app.post("/audit", async (req, res) => {
         : allDiscovered.filter((i) => i.kind === "route" && !i.isResume)
     ).slice(0, isFullAtoZ ? 5 : 2);
     const externalQueue = allDiscovered.filter((i) => i.kind === "external").slice(0, isFullAtoZ ? 5 : 2);
-    const utilityQueue = allDiscovered.filter((i) => i.isUtility && !i.isResume && !i.isPrimaryMode);
 
-    const maxItems = isFullAtoZ ? 30 : 12;
+    const maxItems = isFullAtoZ ? 34 : 12;
     const orderedQueue = [
       ...resumeControls.slice(0, 1),
-      ...dockAppsPrimary.slice(0, 14),
+      ...dockAppsPrimary.slice(0, 16),
+      ...otherApps.slice(0, 5),
+      ...recruiterModes.slice(0, 2),
       ...tabs.slice(0, 6),
       ...functionalButtons.slice(0, 6),
-      ...recruiterModes.slice(0, 2),
-      ...externalQueue.slice(0, isFullAtoZ ? 6 : 2),
-      ...dockAppsSecondary.slice(0, 4),
-      ...otherApps.slice(0, 4),
       ...otherModes.slice(0, 2),
+      ...dockAppsSecondary.slice(0, 4),
+      ...externalQueue.slice(0, isFullAtoZ ? 5 : 2),
       ...tabs.slice(6),
       ...functionalButtons.slice(6),
       ...routeQueue,
@@ -1714,8 +1713,8 @@ app.post("/audit", async (req, res) => {
     let downloadedPdfText = "";
     let downloadedPdfUrl = "";
     let resumeModalText = "";
-    const aToZDeadline = Date.now() + (isFullAtoZ ? (isRenderEnv ? 18000 : 22000) : 8500);
-    const maxAtoZScreenshots = isFullAtoZ ? (isRenderEnv ? 12 : 16) : 6;
+    const aToZDeadline = Date.now() + (isFullAtoZ ? (isRenderEnv ? 22000 : 25000) : 9000);
+    const maxAtoZScreenshots = isFullAtoZ ? (isRenderEnv ? 16 : 18) : 6;
 
     const installExternalSpy = async () => {
       await page
@@ -1766,7 +1765,7 @@ app.post("/audit", async (req, res) => {
     const recordAtoZScreenshot = async (sig) => {
       if (aToZScreenshotIdx >= maxAtoZScreenshots || sig === lastScreenshotSig) return undefined;
       try {
-        const shotBuf = await captureViewportJpeg(isRenderEnv ? 36 : 44);
+        const shotBuf = await captureViewportJpeg(isRenderEnv ? 34 : 44);
         const key = `atoz_${aToZScreenshotIdx++}`;
         images[key] = shotBuf;
         lastScreenshotSig = sig;
@@ -1925,7 +1924,7 @@ app.post("/audit", async (req, res) => {
       let hoverFeedback = undefined;
       let focusVisible = undefined;
       let hoverOpenedDropdown = false;
-      if (Date.now() < aToZDeadline - 3500) {
+      if (Date.now() < aToZDeadline - 7000 && aToZItems.length < 10) {
         try {
           const preStyle = await loc
             .evaluate((el) => {
@@ -1978,12 +1977,40 @@ app.post("/audit", async (req, res) => {
 
       const clickT0 = Date.now();
       let clickErr = "";
-      if (item.isDockApp) {
-        try {
-          await loc.evaluate((el) => el.click(), undefined, { timeout: 500 });
-        } catch {
+      if (item.isDockApp || item.kind === "app") {
+        // Pre-close any leftover OS window or dialog before triggering next dock app
+        await page
+          .evaluate((baseTitle) => {
+            const closeElInside = (container) => {
+              const btn = container.querySelector(
+                'button[aria-label*="close" i], button[title*="close" i], [data-action="close"], .window-control-close, .close-btn, button.bg-red-500, .window-header button:first-child, .titlebar button:first-child, header button[class*="red" i]'
+              );
+              if (btn) { btn.click(); return true; }
+              return false;
+            };
+            document.querySelectorAll(".app-window, [data-window], .os-window").forEach((win) => {
+              const title = (win.querySelector(".window-title, .titlebar, header")?.textContent || "").replace(/\s+/g, " ").trim();
+              if (!baseTitle || title !== baseTitle) closeElInside(win);
+            });
+            document.querySelectorAll('[role="dialog"], dialog[open], [aria-modal="true"]').forEach((dlg) => closeElInside(dlg));
+          }, baselineActiveWinTitle)
+          .catch(() => {});
+        const clickedInDom = await page
+          .evaluate((probeAttr) => {
+            const el = document.querySelector(`[data-ss-probe="${probeAttr}"]`);
+            if (!el) return false;
+            try { el.scrollIntoView({ block: "center", inline: "center" }); } catch {}
+            el.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true, view: window }));
+            el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, view: window }));
+            el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, view: window }));
+            el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+            if (typeof el.click === "function") el.click();
+            return true;
+          }, item.probeKey)
+          .catch(() => false);
+        if (!clickedInDom) {
           try {
-            await loc.click({ force: true, timeout: 400 });
+            await loc.click({ force: true, timeout: 550 });
           } catch {
             clickErr = "Control is covered or did not respond cleanly within timeout";
           }
@@ -2324,9 +2351,14 @@ app.post("/audit", async (req, res) => {
         } else if (windowOpened || hoverOpenedDropdown) {
           outcome = "opened_view";
           responsive = true;
+          const modalCharsCount = Math.max(
+            afterSnap.activeWinText.length,
+            item.isResume ? Math.max(downloadedPdfText.length, resumeModalText.length) : 0,
+            afterSnap.len
+          );
           detail = hoverOpenedDropdown
             ? `Opened dropdown/popover menu on hover (${afterSnap.openMenus || 1} active panel)`
-            : `Opened window (${afterSnap.activeTitle || cleanTitleChip || "interactive view"} · ${afterSnap.activeWinText.length || afterSnap.len} chars)`;
+            : `Opened window (${afterSnap.activeTitle || cleanTitleChip || "interactive view"} · ${modalCharsCount} chars)`;
           if (!seenWindowSigs.has(modalVisualSig)) {
             seenWindowSigs.add(modalVisualSig);
             itemImageKey = await recordAtoZScreenshot(`dlg:${item.label}:${modalVisualSig}`);
@@ -2471,19 +2503,18 @@ app.post("/audit", async (req, res) => {
       ) {
         await page
           .evaluate((baseTitle) => {
-            const activeWin = document.querySelector(".app-window.active");
-            const activeWinTitle =
-              (activeWin?.querySelector(".window-title, .titlebar, header")?.textContent || "").replace(/\s+/g, " ").trim();
-            if (activeWin && (!baseTitle || activeWinTitle !== baseTitle)) {
-              const closeBtn = activeWin.querySelector(
-                'button[aria-label*="close" i], button[title*="close" i]'
+            const closeElInside = (container) => {
+              const closeBtn = container.querySelector(
+                'button[aria-label*="close" i], button[title*="close" i], [data-action="close"], .window-control-close, .close-btn, button.bg-red-500, .window-header button:first-child, .titlebar button:first-child, header button[class*="red" i]'
               );
-              if (closeBtn) closeBtn.click();
-            }
-            const dlgClose = document.querySelector(
-              '[role="dialog"] button[aria-label*="close" i], dialog[open] button[aria-label*="close" i]'
-            );
-            if (dlgClose) dlgClose.click();
+              if (closeBtn) { closeBtn.click(); return true; }
+              return false;
+            };
+            document.querySelectorAll(".app-window, [data-window], .os-window").forEach((win) => {
+              const title = (win.querySelector(".window-title, .titlebar, header")?.textContent || "").replace(/\s+/g, " ").trim();
+              if (!baseTitle || title !== baseTitle) closeElInside(win);
+            });
+            document.querySelectorAll('[role="dialog"], dialog[open], [aria-modal="true"]').forEach((dlg) => closeElInside(dlg));
           }, baselineActiveWinTitle)
           .catch(() => {});
         await page.waitForTimeout(120);
