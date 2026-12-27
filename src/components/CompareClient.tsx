@@ -63,6 +63,18 @@ function getMetric(
   }
 }
 
+function formatCompareOptionLabel(r: ReportData): string {
+  const shortDate = r.createdAt
+    ? new Date(r.createdAt).toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+      })
+    : "";
+  const shortTag = r.id ? `#${r.id.slice(0, 4)}` : "";
+  const suffix = [shortDate, shortTag].filter(Boolean).join(" · ");
+  return `${r.siteTitle} (${r.siteHost}) · v${r.version}${suffix ? ` · ${suffix}` : ""}`;
+}
+
 export function CompareClient({
   reports,
   initialLeftSlug,
@@ -139,7 +151,7 @@ export function CompareClient({
             >
               {reports.map((r) => (
                 <option key={r.slug} value={r.slug}>
-                  {r.siteTitle} ({r.siteHost}) · v{r.version}
+                  {formatCompareOptionLabel(r)}
                 </option>
               ))}
             </select>
@@ -174,7 +186,7 @@ export function CompareClient({
             >
               {reports.map((r) => (
                 <option key={r.slug} value={r.slug}>
-                  {r.siteTitle} ({r.siteHost}) · v{r.version}
+                  {formatCompareOptionLabel(r)}
                 </option>
               ))}
             </select>

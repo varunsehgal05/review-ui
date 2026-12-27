@@ -32,7 +32,7 @@ export default async function SubmitPage({
   const params = await searchParams;
   const email = session?.user?.email ?? null;
 
-  const [requests, reports, sharedReports, monitors, apiKeys] = email
+  const [requests, rawReports, sharedReports, monitors, apiKeys] = email
     ? await Promise.all([
         listRequestsByEmail(email),
         listReportsByEmail(email),
@@ -41,6 +41,12 @@ export default async function SubmitPage({
         listApiKeysByEmail(email),
       ])
     : [[], [], [], [], []];
+
+  const activeIds = new Set(requests.map((r) => r.id));
+  const activeSlugs = new Set(requests.map((r) => r.reportSlug).filter(Boolean));
+  const reports = rawReports.filter(
+    (rep) => activeIds.has(rep.id) || activeSlugs.has(rep.slug)
+  );
 
   return (
     <SubmitClient

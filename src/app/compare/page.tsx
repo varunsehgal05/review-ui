@@ -1,10 +1,9 @@
 import { auth } from "@/lib/auth";
-import { isAdminEmail } from "@/lib/admin";
 import { SAMPLE_REPORT } from "@/lib/seed-sample";
 import {
-  listAllReports,
   listPublicReports,
   listReportsByEmail,
+  listRequestsByEmail,
   listSharedReportsForEmail,
 } from "@/lib/storage";
 import { CompareClient } from "@/components/CompareClient";
@@ -27,15 +26,20 @@ export default async function ComparePage({
   let userReports: ReportData[] = [];
 
   if (email) {
-    if (isAdminEmail(email)) {
-      userReports = await listAllReports(50);
-    } else {
-      const [own, shared] = await Promise.all([
-        listReportsByEmail(email),
-        listSharedReportsForEmail(email),
-      ]);
-      userReports = [...own, ...shared];
-    }
+    const [own, shared, ownRequests] = await Promise.all([
+      listReportsByEmail(email),
+      listSharedReportsForEmail(email),
+      listRequestsByEmail(email),
+    ]);
+    const activeIds = new Set(ownRequests.map((req) => req.id));
+    const activeSlugs = new Set(
+      ownRequests.map((req) => req.reportSlug).filter(Boolean)
+    );
+    // Exclude any orphaned reports whose request was deleted
+    const activeOwn = own.filter(
+      (r) => activeIds.has(r.id) || activeSlugs.has(r.slug)
+    );
+    userReports = [...activeOwn, ...shared];
   }
 
   const seen = new Set<string>();

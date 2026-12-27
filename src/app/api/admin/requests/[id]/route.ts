@@ -1,8 +1,14 @@
+import { revalidatePath } from "next/cache";
 import { after, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { isAdminEmail } from "@/lib/admin";
 import { runReviewPipeline } from "@/lib/pipeline";
-import { deleteRequestById, getRequest, updateRequest } from "@/lib/storage";
+import {
+  deleteReportByIdOrSlug,
+  deleteRequestById,
+  getRequest,
+  updateRequest,
+} from "@/lib/storage";
 import type { ReviewStatus } from "@/types/review";
 
 export const maxDuration = 300;
@@ -82,6 +88,14 @@ export async function DELETE(
   }
 
   const { id } = await context.params;
+  const existing = await getRequest(id);
+  await deleteReportByIdOrSlug(id, existing?.reportSlug);
   await deleteRequestById(id);
+
+  revalidatePath("/submit");
+  revalidatePath("/compare");
+  revalidatePath("/explore");
+  revalidatePath("/admin");
+
   return NextResponse.json({ ok: true });
 }

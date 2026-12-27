@@ -1212,9 +1212,47 @@ export async function deleteRequestById(id: string): Promise<void> {
   const sql = await ensureSchema();
   if (sql) {
     await sql`DELETE FROM sitescope_requests WHERE id = ${safeId}`;
-    return;
+  }
+  const redis = getRedisClient();
+  if (redis) {
+    await redis.del(`sitescope:req:${safeId}`).catch(() => {});
   }
   await fs.unlink(path.join(REQUESTS_DIR, `${safeId}.json`)).catch(() => {});
+}
+
+export async function deleteRequestByReportSlug(slug: string): Promise<void> {
+  const safeSlug = sanitizeId(slug);
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo
+      .collection("sitescope_requests")
+      .deleteMany({ reportSlug: safeSlug });
+  }
+  const sql = await ensureSchema();
+  if (sql) {
+    await sql`DELETE FROM sitescope_requests WHERE data->>'reportSlug' = ${safeSlug}`;
+  }
+  const redis = getRedisClient();
+  if (redis) {
+    // Best-effort cleanup handled by caller when id is known
+    void redis;
+  }
+  try {
+    await ensureDir(REQUESTS_DIR);
+    const entries = await fs.readdir(REQUESTS_DIR);
+    for (const entry of entries) {
+      if (!entry.endsWith(".json")) continue;
+      const p = path.join(REQUESTS_DIR, entry);
+      const raw = await fs.readFile(p, "utf-8").catch(() => "");
+      if (!raw) continue;
+      const rec = JSON.parse(raw) as ReviewRequestRecord;
+      if (rec.reportSlug === safeSlug) {
+        await fs.unlink(p).catch(() => {});
+      }
+    }
+  } catch {
+    // ignore
+  }
 }
 
 export async function deleteReportBySlug(slug: string): Promise<void> {
@@ -1242,10 +1280,76 @@ export async function deleteReportBySlug(slug: string): Promise<void> {
   if (sql) {
     await sql`DELETE FROM sitescope_comments WHERE report_slug = ${safeSlug}`;
     await sql`DELETE FROM sitescope_reports WHERE slug = ${safeSlug}`;
-    return;
   }
+
+  const redis = getRedisClient();
+  if (redis) {
+    await redis.del(`sitescope:report:${safeSlug}`).catch(() => {});
+    if (existing?.ownerEmail) {
+      await redis
+        .srem(`sitescope:user:reports:${existing.ownerEmail.trim().toLowerCase()}`, safeSlug)
+        .catch(() => {});
+    }
+    for (const target of existing?.sharedWith ?? []) {
+      await redis
+        .srem(`sitescope:shared:${target.trim().toLowerCase()}`, safeSlug)
+        .catch(() => {});
+    }
+  }
+
   await fs.unlink(path.join(COMMENTS_DIR, `${safeSlug}.json`)).catch(() => {});
   await fs.unlink(path.join(REPORTS_DIR, `${safeSlug}.json`)).catch(() => {});
+}
+
+export async function deleteReportByIdOrSlug(
+  id?: string,
+  slug?: string
+): Promise<void> {
+  if (slug) {
+    await deleteReportBySlug(slug);
+  }
+  if (!id) return;
+  const safeId = sanitizeId(id);
+
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const docs = await mongo
+      .collection<ReportData>("sitescope_reports")
+      .find({ id: safeId }, { projection: { _id: 0, slug: 1 } })
+      .toArray();
+    for (const d of docs) {
+      if (d.slug) await deleteReportBySlug(d.slug);
+    }
+    await mongo.collection("sitescope_reports").deleteMany({ id: safeId });
+  }
+
+  const sql = await ensureSchema();
+  if (sql) {
+    const rows = (await sql`
+      SELECT slug FROM sitescope_reports WHERE id = ${safeId}
+    `) as Array<{ slug: string }>;
+    for (const row of rows) {
+      if (row.slug) await deleteReportBySlug(row.slug);
+    }
+    await sql`DELETE FROM sitescope_reports WHERE id = ${safeId}`;
+  }
+
+  try {
+    await ensureDir(REPORTS_DIR);
+    const entries = await fs.readdir(REPORTS_DIR);
+    for (const entry of entries) {
+      if (!entry.endsWith(".json")) continue;
+      const p = path.join(REPORTS_DIR, entry);
+      const raw = await fs.readFile(p, "utf-8").catch(() => "");
+      if (!raw) continue;
+      const rep = JSON.parse(raw) as ReportData;
+      if (rep.id === safeId) {
+        await deleteReportBySlug(rep.slug);
+      }
+    }
+  } catch {
+    // ignore
+  }
 }
 
 export async function countRecentRequestsByEmail(

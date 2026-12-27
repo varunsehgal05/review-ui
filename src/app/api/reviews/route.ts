@@ -31,11 +31,17 @@ export async function GET() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const [requests, reports, sharedReports] = await Promise.all([
+  const [requests, rawReports, sharedReports] = await Promise.all([
     listRequestsByEmail(email),
     listReportsByEmail(email),
     listSharedReportsForEmail(email),
   ]);
+
+  const activeIds = new Set(requests.map((r) => r.id));
+  const activeSlugs = new Set(requests.map((r) => r.reportSlug).filter(Boolean));
+  const reports = rawReports.filter(
+    (rep) => activeIds.has(rep.id) || activeSlugs.has(rep.slug)
+  );
 
   return NextResponse.json({ requests, reports, sharedReports });
 }

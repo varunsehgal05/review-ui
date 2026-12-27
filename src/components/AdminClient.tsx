@@ -468,11 +468,19 @@ export function AdminClient({
   async function handleDeleteRequest(id: string) {
     setBusyId(id);
     try {
+      const deletedReq = requests.find((r) => r.id === id);
       const res = await fetch(`/api/admin/requests/${id}`, {
         method: "DELETE",
       });
       if (res.ok) {
         setRequests((prev) => prev.filter((r) => r.id !== id));
+        setReports((prev) =>
+          prev.filter(
+            (rep) =>
+              rep.id !== id &&
+              (!deletedReq?.reportSlug || rep.slug !== deletedReq.reportSlug)
+          )
+        );
       }
     } finally {
       setBusyId(null);
@@ -482,11 +490,19 @@ export function AdminClient({
   async function handleDeleteReport(slug: string) {
     setBusyId(slug);
     try {
+      const deletedRep = reports.find((r) => r.slug === slug);
       const res = await fetch(`/api/admin/reports/${slug}`, {
         method: "DELETE",
       });
       if (res.ok) {
         setReports((prev) => prev.filter((r) => r.slug !== slug));
+        setRequests((prev) =>
+          prev.filter(
+            (req) =>
+              req.reportSlug !== slug &&
+              (!deletedRep?.id || req.id !== deletedRep.id)
+          )
+        );
       }
     } finally {
       setBusyId(null);

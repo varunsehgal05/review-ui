@@ -1,7 +1,14 @@
+import { revalidatePath } from "next/cache";
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { isAdminEmail } from "@/lib/admin";
-import { deleteReportBySlug, getReportBySlug, saveReport } from "@/lib/storage";
+import {
+  deleteReportBySlug,
+  deleteRequestById,
+  deleteRequestByReportSlug,
+  getReportBySlug,
+  saveReport,
+} from "@/lib/storage";
 import type { ReportData, ReportVisibility } from "@/types/review";
 
 const VALID_VISIBILITY: ReportVisibility[] = ["private", "authenticated", "public"];
@@ -146,6 +153,17 @@ export async function DELETE(
   }
 
   const { slug } = await context.params;
+  const existing = await getReportBySlug(slug);
   await deleteReportBySlug(slug);
+  await deleteRequestByReportSlug(slug);
+  if (existing?.id) {
+    await deleteRequestById(existing.id);
+  }
+
+  revalidatePath("/submit");
+  revalidatePath("/compare");
+  revalidatePath("/explore");
+  revalidatePath("/admin");
+
   return NextResponse.json({ ok: true });
 }

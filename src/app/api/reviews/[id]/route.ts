@@ -1,8 +1,9 @@
+import { revalidatePath } from "next/cache";
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { isAdminEmail } from "@/lib/admin";
 import {
-  deleteReportBySlug,
+  deleteReportByIdOrSlug,
   deleteRequestById,
   getRequest,
 } from "@/lib/storage";
@@ -56,10 +57,13 @@ export async function DELETE(
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
-  if (record.reportSlug) {
-    await deleteReportBySlug(record.reportSlug);
-  }
+  await deleteReportByIdOrSlug(record.id, record.reportSlug);
   await deleteRequestById(record.id);
+
+  revalidatePath("/submit");
+  revalidatePath("/compare");
+  revalidatePath("/explore");
+  revalidatePath("/admin");
 
   return NextResponse.json({ ok: true, id: record.id });
 }
