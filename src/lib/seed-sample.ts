@@ -437,6 +437,65 @@ Acceptance and delivery
     },
     recommendedLlmsTxt: `# Varun Sehgal\n\n> Product Designer & Frontend Engineer building Enterprise SaaS & AI workflows.\n\n- Canonical URL: https://varunsehgal.runs-on.dev/\n- Category: portfolio\n\n## Key Sections\n- Enterprise SaaS Dashboard\n- Design System Tokens`,
     recommendedJsonLd: `<script type="application/ld+json">\n{\n  "@context": "https://schema.org",\n  "@type": "Person",\n  "name": "Varun Sehgal",\n  "url": "https://varunsehgal.runs-on.dev/",\n  "jobTitle": "Product Designer & Frontend Engineer"\n}\n</script>`,
+    resumeReview: {
+      found: true,
+      source: "site_pdf",
+      resumeUrl: "https://varunsehgal.runs-on.dev/resume.pdf",
+      inSiteResumeNote: "PDF résumé parsed directly from downloadable link alongside site projects.",
+      candidateRole: "UI/UX & Product Designer + Frontend Engineer",
+      experienceLevelLabel: "2026 Mid-Level market benchmark",
+      resumeScore: 78,
+      aiSkillsScore: 72,
+      summary: "Strong product design systems, React/Next.js implementation, and SaaS AI workflow case studies; add automated eval metrics and explicit accessibility WCAG outcomes to clear 90+.",
+      detectedSkills: ["Figma", "Design Systems", "React", "Next.js", "TypeScript", "Tailwind CSS", "AI UX"],
+      detectedAiTools: ["ChatGPT", "Cursor", "Gemini API"],
+      skillComparison: [
+        {
+          skill: "Design Systems & Tokens",
+          status: "matched",
+          category: "core",
+          note: "Re-usable component library and engineering handoff speed clearly documented.",
+        },
+        {
+          skill: "React / Next.js / TypeScript",
+          status: "matched",
+          category: "core",
+          note: "Interactive OS workspace built directly in production frontend stack.",
+        },
+        {
+          skill: "Agent Orchestration & Tool Calling (MCP)",
+          status: "emerging",
+          category: "ai",
+          note: "Show 1 AI UX flow where an assistant triggers real UI tools safely.",
+        },
+        {
+          skill: "Accessibility (WCAG 2.2) & Keyboard UX",
+          status: "missing",
+          category: "core",
+          note: "Document Escape-key focus return and 44px touch target fixes as measurable impact.",
+        },
+      ],
+      aiUsageInsights: {
+        verdict: "Practical builder experience with AI coding workflows and AI SaaS interfaces.",
+        adoptedPractices: [
+          "Uses AI rubric grading & clean low-glare SaaS patterns in flagship projects.",
+          "Combines Figma design tokens directly with React/Tailwind handoff.",
+        ],
+        recommendedAiUpgrades: [
+          "Add an interactive AI UX prototype showing streaming status & user override controls.",
+          "Measure and showcase time-saved / accuracy % on your AI features.",
+        ],
+      },
+      strengths: [
+        "Clear engineering-fluent Product Designer positioning across 3+ years of shipped SaaS & AI work.",
+        "Includes concrete outcome numbers (e.g., 25% faster evaluator task efficiency).",
+      ],
+      improvements: [
+        "Lift your flagship Enterprise SaaS case study headline and metrics higher on the downloadable PDF.",
+        "Document Accessibility WCAG & Escape-key interaction audit wins explicitly.",
+      ],
+      extractedCharCount: 3200,
+    },
   },
 };
 
