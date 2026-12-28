@@ -222,13 +222,23 @@ export async function POST(request: Request) {
       ...(jobDescription ? { jobDescription } : {}),
     };
 
+    const reqOrigin = (() => {
+      try {
+        const o = new URL(request.url).origin;
+        return !/localhost|127\.0\.0\.1/i.test(o) ? o : undefined;
+      } catch {
+        return undefined;
+      }
+    })();
+
     if (hasRemoteWorker) {
       // Dispatch to Render async webhook queue (202 Accepted) instead of blocking Vercel lambda for 210s
       const quickDispatch = await dispatchAsyncWorkerAudit(
         record,
         sanitizedAuth,
         resumePayload,
-        4500
+        4500,
+        reqOrigin
       );
 
       if (quickDispatch.fatalError) {
@@ -244,6 +254,8 @@ export async function POST(request: Request) {
       }
 
       if (quickDispatch.dispatched) {
+        record.status = "Reviewing";
+        record.progressStage = "Queued on remote browser worker";
         await updateRequest(record.id, {
           status: "Reviewing",
           progressStage: "Queued on remote browser worker",
@@ -255,7 +267,8 @@ export async function POST(request: Request) {
             record,
             sanitizedAuth,
             resumePayload,
-            18000
+            18000,
+            reqOrigin
           );
           if (!retry.dispatched) {
             await runReviewPipeline(record, sanitizedAuth, resumePayload);

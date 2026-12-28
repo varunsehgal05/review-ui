@@ -103,13 +103,14 @@ export async function dispatchAsyncWorkerAudit(
   record: ReviewRequestRecord,
   authConfig?: AuditAuthConfig,
   resumeInput?: { resumeUrl?: string; resumeText?: string; jobDescription?: string },
-  timeoutMs = 8500
+  timeoutMs = 8500,
+  requestOrigin?: string | null
 ): Promise<{ dispatched: boolean; fatalError?: string }> {
   const workerUrl = process.env.RENDER_WORKER_URL?.trim().replace(/\/$/, "");
   if (!workerUrl) return { dispatched: false };
 
   const secret = process.env.RENDER_WORKER_SECRET?.trim() || "";
-  const webhookUrl = `${getPublicAppUrl()}/api/webhooks/worker`;
+  const webhookUrl = `${getPublicAppUrl(requestOrigin)}/api/webhooks/worker`;
   const payload = {
     requestId: record.id,
     url: record.url,
