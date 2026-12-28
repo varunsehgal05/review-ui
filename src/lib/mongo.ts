@@ -1,3 +1,4 @@
+import dns from "node:dns";
 import { MongoClient, type Db } from "mongodb";
 
 declare global {
@@ -23,11 +24,20 @@ export async function getMongoDb(): Promise<Db | null> {
 
   try {
     if (!globalThis.__sitescopeMongoPromise) {
-      const client = new MongoClient(uri, {
-        maxPoolSize: 10,
-        serverSelectionTimeoutMS: 4500,
-      });
-      globalThis.__sitescopeMongoPromise = client.connect().catch((err) => {
+      const connectWithDnsFallback = async () => {
+        const opts = { maxPoolSize: 10, serverSelectionTimeoutMS: 4500 };
+        try {
+          return await new MongoClient(uri, opts).connect();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "";
+          if (!process.env.VERCEL && /querySrv\s+ECONNREFUSED/i.test(msg)) {
+            dns.setServers(["8.8.8.8", "1.1.1.1"]);
+            return await new MongoClient(uri, opts).connect();
+          }
+          throw err;
+        }
+      };
+      globalThis.__sitescopeMongoPromise = connectWithDnsFallback().catch((err) => {
         globalThis.__sitescopeMongoPromise = undefined;
         globalThis.__sitescopeMongoCooldownUntil = Date.now() + 30_000;
         throw err;
