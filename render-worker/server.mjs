@@ -1843,104 +1843,112 @@ app.post("/audit", async (req, res) => {
       }
     };
 
+    const verifyRouteLightweight = async (item) => {
+      const t0 = Date.now();
+      try {
+        const absUrl = new URL(item.href, normalizedUrl).toString();
+        const rRes = await fetch(absUrl, {
+          method: "GET",
+          signal: AbortSignal.timeout(2600),
+          redirect: "follow",
+          headers: { "User-Agent": "Mozilla/5.0 (compatible; SiteScopeRouteChecker/1.0)" },
+        });
+        const html = rRes.ok ? (await rRes.text()).slice(0, 65000) : "";
+        const routeTitle = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || "").replace(/\s+/g, " ").trim().slice(0, 54);
+        const routeH1 = (html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1] || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 54);
+        if (rRes.ok && !journeyPages.includes(absUrl)) journeyPages.push(absUrl);
+        aToZItems.push({
+          label: item.label,
+          kind: "route",
+          outcome: rRes.ok ? "navigated" : "error",
+          detail: rRes.ok
+            ? `Route verified (${absUrl.replace(parsed.origin, "") || "/"} · HTTP ${rRes.status}${routeH1 ? ` · "${routeH1}"` : routeTitle ? ` · "${routeTitle}"` : ""})`
+            : `Internal route returned HTTP ${rRes.status} (${absUrl.slice(0, 68)})`,
+          urlAfter: absUrl,
+          responsive: rRes.ok,
+          latencyMs: Date.now() - t0,
+          newHeading: routeH1 || routeTitle || undefined,
+          missingA11yLabel: item.missingA11yLabel,
+          boundsPct: item.boundsPct,
+          hitboxPx: item.hitboxPx,
+          selector: item.selector,
+          suggestedFix: buildButtonSuggestedFix({ label: item.label, selector: item.selector, outcome: rRes.ok ? "navigated" : "error", hitboxPx: item.hitboxPx, missingA11yLabel: item.missingA11yLabel }),
+        });
+      } catch {
+        aToZItems.push({
+          label: item.label,
+          kind: "route",
+          outcome: "error",
+          detail: `Internal route check timed out (${item.href.slice(0, 64)})`,
+          urlAfter: item.href,
+          responsive: false,
+          latencyMs: Date.now() - t0,
+          missingA11yLabel: item.missingA11yLabel,
+          boundsPct: item.boundsPct,
+          hitboxPx: item.hitboxPx,
+          selector: item.selector,
+        });
+      }
+    };
+
+    const verifyExternalLink = async (item) => {
+      const t0 = Date.now();
+      try {
+        const absUrl = new URL(item.href, normalizedUrl).toString();
+        const extRes = await fetch(absUrl, {
+          method: "HEAD",
+          signal: AbortSignal.timeout(2500),
+          redirect: "follow",
+          headers: { "User-Agent": "Mozilla/5.0 (compatible; SiteScopeChecker/1.0)" },
+        });
+        const status = extRes.status;
+        const okExt = status < 400 || !isBrokenExternalResponse(absUrl, status, extRes.headers.get("cf-mitigated"));
+        if (/\b(résumé|resume|cv)\b|\.pdf(?:$|[?#])/i.test(`${item.label} ${absUrl}`) && !discoveredResumeUrl) {
+          discoveredResumeUrl = absUrl;
+        }
+        aToZItems.push({
+          label: item.label,
+          kind: "external",
+          outcome: okExt ? "external_tab" : "error",
+          detail: okExt
+            ? `External link verified (${absUrl.slice(0, 68)} · HTTP ${status || 200})`
+            : `External link returned HTTP ${status} (${absUrl.slice(0, 64)})`,
+          urlAfter: absUrl,
+          responsive: okExt,
+          latencyMs: Date.now() - t0,
+          missingA11yLabel: item.missingA11yLabel,
+          boundsPct: item.boundsPct,
+          hitboxPx: item.hitboxPx,
+          selector: item.selector,
+          suggestedFix: buildButtonSuggestedFix({ label: item.label, selector: item.selector, outcome: okExt ? "external_tab" : "error", hitboxPx: item.hitboxPx, missingA11yLabel: item.missingA11yLabel }),
+        });
+      } catch {
+        aToZItems.push({
+          label: item.label,
+          kind: "external",
+          outcome: "external_tab",
+          detail: `External target queued (${item.href.slice(0, 68)})`,
+          urlAfter: item.href,
+          responsive: true,
+          latencyMs: Date.now() - t0,
+          missingA11yLabel: item.missingA11yLabel,
+          boundsPct: item.boundsPct,
+          hitboxPx: item.hitboxPx,
+          selector: item.selector,
+        });
+      }
+    };
+
     for (const item of orderedQueue.slice(0, maxItems)) {
       if (Date.now() > aToZDeadline) break;
 
       if (item.kind === "route" && item.href && useLightweightRoutes) {
-        const t0 = Date.now();
-        try {
-          const absUrl = new URL(item.href, normalizedUrl).toString();
-          const rRes = await fetch(absUrl, {
-            method: "GET",
-            signal: AbortSignal.timeout(2600),
-            redirect: "follow",
-            headers: { "User-Agent": "Mozilla/5.0 (compatible; SiteScopeRouteChecker/1.0)" },
-          });
-          const html = rRes.ok ? (await rRes.text()).slice(0, 65000) : "";
-          const routeTitle = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || "").replace(/\s+/g, " ").trim().slice(0, 54);
-          const routeH1 = (html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1] || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 54);
-          if (rRes.ok && !journeyPages.includes(absUrl)) journeyPages.push(absUrl);
-          aToZItems.push({
-            label: item.label,
-            kind: "route",
-            outcome: rRes.ok ? "navigated" : "error",
-            detail: rRes.ok
-              ? `Route verified (${absUrl.replace(parsed.origin, "") || "/"} · HTTP ${rRes.status}${routeH1 ? ` · "${routeH1}"` : routeTitle ? ` · "${routeTitle}"` : ""})`
-              : `Internal route returned HTTP ${rRes.status} (${absUrl.slice(0, 68)})`,
-            urlAfter: absUrl,
-            responsive: rRes.ok,
-            latencyMs: Date.now() - t0,
-            newHeading: routeH1 || routeTitle || undefined,
-            missingA11yLabel: item.missingA11yLabel,
-            boundsPct: item.boundsPct,
-            hitboxPx: item.hitboxPx,
-            selector: item.selector,
-            suggestedFix: buildButtonSuggestedFix({ label: item.label, selector: item.selector, outcome: rRes.ok ? "navigated" : "error", hitboxPx: item.hitboxPx, missingA11yLabel: item.missingA11yLabel }),
-          });
-        } catch {
-          aToZItems.push({
-            label: item.label,
-            kind: "route",
-            outcome: "error",
-            detail: `Internal route check timed out (${item.href.slice(0, 64)})`,
-            urlAfter: item.href,
-            responsive: false,
-            latencyMs: Date.now() - t0,
-            missingA11yLabel: item.missingA11yLabel,
-            boundsPct: item.boundsPct,
-            hitboxPx: item.hitboxPx,
-            selector: item.selector,
-          });
-        }
+        await verifyRouteLightweight(item);
         continue;
       }
 
       if (item.kind === "external" && item.href) {
-        const t0 = Date.now();
-        try {
-          const absUrl = new URL(item.href, normalizedUrl).toString();
-          const extRes = await fetch(absUrl, {
-            method: "HEAD",
-            signal: AbortSignal.timeout(2500),
-            redirect: "follow",
-            headers: { "User-Agent": "Mozilla/5.0 (compatible; SiteScopeChecker/1.0)" },
-          });
-          const status = extRes.status;
-          const okExt = status < 400 || !isBrokenExternalResponse(absUrl, status, extRes.headers.get("cf-mitigated"));
-          if (/\b(résumé|resume|cv)\b|\.pdf(?:$|[?#])/i.test(`${item.label} ${absUrl}`) && !discoveredResumeUrl) {
-            discoveredResumeUrl = absUrl;
-          }
-          aToZItems.push({
-            label: item.label,
-            kind: "external",
-            outcome: okExt ? "external_tab" : "error",
-            detail: okExt
-              ? `External link verified (${absUrl.slice(0, 68)} · HTTP ${status || 200})`
-              : `External link returned HTTP ${status} (${absUrl.slice(0, 64)})`,
-            urlAfter: absUrl,
-            responsive: okExt,
-            latencyMs: Date.now() - t0,
-            missingA11yLabel: item.missingA11yLabel,
-            boundsPct: item.boundsPct,
-            hitboxPx: item.hitboxPx,
-            selector: item.selector,
-            suggestedFix: buildButtonSuggestedFix({ label: item.label, selector: item.selector, outcome: okExt ? "external_tab" : "error", hitboxPx: item.hitboxPx, missingA11yLabel: item.missingA11yLabel }),
-          });
-        } catch {
-          aToZItems.push({
-            label: item.label,
-            kind: "external",
-            outcome: "external_tab",
-            detail: `External target queued (${item.href.slice(0, 68)})`,
-            urlAfter: item.href,
-            responsive: true,
-            latencyMs: Date.now() - t0,
-            missingA11yLabel: item.missingA11yLabel,
-            boundsPct: item.boundsPct,
-            hitboxPx: item.hitboxPx,
-            selector: item.selector,
-          });
-        }
+        await verifyExternalLink(item);
         continue;
       }
 
@@ -2855,6 +2863,18 @@ app.post("/audit", async (req, res) => {
         await page.keyboard.press("Escape").catch(() => {});
         await page.waitForTimeout(100);
       }
+    }
+
+    // Guarantee lightweight route & external link coverage even when interactive button probes reach aToZDeadline
+    const testedRouteLinkKeys = new Set(aToZItems.map((i) => `${i.kind}:${i.label}`));
+    const remainingRoutesAndLinks = [
+      ...routeQueue.filter((r) => r.href && !testedRouteLinkKeys.has(`route:${r.label}`)).slice(0, 3),
+      ...externalQueue.filter((e) => e.href && !testedRouteLinkKeys.has(`external:${e.label}`)).slice(0, 2),
+    ];
+    if (remainingRoutesAndLinks.length > 0) {
+      await Promise.all(
+        remainingRoutesAndLinks.map((m) => (m.kind === "route" ? verifyRouteLightweight(m) : verifyExternalLink(m)))
+      );
     }
 
     const postAtoZHasInteractive = await page
