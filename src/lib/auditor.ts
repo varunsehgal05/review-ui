@@ -1132,11 +1132,20 @@ export async function runPlaywrightAudit(
     const page = await desktopContext.newPage();
     const desktopCdp = await desktopContext.newCDPSession(page).catch(() => null);
     let lastGoodDesktopShot: Buffer | null = null;
-    const captureViewportJpeg = async (quality = 55): Promise<Buffer> => {
+    const captureViewportJpeg = async (quality = 55, scale = 1): Promise<Buffer> => {
       if (desktopCdp) {
         try {
+          const cdpOpts: Record<string, unknown> = {
+            format: "jpeg",
+            quality,
+            optimizeForSpeed: true,
+            fromSurface: true,
+          };
+          if (scale > 0 && scale < 1) {
+            cdpOpts.clip = { x: 0, y: 0, width: 1440, height: 900, scale };
+          }
           const { data } = await Promise.race([
-            desktopCdp.send("Page.captureScreenshot", { format: "jpeg", quality, optimizeForSpeed: true, fromSurface: true }) as Promise<{
+            desktopCdp.send("Page.captureScreenshot", cdpOpts) as Promise<{
               data?: string;
             }>,
             new Promise<never>((_, rej) => setTimeout(() => rej(new Error("cdp_timeout")), 7500)),
@@ -2046,18 +2055,18 @@ export async function runPlaywrightAudit(
     ).slice(0, isFullAtoZ ? 5 : 2);
     const externalQueue = allDiscovered.filter((i) => i.kind === "external").slice(0, isFullAtoZ ? 5 : 2);
 
-    const maxItems = isFullAtoZ ? 34 : 12;
+    const maxItems = isFullAtoZ ? 38 : 12;
     const orderedQueue: typeof allDiscovered = [
       ...dockAppsPrimary.slice(0, 16),
       ...resumeControls.slice(0, 1),
-      ...otherApps.slice(0, 5),
-      ...tabs.slice(0, 6),
-      ...functionalButtons.slice(0, 6),
       ...dockAppsSecondary.slice(0, 4),
-      ...tabs.slice(6),
-      ...functionalButtons.slice(6),
+      ...otherApps.slice(0, 5),
+      ...tabs.slice(0, 4),
       ...recruiterModes.slice(0, 2),
-      ...otherModes.slice(0, 2),
+      ...otherModes.slice(0, 1),
+      ...functionalButtons.slice(0, 6),
+      ...tabs.slice(4),
+      ...functionalButtons.slice(6),
       ...externalQueue.slice(0, isFullAtoZ ? 5 : 2),
       ...routeQueue,
     ].slice(0, maxItems);
@@ -2085,8 +2094,8 @@ export async function runPlaywrightAudit(
     let downloadedPdfText = "";
     let downloadedPdfUrl = "";
     let resumeModalText = "";
-    const aToZDeadline = Date.now() + (isFullAtoZ ? 45000 : 12000);
-    const maxAtoZScreenshots = isFullAtoZ ? 18 : 6;
+    const aToZDeadline = Date.now() + (isFullAtoZ ? 50000 : 12000);
+    const maxAtoZScreenshots = isFullAtoZ ? 22 : 6;
 
     const installExternalSpy = async () => {
       await page
@@ -2142,7 +2151,7 @@ export async function runPlaywrightAudit(
     const recordAtoZScreenshot = async (sig: string): Promise<string | undefined> => {
       if (aToZScreenshotIdx >= maxAtoZScreenshots || sig === lastScreenshotSig) return undefined;
       try {
-        const shotBuf = await captureViewportJpeg(42);
+        const shotBuf = await captureViewportJpeg(42, 0.8);
         const key = `atoz_${aToZScreenshotIdx++}`;
         images[key] = shotBuf;
         lastScreenshotSig = sig;
@@ -2600,6 +2609,9 @@ export async function runPlaywrightAudit(
           const closeBtns = Array.from(
             document.querySelectorAll('button[title*="close" i], button[aria-label*="close" i]')
           ).filter((b) => b.getBoundingClientRect().width > 0).length;
+          const openWindowTitles = Array.from(document.querySelectorAll('.app-window, [data-window], .os-window'))
+            .map((w) => (w.querySelector('.window-title, .titlebar, header')?.textContent || '').replace(/\s+/g, ' ').trim())
+            .filter(Boolean);
           return {
             url: window.location.href,
             len: txt.length,
@@ -2613,6 +2625,7 @@ export async function runPlaywrightAudit(
             dialogs: openDialogs.length + activeWins,
             openMenus,
             closeBtns,
+            openWindowTitles,
           };
         })
         .catch(() => null);
@@ -2820,6 +2833,14 @@ export async function runPlaywrightAudit(
           outcome = "switched_state";
           responsive = true;
           detail = "Active tab/slide already selected (aria-selected=true verified)";
+        } else if ((item.isDockApp || item.kind === "app") && Array.isArray(afterSnap.openWindowTitles) && afterSnap.openWindowTitles.length > 0) {
+          const words = item.label.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4);
+          const matchedOpen = afterSnap.openWindowTitles.find((t) => words.some((w) => t.toLowerCase().includes(w)));
+          if (matchedOpen) {
+            outcome = "opened_view";
+            responsive = true;
+            detail = `Verified active desktop window (${matchedOpen})`;
+          }
         }
 
         if (responsive && !itemImageKey && !seenWindowSigs.has(modalVisualSig)) {
