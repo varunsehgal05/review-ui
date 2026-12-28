@@ -3,7 +3,7 @@ import { auth } from "@/lib/auth";
 import { isAdminEmail } from "@/lib/admin";
 import { validateTargetUrl } from "@/lib/auditor";
 import { enforceRequestNotBanned } from "@/lib/bans";
-import { runReviewPipeline } from "@/lib/pipeline";
+import { dispatchAsyncWorkerAudit, runReviewPipeline } from "@/lib/pipeline";
 import { checkSafeFields } from "@/lib/moderation";
 import {
   hasDangerousObjectKey,
@@ -18,7 +18,9 @@ import {
   listRequestsByEmail,
   listSharedReportsForEmail,
   saveRequest,
+  updateRequest,
 } from "@/lib/storage";
+import { getWorkerWsUrl } from "@/lib/worker-auth";
 import type {
   AuditAuthConfig,
   ReviewLevel,
@@ -213,17 +215,71 @@ export async function POST(request: Request) {
 
     await saveRequest(record);
 
-    // Keep serverless container alive on Vercel Fluid Compute until Playwright + AI audit finishes
-    // Pass sanitizedAuth purely in memory so credentials are never saved to MongoDB/Postgres
-    after(async () => {
-      await runReviewPipeline(record, sanitizedAuth, {
-        ...(resumeUrl ? { resumeUrl } : {}),
-        ...(resumeText ? { resumeText } : {}),
-        ...(jobDescription ? { jobDescription } : {}),
-      });
-    });
+    const hasRemoteWorker = Boolean(process.env.RENDER_WORKER_URL?.trim());
+    const resumePayload = {
+      ...(resumeUrl ? { resumeUrl } : {}),
+      ...(resumeText ? { resumeText } : {}),
+      ...(jobDescription ? { jobDescription } : {}),
+    };
 
-    return NextResponse.json({ request: record }, { status: 201 });
+    if (hasRemoteWorker) {
+      // Dispatch to Render async webhook queue (202 Accepted) instead of blocking Vercel lambda for 210s
+      const quickDispatch = await dispatchAsyncWorkerAudit(
+        record,
+        sanitizedAuth,
+        resumePayload,
+        4500
+      );
+
+      if (quickDispatch.fatalError) {
+        await updateRequest(record.id, {
+          status: "Failed",
+          progressStage: "Review failed",
+          errorMessage: quickDispatch.fatalError,
+        });
+        return NextResponse.json(
+          { error: quickDispatch.fatalError },
+          { status: 400 }
+        );
+      }
+
+      if (quickDispatch.dispatched) {
+        await updateRequest(record.id, {
+          status: "Reviewing",
+          progressStage: "Queued on remote browser worker",
+        });
+      } else {
+        // Cold Render wake-up: finish webhook dispatch cleanly inside after() so client opens WebSocket/SSE immediately
+        after(async () => {
+          const retry = await dispatchAsyncWorkerAudit(
+            record,
+            sanitizedAuth,
+            resumePayload,
+            18000
+          );
+          if (!retry.dispatched) {
+            await runReviewPipeline(record, sanitizedAuth, resumePayload);
+          }
+        });
+      }
+    } else {
+      after(async () => {
+        await runReviewPipeline(record, sanitizedAuth, resumePayload);
+      });
+    }
+
+    const wsUrl = getWorkerWsUrl(record.id);
+    return NextResponse.json(
+      {
+        request: record,
+        liveTransport: {
+          mode: wsUrl ? "websocket" : "sse",
+          wsUrl,
+          streamUrl: `/api/reviews/${record.id}/stream`,
+        },
+      },
+      { status: 201 }
+    );
   } catch (error) {
     const message = error instanceof Error ? error.message : "Invalid request";
     return NextResponse.json({ error: message }, { status: 400 });

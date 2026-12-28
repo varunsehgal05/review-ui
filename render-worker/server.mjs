@@ -1,13 +1,98 @@
+import http from "node:http";
+import crypto from "node:crypto";
 import express from "express";
+import { WebSocketServer } from "ws";
 import { chromium } from "playwright";
 import AxeBuilder from "@axe-core/playwright";
 import { extractText } from "unpdf";
 
 const app = express();
-app.use(express.json({ limit: "2mb" }));
+app.use(express.json({ limit: "6mb" }));
 
 const PORT = Number(process.env.PORT || 10000);
 const WORKER_SECRET = process.env.RENDER_WORKER_SECRET?.trim() || "";
+
+const wsRooms = new Map();
+const wsStateCache = new Map();
+
+function verifyWsToken(requestId, token) {
+  if (!requestId) return false;
+  if (!WORKER_SECRET) return true;
+  if (!token) return false;
+  const expected = crypto
+    .createHmac("sha256", WORKER_SECRET)
+    .update(`ws:${requestId}`)
+    .digest("hex");
+  const expectedBuf = Buffer.from(expected, "utf8");
+  const actualBuf = Buffer.from(String(token).trim(), "utf8");
+  return (
+    expectedBuf.length === actualBuf.length &&
+    crypto.timingSafeEqual(expectedBuf, actualBuf)
+  );
+}
+
+function broadcastWsEvent(requestId, payload) {
+  if (!requestId) return;
+  const enriched = {
+    ...payload,
+    id: requestId,
+    updatedAt: new Date().toISOString(),
+  };
+  wsStateCache.set(requestId, { event: enriched, ts: Date.now() });
+  const now = Date.now();
+  if (wsStateCache.size > 200) {
+    for (const [k, v] of wsStateCache.entries()) {
+      if (now - v.ts > 20 * 60 * 1000) wsStateCache.delete(k);
+    }
+  }
+  const room = wsRooms.get(requestId);
+  if (!room || room.size === 0) return;
+  const frame = JSON.stringify(enriched);
+  for (const client of room) {
+    if (client.readyState === 1) {
+      try {
+        client.send(frame);
+      } catch {}
+    }
+  }
+}
+
+async function sendSignedWebhook(webhookUrl, payload) {
+  if (!webhookUrl) return null;
+  const rawBody = JSON.stringify(payload);
+  const sig = WORKER_SECRET
+    ? `sha256=${crypto.createHmac("sha256", WORKER_SECRET).update(rawBody).digest("hex")}`
+    : "";
+  const isFinal = payload.event === "completed_audit" || payload.event === "failed";
+  const maxAttempts = isFinal ? 3 : 1;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await fetch(webhookUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(sig ? { "x-worker-signature": sig } : {}),
+          ...(WORKER_SECRET ? { "x-worker-secret": WORKER_SECRET } : {}),
+        },
+        body: rawBody,
+        signal: AbortSignal.timeout(isFinal ? 45000 : 8000),
+      });
+      if (res.ok) {
+        return await res.json().catch(() => ({ ok: true }));
+      }
+      if (attempt < maxAttempts && res.status >= 500) {
+        await new Promise((r) => setTimeout(r, 1500 * attempt));
+        continue;
+      }
+      return null;
+    } catch {
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 1500 * attempt));
+      }
+    }
+  }
+  return null;
+}
 
 const ANTI_BOT_SOCIAL_HOSTS = [
   "linkedin.com",
@@ -724,39 +809,37 @@ app.get("/health", (_req, res) => {
   res.json({
     ok: true,
     service: "sitescope-render-worker",
+    wsEnabled: true,
     timestamp: new Date().toISOString(),
   });
 });
 
 let renderAuditLock = Promise.resolve();
 
-app.post("/audit", async (req, res) => {
-  if (WORKER_SECRET) {
-    const incoming = req.headers["x-worker-secret"];
-    if (incoming !== WORKER_SECRET) {
-      return res.status(401).json({ error: "Unauthorized worker call." });
-    }
-  }
-
-  // Serialize headless Chromium audits on 512MB Render containers so concurrent requests never OOM
-  const releaseLock = await new Promise((resolve) => {
-    const prev = renderAuditLock;
-    let rel;
-    renderAuditLock = new Promise((r) => {
-      rel = r;
-    });
-    prev.then(() => resolve(rel), () => resolve(rel));
+function enqueueWorkerJob(taskFn) {
+  return new Promise((resolve, reject) => {
+    renderAuditLock = renderAuditLock
+      .catch(() => {})
+      .then(async () => {
+        try {
+          resolve(await taskFn());
+        } catch (err) {
+          reject(err);
+        }
+      });
   });
+}
 
-  try {
-
-  const { url, category = "other", focusQuestion = "", auditDepth = "full", authConfig, resumeInput } = req.body || {};
-  let normalizedUrl;
-  try {
-    normalizedUrl = validateTargetUrl(url);
-  } catch (err) {
-    return res.status(400).json({ error: err instanceof Error ? err.message : "Invalid URL" });
-  }
+async function runHeadlessAudit({
+  url,
+  category = "other",
+  focusQuestion = "",
+  auditDepth = "full",
+  authConfig,
+  resumeInput,
+  onStage,
+}) {
+  const normalizedUrl = validateTargetUrl(url);
 
   const hasAuthSession = Boolean(
     authConfig &&
@@ -811,6 +894,7 @@ app.post("/audit", async (req, res) => {
   const sitemapXmlPromise = probeTextFile("/sitemap.xml");
 
   try {
+    await onStage?.("Launching headless browser & connecting");
     const [fetchedRawSignals, launchedBrowser] = await Promise.all([
       (async () => {
         try {
@@ -1192,6 +1276,7 @@ app.post("/audit", async (req, res) => {
     await page.waitForLoadState("networkidle", { timeout: 950 }).catch(() => {});
     const loadTimeMs = Date.now() - startTime;
     images.desktop10 = await captureViewportJpeg(isRenderEnv ? 72 : 82);
+    await onStage?.("Checking Core Web Vitals & loading state", images.desktop10);
     const bodyScrollH = await page.evaluate(() => document.body?.scrollHeight || 900).catch(() => 900);
     if (bodyScrollH > 1050 && !isRenderEnv) {
       images.desktopfull = await page
@@ -1481,6 +1566,11 @@ app.post("/audit", async (req, res) => {
     let escapeClosedModal = null;
     const journeyPages = [normalizedUrl];
     const isFullAtoZ = auditDepth !== "standard";
+    await onStage?.(
+      isFullAtoZ
+        ? "Running A-to-Z crawl across apps, tabs & buttons"
+        : "Exploring primary apps, tabs & interactive buttons"
+    );
 
     await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
     await page.waitForTimeout(250);
@@ -3845,6 +3935,7 @@ app.post("/audit", async (req, res) => {
     await desktopCdp?.detach().catch(() => {});
     await page.goto("about:blank").catch(() => {});
     await desktopContext.close().catch(() => {});
+    await onStage?.("Auditing mobile 390×844 viewport");
     if (isRenderEnv) {
       // Close the desktop Chromium process before opening mobile on 512MB Render so V8/compositor RSS is reclaimed
       await browser.close().catch(() => {});
@@ -4154,7 +4245,7 @@ app.post("/audit", async (req, res) => {
       delete images[k];
     }
 
-    res.json({
+    return {
       artifacts: {
         normalizedUrl,
         host,
@@ -4209,19 +4300,262 @@ app.post("/audit", async (req, res) => {
         resumeArtifacts,
       },
       imagesBase64,
-    });
+    };
+  } finally {
+    await browser?.close().catch(() => {});
+  }
+}
+
+app.post("/audit", async (req, res) => {
+  if (WORKER_SECRET) {
+    const incoming = req.headers["x-worker-secret"];
+    if (incoming !== WORKER_SECRET) {
+      return res.status(401).json({ error: "Unauthorized worker call." });
+    }
+  }
+  const { url, category = "other", focusQuestion = "", auditDepth = "full", authConfig, resumeInput } = req.body || {};
+  try {
+    validateTargetUrl(url);
+  } catch (err) {
+    return res.status(400).json({ error: err instanceof Error ? err.message : "Invalid URL" });
+  }
+  try {
+    const result = await enqueueWorkerJob(() =>
+      runHeadlessAudit({ url, category, focusQuestion, auditDepth, authConfig, resumeInput })
+    );
+    res.json(result);
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : "Worker audit error";
     const statusCode = /blocked by cloudflare|captcha|bot protection/i.test(errMsg) ? 403 : 500;
     res.status(statusCode).json({ error: errMsg });
-  } finally {
-    await browser?.close().catch(() => {});
-  }
-  } finally {
-    releaseLock();
   }
 });
 
-app.listen(PORT, () => {
-  console.log(`SiteScope Render Playwright Worker listening on port ${PORT}`);
+app.post("/audit-async", async (req, res) => {
+  if (WORKER_SECRET) {
+    const incoming = req.headers["x-worker-secret"];
+    if (incoming !== WORKER_SECRET) {
+      return res.status(401).json({ error: "Unauthorized worker call." });
+    }
+  }
+  const {
+    requestId,
+    url,
+    category = "other",
+    focusQuestion = "",
+    auditDepth = "full",
+    authConfig,
+    resumeInput,
+    webhookUrl,
+    callbackMeta,
+  } = req.body || {};
+  if (!requestId || !webhookUrl) {
+    return res.status(400).json({ error: "Missing requestId or webhookUrl." });
+  }
+  try {
+    validateTargetUrl(url);
+  } catch (err) {
+    return res.status(400).json({ error: err instanceof Error ? err.message : "Invalid URL" });
+  }
+
+  broadcastWsEvent(requestId, {
+    type: "progress",
+    status: "Reviewing",
+    progressStage: "Queued on remote browser worker",
+    completedStages: [],
+  });
+  res.status(202).json({ accepted: true, requestId });
+
+  enqueueWorkerJob(async () => {
+    const completedStages = [];
+    let currentStage = "Launching headless browser & connecting";
+    let sentEarlyHero = false;
+
+    const emitStage = async (nextStage, earlyHeroBuf) => {
+      if (currentStage && currentStage !== nextStage && !completedStages.includes(currentStage)) {
+        completedStages.push(currentStage);
+      }
+      currentStage = nextStage;
+      broadcastWsEvent(requestId, {
+        type: "progress",
+        status: "Reviewing",
+        progressStage: nextStage,
+        completedStages: [...completedStages],
+      });
+      const includeHero = Boolean(!sentEarlyHero && earlyHeroBuf && Buffer.isBuffer(earlyHeroBuf));
+      if (includeHero) sentEarlyHero = true;
+      await sendSignedWebhook(webhookUrl, {
+        event: "progress",
+        requestId,
+        progressStage: nextStage,
+        completedStages: [...completedStages],
+        ...(includeHero ? { earlyHeroBase64: earlyHeroBuf.toString("base64") } : {}),
+      }).catch(() => {});
+    };
+
+    try {
+      const result = await Promise.race([
+        runHeadlessAudit({
+          url,
+          category,
+          focusQuestion,
+          auditDepth,
+          authConfig,
+          resumeInput,
+          onStage: emitStage,
+        }),
+        new Promise((_, reject) =>
+          setTimeout(
+            () => reject(new Error("Render worker exceeded 205s audit timeout while loading heavy page assets.")),
+            205000
+          )
+        ),
+      ]);
+
+      // Keep webhook payload cleanly below Vercel's 4.5 MB limit
+      let totalB64 = Object.values(result.imagesBase64).reduce((s, v) => s + String(v || "").length, 0);
+      if (totalB64 > 3400000) {
+        const trimKeys = Object.keys(result.imagesBase64)
+          .filter((k) => /^atoz_\d+$/.test(k))
+          .sort((a, b) => Number(b.slice(5)) - Number(a.slice(5)));
+        for (const k of trimKeys) {
+          if (totalB64 <= 3400000) break;
+          totalB64 -= result.imagesBase64[k].length;
+          delete result.imagesBase64[k];
+        }
+      }
+
+      if (currentStage && !completedStages.includes(currentStage)) {
+        completedStages.push(currentStage);
+      }
+      broadcastWsEvent(requestId, {
+        type: "progress",
+        status: "Reviewing",
+        progressStage: "Uploading screenshots & synthesizing AI critique",
+        completedStages: [...completedStages],
+      });
+
+      const hookRes = await sendSignedWebhook(webhookUrl, {
+        event: "completed_audit",
+        requestId,
+        completedStages,
+        callbackMeta,
+        artifacts: result.artifacts,
+        imagesBase64: result.imagesBase64,
+      });
+
+      if (hookRes && hookRes.reportSlug) {
+        broadcastWsEvent(requestId, {
+          type: "completed",
+          status: "Completed",
+          progressStage: "Review complete",
+          completedStages,
+          reportSlug: hookRes.reportSlug,
+          previewImageUrl: hookRes.previewImageUrl,
+        });
+      } else {
+        await sendSignedWebhook(webhookUrl, {
+          event: "failed",
+          requestId,
+          completedStages,
+          error: hookRes?.error || "Could not finalize report webhook payload on app server.",
+        });
+        broadcastWsEvent(requestId, {
+          type: "failed",
+          status: "Failed",
+          progressStage: "Review failed",
+          completedStages,
+          errorMessage: hookRes?.error || "Could not finalize report webhook payload on app server.",
+        });
+      }
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : "Worker audit error";
+      const hookFail = await sendSignedWebhook(webhookUrl, {
+        event: "failed",
+        requestId,
+        completedStages,
+        error: errMsg,
+      });
+      broadcastWsEvent(requestId, {
+        type: "failed",
+        status: "Failed",
+        progressStage: "Review failed",
+        completedStages,
+        errorMessage: hookFail?.errorMessage || errMsg,
+        errorEasySummary: hookFail?.errorEasySummary,
+      });
+    }
+  }).catch(() => {});
+});
+
+const httpServer = http.createServer(app);
+const wss = new WebSocketServer({ noServer: true });
+
+httpServer.on("upgrade", (req, socket, head) => {
+  try {
+    const reqUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+    if (reqUrl.pathname !== "/ws") {
+      socket.destroy();
+      return;
+    }
+    const requestId = reqUrl.searchParams.get("id") || "";
+    const token = reqUrl.searchParams.get("token") || "";
+    if (!verifyWsToken(requestId, token)) {
+      socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit("connection", ws, requestId);
+    });
+  } catch {
+    socket.destroy();
+  }
+});
+
+wss.on("connection", (ws, requestId) => {
+  ws.isAlive = true;
+  ws.on("pong", () => {
+    ws.isAlive = true;
+  });
+  let room = wsRooms.get(requestId);
+  if (!room) {
+    room = new Set();
+    wsRooms.set(requestId, room);
+  }
+  room.add(ws);
+
+  const cached = wsStateCache.get(requestId);
+  if (cached?.event) {
+    try {
+      ws.send(JSON.stringify(cached.event));
+    } catch {}
+  }
+
+  ws.on("close", () => {
+    const r = wsRooms.get(requestId);
+    if (r) {
+      r.delete(ws);
+      if (r.size === 0) wsRooms.delete(requestId);
+    }
+  });
+});
+
+const wsHeartbeat = setInterval(() => {
+  for (const client of wss.clients) {
+    if (client.isAlive === false) {
+      client.terminate();
+      continue;
+    }
+    client.isAlive = false;
+    try {
+      client.ping();
+    } catch {}
+  }
+}, 25000);
+
+wss.on("close", () => clearInterval(wsHeartbeat));
+
+httpServer.listen(PORT, () => {
+  console.log(`SiteScope Render Playwright & WebSocket Worker listening on port ${PORT}`);
 });

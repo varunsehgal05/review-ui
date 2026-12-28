@@ -33,6 +33,13 @@ import {
   buildFunnelAuditSummary,
   classifyPinCategory,
 } from "@/lib/point-to-point";
+import {
+  getWorkerWsUrl,
+  signWebhookBody,
+  signWsToken,
+  verifyWebhookSignature,
+} from "@/lib/worker-auth";
+import { reconcileStaleRequest } from "@/lib/storage";
 import { checkSafeFilename, checkSafeText } from "@/lib/moderation";
 import {
   computeLeaderboardPoints,
@@ -800,5 +807,64 @@ describe("Point-to-point button, pin & funnel helpers", () => {
     });
     expect(staticFunnel.verdict).toBe("smooth");
     expect(staticFunnel.trail.length).toBe(2);
+  });
+
+  it("signs & verifies worker webhooks, derives WebSocket URLs, and auto-recovers stale jobs", async () => {
+    const prevSecret = process.env.RENDER_WORKER_SECRET;
+    const prevUrl = process.env.RENDER_WORKER_URL;
+    process.env.RENDER_WORKER_SECRET = "unit_test_worker_secret";
+    process.env.RENDER_WORKER_URL = "https://sitescope-worker.onrender.com";
+
+    try {
+      const body = JSON.stringify({ event: "progress", requestId: "req123" });
+      const sig = signWebhookBody(body);
+      expect(sig).toMatch(/^sha256=[a-f0-9]{64}$/);
+      expect(verifyWebhookSignature(body, sig, null)).toBe(true);
+      expect(verifyWebhookSignature(body + "tampered", sig, null)).toBe(false);
+      expect(verifyWebhookSignature(body, null, "unit_test_worker_secret")).toBe(true);
+      expect(verifyWebhookSignature(body, null, "wrong_secret")).toBe(false);
+
+      const wsUrl = getWorkerWsUrl("req123");
+      expect(wsUrl).toContain("wss://sitescope-worker.onrender.com/ws");
+      expect(wsUrl).toContain("id=req123");
+      expect(wsUrl).toContain(`token=${signWsToken("req123")}`);
+
+      const stale = await reconcileStaleRequest({
+        id: "stale_unit_1",
+        ownerEmail: "dev@example.com",
+        url: "https://example.com/",
+        siteCategory: "portfolio",
+        targetRole: "Frontend",
+        focusQuestion: "",
+        status: "Reviewing",
+        progressStage: "Auditing mobile 390x844 viewport",
+        version: 1,
+        createdAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+        updatedAt: new Date(Date.now() - 7 * 60 * 1000).toISOString(),
+      });
+      expect(stale.status).toBe("Failed");
+      expect(stale.progressStage).toBe("Review timed out");
+      expect(stale.errorEasySummary).toContain("5 minutes");
+
+      const fresh = await reconcileStaleRequest({
+        id: "fresh_unit_1",
+        ownerEmail: "dev@example.com",
+        url: "https://example.com/",
+        siteCategory: "portfolio",
+        targetRole: "Frontend",
+        focusQuestion: "",
+        status: "Reviewing",
+        progressStage: "Auditing mobile",
+        version: 1,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      });
+      expect(fresh.status).toBe("Reviewing");
+    } finally {
+      if (prevSecret === undefined) delete process.env.RENDER_WORKER_SECRET;
+      else process.env.RENDER_WORKER_SECRET = prevSecret;
+      if (prevUrl === undefined) delete process.env.RENDER_WORKER_URL;
+      else process.env.RENDER_WORKER_URL = prevUrl;
+    }
   });
 });

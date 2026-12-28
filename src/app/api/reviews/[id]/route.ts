@@ -7,6 +7,7 @@ import {
   deleteRequestById,
   getRequest,
 } from "@/lib/storage";
+import { getWorkerWsUrl } from "@/lib/worker-auth";
 
 export async function GET(
   _request: Request,
@@ -31,7 +32,15 @@ export async function GET(
     return NextResponse.json({ error: "Forbidden" }, { status: 403 });
   }
 
-  return NextResponse.json({ request: record });
+  const wsUrl = getWorkerWsUrl(record.id);
+  return NextResponse.json({
+    request: record,
+    liveTransport: {
+      mode: wsUrl ? "websocket" : "sse",
+      wsUrl,
+      streamUrl: `/api/reviews/${record.id}/stream`,
+    },
+  });
 }
 
 export async function DELETE(

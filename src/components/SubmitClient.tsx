@@ -133,6 +133,11 @@ export function SubmitClient({
   const [monitorActionId, setMonitorActionId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingReviewId, setDeletingReviewId] = useState<string | null>(null);
+  const [liveTransport, setLiveTransport] = useState<{
+    mode: "websocket" | "sse";
+    wsUrl?: string | null;
+    streamUrl: string;
+  } | null>(null);
   const [historyFilter, setHistoryFilter] = useState<"all" | "completed" | "failed">("all");
   const [autoOpenWhenDone, setAutoOpenWhenDone] = useState(true);
   const autoOpenRef = useRef(true);
@@ -312,49 +317,169 @@ export function SubmitClient({
     };
   }, [magicTokenFromUrl, userEmail, safeCallback, router]);
 
-  // Poll active review job
+  // Live push via WebSocket (Render worker) with automatic SSE fallback — zero 1.2s DB polling
   useEffect(() => {
     if (!activeRequestId || !userEmail) return;
-    const timer = setInterval(async () => {
+    let cancelled = false;
+    let ws: WebSocket | null = null;
+    let es: EventSource | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let settled = false;
+
+    const refreshAllLists = async () => {
       try {
-        const res = await fetch(`/api/reviews/${activeRequestId}`);
-        if (!res.ok) return;
-        const data = (await res.json()) as { request: ReviewRequestRecord };
-        const updated = data.request;
-
-        setRequests((prev) => {
-          const exists = prev.some((r) => r.id === updated.id);
-          return exists
-            ? prev.map((r) => (r.id === updated.id ? updated : r))
-            : [updated, ...prev];
-        });
-
-        if (updated.status === "Completed" && updated.reportSlug) {
-          setActiveRequestId(null);
-          const listRes = await fetch("/api/reviews");
-          if (listRes.ok) {
-            const listData = (await listRes.json()) as {
-              requests: ReviewRequestRecord[];
-              reports: ReportData[];
-              sharedReports?: ReportData[];
-            };
-            setRequests(listData.requests);
-            setReports(listData.reports);
-            if (listData.sharedReports) setSharedReports(listData.sharedReports);
-          }
-          if (autoOpenRef.current) {
-            router.push(`/r/${updated.reportSlug}`);
-          }
-        } else if (updated.status === "Failed") {
-          setActiveRequestId(null);
-        }
+        const listRes = await fetch("/api/reviews");
+        if (!listRes.ok || cancelled) return;
+        const listData = (await listRes.json()) as {
+          requests: ReviewRequestRecord[];
+          reports: ReportData[];
+          sharedReports?: ReportData[];
+        };
+        if (cancelled) return;
+        setRequests(listData.requests);
+        setReports(listData.reports);
+        if (listData.sharedReports) setSharedReports(listData.sharedReports);
       } catch {
-        // retry on next tick
+        // ignore transient refresh error
       }
-    }, 1200);
+    };
 
-    return () => clearInterval(timer);
-  }, [activeRequestId, userEmail, router]);
+    const applyUpdate = async (patch: Partial<ReviewRequestRecord> & { status?: ReviewRequestRecord["status"]; reportSlug?: string }) => {
+      if (cancelled) return;
+      setRequests((prev) =>
+        prev.map((r) =>
+          r.id === activeRequestId
+            ? {
+                ...r,
+                ...patch,
+                updatedAt: patch.updatedAt || new Date().toISOString(),
+              }
+            : r
+        )
+      );
+
+      if (patch.status === "Completed" && patch.reportSlug) {
+        settled = true;
+        setActiveRequestId(null);
+        await refreshAllLists();
+        if (!cancelled && autoOpenRef.current) {
+          router.push(`/r/${patch.reportSlug}`);
+        }
+      } else if (patch.status === "Failed") {
+        settled = true;
+        setActiveRequestId(null);
+      }
+    };
+
+    const openSseFallback = (streamUrl: string) => {
+      if (cancelled || settled || es) return;
+      const source = new EventSource(streamUrl);
+      es = source;
+      source.addEventListener("state", (evt) => {
+        try {
+          const updated = JSON.parse((evt as MessageEvent).data) as ReviewRequestRecord;
+          void applyUpdate(updated);
+        } catch {}
+      });
+      source.addEventListener("done", () => {
+        source.close();
+        if (!settled && !cancelled) void refreshAllLists();
+      });
+      source.onerror = () => {
+        source.close();
+      };
+    };
+
+    const startSubscription = async () => {
+      let transport = liveTransport;
+      if (!transport || !transport.streamUrl.includes(activeRequestId)) {
+        try {
+          const res = await fetch(`/api/reviews/${encodeURIComponent(activeRequestId)}`);
+          if (!res.ok || cancelled) return;
+          const data = (await res.json()) as {
+            request: ReviewRequestRecord;
+            liveTransport?: {
+              mode: "websocket" | "sse";
+              wsUrl?: string | null;
+              streamUrl: string;
+            };
+          };
+          if (cancelled) return;
+          await applyUpdate(data.request);
+          if (data.request.status === "Completed" || data.request.status === "Failed") {
+            return;
+          }
+          transport = data.liveTransport || {
+            mode: "sse",
+            streamUrl: `/api/reviews/${encodeURIComponent(activeRequestId)}/stream`,
+          };
+        } catch {
+          transport = {
+            mode: "sse",
+            streamUrl: `/api/reviews/${encodeURIComponent(activeRequestId)}/stream`,
+          };
+        }
+      }
+
+      if (cancelled || settled) return;
+
+      const wsUrl = transport.wsUrl;
+      if (wsUrl) {
+        try {
+          const socket = new WebSocket(wsUrl);
+          ws = socket;
+          socket.onmessage = (evt) => {
+            try {
+              const payload = JSON.parse(String(evt.data || "{}")) as {
+                status?: ReviewRequestRecord["status"];
+                progressStage?: string;
+                completedStages?: string[];
+                previewImageUrl?: string;
+                reportSlug?: string;
+                errorMessage?: string;
+                errorEasySummary?: string;
+                updatedAt?: string;
+              };
+              void applyUpdate(payload);
+            } catch {}
+          };
+          socket.onerror = () => {
+            try {
+              socket.close();
+            } catch {}
+          };
+          socket.onclose = () => {
+            if (!cancelled && !settled) {
+              // Give cold-booting worker one short pause, then switch seamlessly to SSE stream
+              retryTimer = setTimeout(() => {
+                if (!cancelled && !settled) {
+                  openSseFallback(transport!.streamUrl);
+                }
+              }, 1200);
+            }
+          };
+          return;
+        } catch {
+          // Fall through to SSE
+        }
+      }
+
+      openSseFallback(transport.streamUrl);
+    };
+
+    void startSubscription();
+
+    return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      try {
+        ws?.close();
+      } catch {}
+      try {
+        es?.close();
+      } catch {}
+    };
+  }, [activeRequestId, userEmail, router, liveTransport]);
 
   function finishSignInRedirect() {
     if (safeCallback) {
@@ -646,6 +771,11 @@ export function SubmitClient({
       const data = (await res.json()) as {
         error?: string;
         request?: ReviewRequestRecord;
+        liveTransport?: {
+          mode: "websocket" | "sse";
+          wsUrl?: string | null;
+          streamUrl: string;
+        };
       };
       if (!res.ok || !data.request) {
         setFormError(data.error || "Could not start review.");
@@ -655,6 +785,9 @@ export function SubmitClient({
       if (data.request.status === "Completed" && data.request.reportSlug) {
         router.push(`/r/${data.request.reportSlug}`);
         return;
+      }
+      if (data.liveTransport) {
+        setLiveTransport(data.liveTransport);
       }
       shouldScrollToLiveAuditRef.current = true;
       setActiveRequestId(data.request.id);
@@ -688,12 +821,23 @@ export function SubmitClient({
           focusQuestion: req.focusQuestion || "",
         }),
       });
-      const data = (await res.json()) as { error?: string; request?: ReviewRequestRecord };
+      const data = (await res.json()) as {
+        error?: string;
+        request?: ReviewRequestRecord;
+        liveTransport?: {
+          mode: "websocket" | "sse";
+          wsUrl?: string | null;
+          streamUrl: string;
+        };
+      };
       if (!res.ok || !data.request) {
         setFormError(data.error || "Could not retry review.");
         return;
       }
       setRequests((prev) => [data.request!, ...prev]);
+      if (data.liveTransport) {
+        setLiveTransport(data.liveTransport);
+      }
       shouldScrollToLiveAuditRef.current = true;
       setActiveRequestId(data.request.id);
     } catch {
@@ -1353,6 +1497,9 @@ export function SubmitClient({
                           <span>LIVE AUDIT · {activeJob.status}</span>
                         </span>
                         <div className="flex items-center gap-2">
+                          <span className="rounded-full bg-[#e3f2ec] border border-[#b7dccd] text-[#245c4b] px-2 py-0.5 font-mono-meta text-[10px]">
+                            ● {liveTransport?.mode === "websocket" && liveTransport.wsUrl ? "WebSocket Push" : "Live Push"}
+                          </span>
                           <span className="rounded-full bg-[#141b33] text-[#f5d565] px-2.5 py-0.5 font-mono-meta text-[11px] font-medium">
                             {timing.remainingLabel}
                           </span>

@@ -99,6 +99,255 @@ async function tryRenderWorkerAudit(
   }
 }
 
+export async function dispatchAsyncWorkerAudit(
+  record: ReviewRequestRecord,
+  authConfig?: AuditAuthConfig,
+  resumeInput?: { resumeUrl?: string; resumeText?: string; jobDescription?: string },
+  timeoutMs = 8500
+): Promise<{ dispatched: boolean; fatalError?: string }> {
+  const workerUrl = process.env.RENDER_WORKER_URL?.trim().replace(/\/$/, "");
+  if (!workerUrl) return { dispatched: false };
+
+  const secret = process.env.RENDER_WORKER_SECRET?.trim() || "";
+  const webhookUrl = `${getPublicAppUrl()}/api/webhooks/worker`;
+  const payload = {
+    requestId: record.id,
+    url: record.url,
+    category: record.siteCategory,
+    focusQuestion: record.focusQuestion,
+    auditDepth: record.auditDepth ?? "full",
+    webhookUrl,
+    callbackMeta: {
+      startedAt: new Date(record.createdAt).getTime() || Date.now(),
+      ...(resumeInput?.jobDescription ? { jobDescription: resumeInput.jobDescription } : {}),
+    },
+    ...(authConfig ? { authConfig } : {}),
+    ...(resumeInput?.resumeUrl || resumeInput?.resumeText
+      ? {
+          resumeInput: {
+            ...(resumeInput.resumeUrl ? { resumeUrl: resumeInput.resumeUrl } : {}),
+            ...(resumeInput.resumeText ? { resumeText: resumeInput.resumeText } : {}),
+          },
+        }
+      : {}),
+  };
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const res = await fetch(`${workerUrl}/audit-async`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(secret ? { "x-worker-secret": secret } : {}),
+        },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.status === 202 || res.ok) {
+        return { dispatched: true };
+      }
+      if (res.status >= 400 && res.status < 500 && res.status !== 404) {
+        const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+        return {
+          dispatched: false,
+          fatalError: errJson.error || `Worker rejected audit request (HTTP ${res.status}).`,
+        };
+      }
+    } catch {
+      if (attempt < 2) {
+        await new Promise((r) => setTimeout(r, 2500));
+      }
+    }
+  }
+
+  return { dispatched: false };
+}
+
+export async function finalizeReportFromArtifacts(params: {
+  record: ReviewRequestRecord;
+  artifacts: AuditArtifacts;
+  workerOrigin: "render" | "vercel";
+  pipelineStart: number;
+  completedStages: string[];
+  jobDescription?: string;
+  earlyHeroUrl?: string;
+}): Promise<{ report: ReportData; updatedRequest: ReviewRequestRecord | null }> {
+  const {
+    record,
+    artifacts,
+    workerOrigin,
+    pipelineStart,
+    completedStages,
+    jobDescription,
+    earlyHeroUrl,
+  } = params;
+
+  const imageUrls: Record<string, string> = {};
+  const imageEntries = Object.entries(artifacts.images).filter(
+    ([, buf]) => Buffer.isBuffer(buf) && buf.length > 256
+  );
+  const uploadImagesPromise = (async (): Promise<Record<string, string>> => {
+    for (let i = 0; i < imageEntries.length; i += 16) {
+      const batch = imageEntries.slice(i, i + 16);
+      await Promise.all(
+        batch.map(async ([key, buffer]) => {
+          if (key === "desktop10" && earlyHeroUrl) {
+            imageUrls[key] = earlyHeroUrl;
+            return;
+          }
+          try {
+            imageUrls[key] = await saveReportImage(record.id, key, buffer);
+          } catch {
+            try {
+              imageUrls[key] = await saveReportImage(record.id, key, buffer);
+            } catch {
+              // non-fatal: ReportView handles missing URL cleanly
+            }
+          }
+        })
+      );
+    }
+    return imageUrls;
+  })();
+
+  const slug = slugifyReportName(artifacts.normalizedUrl, record.version);
+
+  const report = await generateReportFromAudit({
+    id: record.id,
+    slug,
+    ownerEmail: record.ownerEmail,
+    category: record.siteCategory,
+    reviewLevel: record.reviewLevel,
+    targetRole: record.targetRole,
+    focusQuestion: record.focusQuestion,
+    jobDescription,
+    version: record.version,
+    previousReportSlug: record.previousReportSlug,
+    artifacts,
+    imageUrls,
+    imageUrlsPromise: uploadImagesPromise,
+  });
+
+  report.diagnostics.workerOrigin = workerOrigin;
+  report.diagnostics.auditDurationMs = Math.max(1000, Date.now() - pipelineStart);
+  report.diagnostics.storageBackend = isMongoConfigured()
+    ? "mongodb"
+    : process.env.DATABASE_URL || process.env.POSTGRES_URL
+      ? "postgres"
+      : "local";
+
+  await saveReport(report);
+
+  const finalStages = Array.from(
+    new Set([...completedStages, "Uploading screenshots & synthesizing AI critique"])
+  );
+
+  const updatedRequest = await updateRequest(record.id, {
+    status: "Completed",
+    progressStage: "Review complete",
+    completedStages: finalStages,
+    previewImageUrl: imageUrls.desktop10 || earlyHeroUrl,
+    reportSlug: report.slug,
+  });
+
+  if (hasEmailDelivery()) {
+    const baseUrl = getPublicAppUrl();
+    const reportUrl = `${baseUrl}/r/${report.slug}`;
+    const s = report.diagnostics.scores;
+    const highlightBox = [
+      { label: "Website", value: report.targetUrl },
+      { label: "Site type", value: report.siteCategory.toUpperCase() },
+      ...(s
+        ? [
+            {
+              label: "Scores",
+              value: `Grade ${s.grade} · Desktop ${s.desktopScore}/10 · Mobile ${s.mobileScore}/10 · AI ${s.aiScore}/9`,
+            },
+          ]
+        : []),
+    ];
+
+    const emailPayload = {
+      to: record.ownerEmail,
+      subject: `SiteScope review ready: ${report.siteTitle}${s ? ` (Grade ${s.grade})` : ""}`,
+      text: `Your dual-lens review for ${report.targetUrl} is complete.\n${s ? `Scores: Grade ${s.grade} · Desktop ${s.desktopScore}/10 · Mobile ${s.mobileScore}/10 · AI ${s.aiScore}/9\n` : ""}\nOpen report: ${reportUrl}`,
+      html: renderSiteScopeEmailHtml({
+        eyebrow: `REVIEW COMPLETE · v${report.version}`,
+        title: `${report.siteTitle} is ready to review`,
+        paragraphs: [
+          report.hero.lead,
+          "Your interactive dual-lens human UX, accessibility, and AI readability report is ready.",
+        ],
+        highlightBox,
+        ctaLabel: "Open full report →",
+        ctaUrl: reportUrl,
+      }),
+    };
+
+    const firstAttempt = await sendNotificationEmail(emailPayload).catch(() => ({
+      sent: false,
+    }));
+    if (!firstAttempt.sent) {
+      await new Promise((r) => setTimeout(r, 1200));
+      await sendNotificationEmail(emailPayload).catch(() => {});
+    }
+  }
+
+  return { report, updatedRequest };
+}
+
+export async function failReviewWithEmail(params: {
+  record: ReviewRequestRecord;
+  message: string;
+  completedStages: string[];
+}): Promise<{ errorMessage: string; errorEasySummary: string }> {
+  const { record, message, completedStages } = params;
+  const explained = explainAuditFailure(message, record.url);
+  const errorMessage = `${explained.headline}: ${explained.easyReason}`;
+  const errorEasySummary = `${explained.easyReason} ${explained.whatToDo}`;
+
+  await updateRequest(record.id, {
+    status: "Failed",
+    progressStage: "Review failed",
+    completedStages,
+    errorMessage,
+    errorEasySummary,
+  });
+
+  if (hasEmailDelivery()) {
+    const baseUrl = getPublicAppUrl();
+    const failPayload = {
+      to: record.ownerEmail,
+      subject: `SiteScope review failed: ${record.url} (${explained.headline})`,
+      text: `We couldn't finish auditing ${record.url}.\n\nIn Easy Words: ${explained.easyReason}\nWhat to do next: ${explained.whatToDo}\n\nRetry on Submit Desk: ${baseUrl}/submit`,
+      html: renderSiteScopeEmailHtml({
+        eyebrow: "REVIEW FAILED · EXPLAINED IN EASY WORDS",
+        title: explained.headline,
+        paragraphs: [
+          explained.easyReason,
+          `What you can do: ${explained.whatToDo}`,
+        ],
+        highlightBox: [
+          { label: "Target URL", value: record.url },
+          { label: "What happened", value: explained.headline },
+          { label: "Technical detail", value: explained.technicalDetail.slice(0, 180) },
+        ],
+        ctaLabel: "Retry on Submit Desk →",
+        ctaUrl: `${baseUrl}/submit`,
+      }),
+    };
+    const firstAttempt = await sendNotificationEmail(failPayload).catch(() => ({
+      sent: false,
+    }));
+    if (!firstAttempt.sent) {
+      await new Promise((r) => setTimeout(r, 1200));
+      await sendNotificationEmail(failPayload).catch(() => {});
+    }
+  }
+
+  return { errorMessage, errorEasySummary };
+}
+
 export async function runReviewPipeline(
   record: ReviewRequestRecord,
   authConfig?: AuditAuthConfig,
@@ -166,165 +415,26 @@ export async function runReviewPipeline(
     }
 
     await advanceStage("Saving screenshots & synthesizing AI critique");
-
-    const imageUrls: Record<string, string> = {};
-    const imageEntries = Object.entries(artifacts.images).filter(
-      ([, buf]) => Buffer.isBuffer(buf) && buf.length > 256
-    );
-    const uploadImagesPromise = (async (): Promise<Record<string, string>> => {
-      for (let i = 0; i < imageEntries.length; i += 16) {
-        const batch = imageEntries.slice(i, i + 16);
-        await Promise.all(
-          batch.map(async ([key, buffer]) => {
-            if (key === "desktop10" && earlyHeroUrl) {
-              imageUrls[key] = earlyHeroUrl;
-              return;
-            }
-            try {
-              imageUrls[key] = await saveReportImage(record.id, key, buffer);
-            } catch {
-              // 1 quick retry for transient Blob / network hiccup
-              try {
-                imageUrls[key] = await saveReportImage(record.id, key, buffer);
-              } catch {
-                // non-fatal: ReportView handles missing URL cleanly
-              }
-            }
-          })
-        );
-      }
-      return imageUrls;
-    })();
-
-    const slug = slugifyReportName(artifacts.normalizedUrl, record.version);
-
-    const report = await generateReportFromAudit({
-      id: record.id,
-      slug,
-      ownerEmail: record.ownerEmail,
-      category: record.siteCategory,
-      reviewLevel: record.reviewLevel,
-      targetRole: record.targetRole,
-      focusQuestion: record.focusQuestion,
-      jobDescription: resumeInput?.jobDescription,
-      version: record.version,
-      previousReportSlug: record.previousReportSlug,
-      artifacts,
-      imageUrls,
-      imageUrlsPromise: uploadImagesPromise,
-    });
-
-    report.diagnostics.workerOrigin = workerOrigin;
-    report.diagnostics.auditDurationMs = Date.now() - pipelineStart;
-    report.diagnostics.storageBackend = isMongoConfigured()
-      ? "mongodb"
-      : process.env.DATABASE_URL || process.env.POSTGRES_URL
-        ? "postgres"
-        : "local";
-
-    await saveReport(report);
-
     if (currentStage && !completedStages.includes(currentStage)) {
       completedStages.push(currentStage);
     }
 
-    await updateRequest(record.id, {
-      status: "Completed",
-      progressStage: "Review complete",
+    const { report } = await finalizeReportFromArtifacts({
+      record,
+      artifacts,
+      workerOrigin,
+      pipelineStart,
       completedStages,
-      previewImageUrl: imageUrls.desktop10,
-      reportSlug: report.slug,
+      jobDescription: resumeInput?.jobDescription,
+      earlyHeroUrl,
     });
-
-    if (hasEmailDelivery()) {
-      const baseUrl = getPublicAppUrl();
-      const reportUrl = `${baseUrl}/r/${report.slug}`;
-      const s = report.diagnostics.scores;
-      const highlightBox = [
-        { label: "Website", value: report.targetUrl },
-        { label: "Site type", value: report.siteCategory.toUpperCase() },
-        ...(s
-          ? [
-              {
-                label: "Scores",
-                value: `Grade ${s.grade} · Desktop ${s.desktopScore}/10 · Mobile ${s.mobileScore}/10 · AI ${s.aiScore}/9`,
-              },
-            ]
-          : []),
-      ];
-
-      const emailPayload = {
-        to: record.ownerEmail,
-        subject: `SiteScope review ready: ${report.siteTitle}${s ? ` (Grade ${s.grade})` : ""}`,
-        text: `Your dual-lens review for ${report.targetUrl} is complete.\n${s ? `Scores: Grade ${s.grade} · Desktop ${s.desktopScore}/10 · Mobile ${s.mobileScore}/10 · AI ${s.aiScore}/9\n` : ""}\nOpen report: ${reportUrl}`,
-        html: renderSiteScopeEmailHtml({
-          eyebrow: `REVIEW COMPLETE · v${report.version}`,
-          title: `${report.siteTitle} is ready to review`,
-          paragraphs: [
-            report.hero.lead,
-            "Your interactive dual-lens human UX, accessibility, and AI readability report is ready.",
-          ],
-          highlightBox,
-          ctaLabel: "Open full report →",
-          ctaUrl: reportUrl,
-        }),
-      };
-
-      const firstAttempt = await sendNotificationEmail(emailPayload).catch(() => ({
-        sent: false,
-      }));
-      if (!firstAttempt.sent) {
-        await new Promise((r) => setTimeout(r, 1200));
-        await sendNotificationEmail(emailPayload).catch(() => {});
-      }
-    }
-
     return report;
   } catch (error) {
     const message =
       error instanceof Error
         ? error.message
         : "Failed to inspect the submitted site.";
-    const explained = explainAuditFailure(message, record.url);
-    await updateRequest(record.id, {
-      status: "Failed",
-      progressStage: "Review failed",
-      completedStages,
-      errorMessage: `${explained.headline}: ${explained.easyReason}`,
-      errorEasySummary: `${explained.easyReason} ${explained.whatToDo}`,
-    });
-
-    if (hasEmailDelivery()) {
-      const baseUrl = getPublicAppUrl();
-      const failPayload = {
-        to: record.ownerEmail,
-        subject: `SiteScope review failed: ${record.url} (${explained.headline})`,
-        text: `We couldn't finish auditing ${record.url}.\n\nIn Easy Words: ${explained.easyReason}\nWhat to do next: ${explained.whatToDo}\n\nRetry on Submit Desk: ${baseUrl}/submit`,
-        html: renderSiteScopeEmailHtml({
-          eyebrow: "REVIEW FAILED · EXPLAINED IN EASY WORDS",
-          title: explained.headline,
-          paragraphs: [
-            explained.easyReason,
-            `What you can do: ${explained.whatToDo}`,
-          ],
-          highlightBox: [
-            { label: "Target URL", value: record.url },
-            { label: "What happened", value: explained.headline },
-            { label: "Technical detail", value: explained.technicalDetail.slice(0, 180) },
-          ],
-          ctaLabel: "Retry on Submit Desk →",
-          ctaUrl: `${baseUrl}/submit`,
-        }),
-      };
-      const firstAttempt = await sendNotificationEmail(failPayload).catch(() => ({
-        sent: false,
-      }));
-      if (!firstAttempt.sent) {
-        await new Promise((r) => setTimeout(r, 1200));
-        await sendNotificationEmail(failPayload).catch(() => {});
-      }
-    }
-
+    await failReviewWithEmail({ record, message, completedStages });
     return null;
   }
 }

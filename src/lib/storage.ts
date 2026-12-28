@@ -540,6 +540,32 @@ export async function saveRequest(req: ReviewRequestRecord): Promise<void> {
   await fs.writeFile(filePath, JSON.stringify(req, null, 2), "utf-8");
 }
 
+const STALE_AUDIT_MS = 5 * 60 * 1000;
+
+export async function reconcileStaleRequest(
+  req: ReviewRequestRecord
+): Promise<ReviewRequestRecord> {
+  if (req.status !== "New" && req.status !== "Reviewing") {
+    return req;
+  }
+  const refTime = new Date(req.updatedAt || req.createdAt).getTime();
+  if (!Number.isFinite(refTime) || Date.now() - refTime < STALE_AUDIT_MS) {
+    return req;
+  }
+  const timedOut: ReviewRequestRecord = {
+    ...req,
+    status: "Failed",
+    progressStage: "Review timed out",
+    errorMessage:
+      "Browser audit stalled or worker restarted before reporting completion.",
+    errorEasySummary:
+      "The background browser took longer than 5 minutes or restarted on a heavy script. Click Retry ↻ to run the audit again cleanly.",
+    updatedAt: new Date().toISOString(),
+  };
+  await saveRequest(timedOut).catch(() => {});
+  return timedOut;
+}
+
 export async function getRequest(id: string): Promise<ReviewRequestRecord | null> {
   const safeId = sanitizeId(id);
   const mongo = await getMongoDb();
@@ -547,7 +573,7 @@ export async function getRequest(id: string): Promise<ReviewRequestRecord | null
     const doc = await mongo
       .collection<ReviewRequestRecord>("sitescope_requests")
       .findOne({ id: safeId }, { projection: { _id: 0 } });
-    if (doc) return doc;
+    if (doc) return await reconcileStaleRequest(doc);
   }
 
   const sql = await ensureSchema();
@@ -555,7 +581,7 @@ export async function getRequest(id: string): Promise<ReviewRequestRecord | null
     const rows = (await sql`
       SELECT data FROM sitescope_requests WHERE id = ${sanitizeId(id)} LIMIT 1
     `) as Array<{ data: ReviewRequestRecord }>;
-    return rows[0]?.data ?? null;
+    return rows[0]?.data ? await reconcileStaleRequest(rows[0].data) : null;
   }
 
   const redis = getRedisClient();
@@ -563,13 +589,13 @@ export async function getRequest(id: string): Promise<ReviewRequestRecord | null
     const record = await redis.get<ReviewRequestRecord>(
       `sitescope:req:${sanitizeId(id)}`
     );
-    return record ?? null;
+    return record ? await reconcileStaleRequest(record) : null;
   }
 
   try {
     const filePath = path.join(REQUESTS_DIR, `${sanitizeId(id)}.json`);
     const content = await fs.readFile(filePath, "utf-8");
-    return JSON.parse(content) as ReviewRequestRecord;
+    return await reconcileStaleRequest(JSON.parse(content) as ReviewRequestRecord);
   } catch {
     return null;
   }
@@ -600,7 +626,7 @@ export async function listRequestsByEmail(email: string): Promise<ReviewRequestR
       .sort({ createdAt: -1 })
       .limit(40)
       .toArray();
-    if (docs.length > 0) return docs;
+    if (docs.length > 0) return await Promise.all(docs.map(reconcileStaleRequest));
   }
 
   const sql = await ensureSchema();
@@ -611,7 +637,7 @@ export async function listRequestsByEmail(email: string): Promise<ReviewRequestR
       ORDER BY created_at DESC
       LIMIT 40
     `) as Array<{ data: ReviewRequestRecord }>;
-    return rows.map((r) => r.data);
+    return await Promise.all(rows.map((r) => reconcileStaleRequest(r.data)));
   }
 
   const redis = getRedisClient();
@@ -637,7 +663,7 @@ export async function listRequestsByEmail(email: string): Promise<ReviewRequestR
       const raw = await fs.readFile(path.join(REQUESTS_DIR, entry), "utf-8");
       const parsed = JSON.parse(raw) as ReviewRequestRecord;
       if (parsed.ownerEmail.toLowerCase() === normalized) {
-        results.push(parsed);
+        results.push(await reconcileStaleRequest(parsed));
       }
     } catch {
       // ignore
@@ -1169,11 +1195,12 @@ export async function listAllRequests(limit = 100): Promise<ReviewRequestRecord[
     for (const r of [...mongoReqs, ...pgReqs]) {
       if (!map.has(r.id)) map.set(r.id, r);
     }
-    return Array.from(map.values())
+    const merged = Array.from(map.values())
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
       .slice(0, limit);
+    return await Promise.all(merged.map(reconcileStaleRequest));
   }
-  if (sql) return pgReqs;
+  if (sql) return await Promise.all(pgReqs.map(reconcileStaleRequest));
 
   await ensureDir(REQUESTS_DIR);
   const entries = await fs.readdir(REQUESTS_DIR);
