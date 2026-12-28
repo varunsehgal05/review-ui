@@ -1876,7 +1876,7 @@ async function runHeadlessAudit({
     let downloadedPdfText = "";
     let downloadedPdfUrl = "";
     let resumeModalText = "";
-    const aToZDeadline = Date.now() + (isFullAtoZ ? (isRenderEnv ? 85000 : 55000) : 12000);
+    const aToZDeadline = Date.now() + (isFullAtoZ ? (isRenderEnv ? 65000 : 55000) : 12000);
     const maxAtoZScreenshots = isFullAtoZ ? (isRenderEnv ? 14 : 28) : 6;
 
     const installExternalSpy = async () => {
@@ -3162,7 +3162,8 @@ async function runHeadlessAudit({
     // Phase C: Dedicated Projects & Inside-Project Deep Audit
     const auditedProjects = [];
     let insideScreensAudited = 0;
-    const projectAuditDeadline = Date.now() + (isFullAtoZ ? (isRenderEnv ? 14000 : 16000) : 6500);
+    await onStage?.("Auditing project case studies & links");
+    const projectAuditDeadline = Date.now() + (isFullAtoZ ? (isRenderEnv ? 12000 : 16000) : 6500);
     try {
       const hasHubControlNow = await page
         .evaluate(() =>
@@ -3841,40 +3842,43 @@ async function runHeadlessAudit({
     const brokenLinks = [];
 
     const [, llmsRes, robotsRes, sitemapRes] = await Promise.all([
-      Promise.all(
-        extraAudit.uniqueHrefs.map(async (linkEntry) => {
-          const linkUrl = typeof linkEntry === "string" ? linkEntry : linkEntry.url;
-          try {
-            const reqHeaders = {
-              "User-Agent":
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-              Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            };
-            let lr = await fetch(linkUrl, {
-              method: "HEAD",
-              headers: reqHeaders,
-              signal: AbortSignal.timeout(3000),
-              redirect: "follow",
-            });
-            if (lr.status === 405 || lr.status === 403 || lr.status === 404 || lr.status === 501) {
-              lr = await fetch(linkUrl, {
-                method: "GET",
+      Promise.race([
+        Promise.all(
+          extraAudit.uniqueHrefs.map(async (linkEntry) => {
+            const linkUrl = typeof linkEntry === "string" ? linkEntry : linkEntry.url;
+            try {
+              const reqHeaders = {
+                "User-Agent":
+                  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+              };
+              let lr = await fetch(linkUrl, {
+                method: "HEAD",
                 headers: reqHeaders,
-                signal: AbortSignal.timeout(3000),
+                signal: AbortSignal.timeout(2500),
                 redirect: "follow",
               });
-            }
-            if (isBrokenExternalResponse(linkUrl, lr.status, lr.headers.get("cf-mitigated"))) {
-              brokenLinks.push({
-                url: linkUrl,
-                status: lr.status,
-                sourcePath: typeof linkEntry === "string" ? undefined : linkEntry.sourcePath,
-                anchorText: typeof linkEntry === "string" ? undefined : linkEntry.anchorText,
-              });
-            }
-          } catch {}
-        })
-      ),
+              if (lr.status === 405 || lr.status === 403 || lr.status === 404 || lr.status === 501) {
+                lr = await fetch(linkUrl, {
+                  method: "GET",
+                  headers: reqHeaders,
+                  signal: AbortSignal.timeout(2500),
+                  redirect: "follow",
+                });
+              }
+              if (isBrokenExternalResponse(linkUrl, lr.status, lr.headers.get("cf-mitigated"))) {
+                brokenLinks.push({
+                  url: linkUrl,
+                  status: lr.status,
+                  sourcePath: typeof linkEntry === "string" ? undefined : linkEntry.sourcePath,
+                  anchorText: typeof linkEntry === "string" ? undefined : linkEntry.anchorText,
+                });
+              }
+            } catch {}
+          })
+        ),
+        new Promise((resolve) => setTimeout(resolve, 7500)),
+      ]),
       llmsTxtPromise,
       robotsTxtPromise,
       sitemapXmlPromise,
@@ -3911,7 +3915,7 @@ async function runHeadlessAudit({
     let axeDesktopViolations = 0;
     const axeSummary = [];
     const axeNodeSamples = [];
-    if (!isRenderEnv || Date.now() - startTime < 56000) {
+    if (!isRenderEnv || Date.now() - startTime < 38000) {
       try {
         const axeD = await new AxeBuilder({ page })
           .options({ resultTypes: ["violations"] })
@@ -4399,6 +4403,15 @@ app.post("/audit-async", async (req, res) => {
       }).catch(() => {});
     };
 
+    const heartbeatTimer = setInterval(() => {
+      sendSignedWebhook(webhookUrl, {
+        event: "progress",
+        requestId,
+        progressStage: currentStage,
+        completedStages: [...completedStages],
+      }).catch(() => {});
+    }, 45000);
+
     try {
       const result = await Promise.race([
         runHeadlessAudit({
@@ -4412,8 +4425,8 @@ app.post("/audit-async", async (req, res) => {
         }),
         new Promise((_, reject) =>
           setTimeout(
-            () => reject(new Error("Render worker exceeded 205s audit timeout while loading heavy page assets.")),
-            205000
+            () => reject(new Error("Render worker exceeded 270s audit timeout while loading heavy page assets.")),
+            270000
           )
         ),
       ]);
@@ -4490,6 +4503,8 @@ app.post("/audit-async", async (req, res) => {
         errorMessage: hookFail?.errorMessage || errMsg,
         errorEasySummary: hookFail?.errorEasySummary,
       });
+    } finally {
+      clearInterval(heartbeatTimer);
     }
   }).catch(() => {});
 });
