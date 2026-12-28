@@ -104,6 +104,7 @@ export async function runReviewPipeline(
   authConfig?: AuditAuthConfig,
   resumeInput?: { resumeUrl?: string; resumeText?: string; jobDescription?: string }
 ): Promise<ReportData | null> {
+  const pipelineStart = Date.now();
   const completedStages: string[] = [];
   let currentStage = "Launching headless browser";
 
@@ -164,35 +165,36 @@ export async function runReviewPipeline(
       );
     }
 
-    await advanceStage("Saving captured screenshots");
+    await advanceStage("Saving screenshots & synthesizing AI critique");
 
     const imageUrls: Record<string, string> = {};
     const imageEntries = Object.entries(artifacts.images).filter(
       ([, buf]) => Buffer.isBuffer(buf) && buf.length > 256
     );
-    for (let i = 0; i < imageEntries.length; i += 8) {
-      const batch = imageEntries.slice(i, i + 8);
-      await Promise.all(
-        batch.map(async ([key, buffer]) => {
-          if (key === "desktop10" && earlyHeroUrl) {
-            imageUrls[key] = earlyHeroUrl;
-            return;
-          }
-          try {
-            imageUrls[key] = await saveReportImage(record.id, key, buffer);
-          } catch {
-            // 1 quick retry for transient Blob / network hiccup
+    const uploadImagesPromise = (async (): Promise<Record<string, string>> => {
+      for (let i = 0; i < imageEntries.length; i += 16) {
+        const batch = imageEntries.slice(i, i + 16);
+        await Promise.all(
+          batch.map(async ([key, buffer]) => {
+            if (key === "desktop10" && earlyHeroUrl) {
+              imageUrls[key] = earlyHeroUrl;
+              return;
+            }
             try {
               imageUrls[key] = await saveReportImage(record.id, key, buffer);
             } catch {
-              // non-fatal: ReportView handles missing URL cleanly
+              // 1 quick retry for transient Blob / network hiccup
+              try {
+                imageUrls[key] = await saveReportImage(record.id, key, buffer);
+              } catch {
+                // non-fatal: ReportView handles missing URL cleanly
+              }
             }
-          }
-        })
-      );
-    }
-
-    await advanceStage("Synthesizing UX & AI readability critique");
+          })
+        );
+      }
+      return imageUrls;
+    })();
 
     const slug = slugifyReportName(artifacts.normalizedUrl, record.version);
 
@@ -209,9 +211,11 @@ export async function runReviewPipeline(
       previousReportSlug: record.previousReportSlug,
       artifacts,
       imageUrls,
+      imageUrlsPromise: uploadImagesPromise,
     });
 
     report.diagnostics.workerOrigin = workerOrigin;
+    report.diagnostics.auditDurationMs = Date.now() - pipelineStart;
     report.diagnostics.storageBackend = isMongoConfigured()
       ? "mongodb"
       : process.env.DATABASE_URL || process.env.POSTGRES_URL

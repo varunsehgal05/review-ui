@@ -134,6 +134,11 @@ export function SubmitClient({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingReviewId, setDeletingReviewId] = useState<string | null>(null);
   const [historyFilter, setHistoryFilter] = useState<"all" | "completed" | "failed">("all");
+  const [autoOpenWhenDone, setAutoOpenWhenDone] = useState(true);
+  const autoOpenRef = useRef(true);
+  useEffect(() => {
+    autoOpenRef.current = autoOpenWhenDone;
+  }, [autoOpenWhenDone]);
 
   // Ephemeral Post-Login Audit Session state (never stored in DB)
   const [useAuthAudit, setUseAuthAudit] = useState(false);
@@ -337,7 +342,9 @@ export function SubmitClient({
             setReports(listData.reports);
             if (listData.sharedReports) setSharedReports(listData.sharedReports);
           }
-          router.push(`/r/${updated.reportSlug}`);
+          if (autoOpenRef.current) {
+            router.push(`/r/${updated.reportSlug}`);
+          }
         } else if (updated.status === "Failed") {
           setActiveRequestId(null);
         }
@@ -659,6 +666,43 @@ export function SubmitClient({
     }
   }
 
+  async function handleRetryRequest(req: ReviewRequestRecord) {
+    if (submitting || activeJob) return;
+    setFormError(null);
+    setUrl(req.url);
+    setSiteCategory(req.siteCategory);
+    if (req.reviewLevel) setReviewLevel(req.reviewLevel);
+    if (req.auditDepth) setAuditDepth(req.auditDepth);
+    setTargetRole(req.targetRole || "");
+    setSubmitting(true);
+    try {
+      const res = await fetch("/api/reviews", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          url: req.url,
+          siteCategory: req.siteCategory,
+          reviewLevel: req.reviewLevel || "intermediate",
+          auditDepth: req.auditDepth || "full",
+          targetRole: req.targetRole || "",
+          focusQuestion: req.focusQuestion || "",
+        }),
+      });
+      const data = (await res.json()) as { error?: string; request?: ReviewRequestRecord };
+      if (!res.ok || !data.request) {
+        setFormError(data.error || "Could not retry review.");
+        return;
+      }
+      setRequests((prev) => [data.request!, ...prev]);
+      shouldScrollToLiveAuditRef.current = true;
+      setActiveRequestId(data.request.id);
+    } catch {
+      setFormError("Network error while retrying audit.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   async function handleDeleteReview(id: string) {
     setFormError(null);
     setDeletingReviewId(id);
@@ -852,32 +896,42 @@ export function SubmitClient({
     let remainingLabel: string;
     let pct: number;
     let liveDetail = req.progressStage;
-    if (stageLower.includes("synthesizing")) {
-      remainingLabel = "~8s remaining";
-      pct = 92;
+    let stepIndex = 0;
+    if (stageLower.includes("synthesizing") || stageLower.includes("saving screenshots & synthesizing")) {
+      remainingLabel = "~6s remaining";
+      pct = 90;
+      stepIndex = 4;
     } else if (stageLower.includes("saving captured screenshots")) {
-      remainingLabel = "~14s remaining";
+      remainingLabel = "~10s remaining";
       pct = 84;
+      stepIndex = 4;
     } else {
-      if (stageLower.includes("render worker")) {
-        if (elapsedSec < 18) {
-          liveDetail = "Opening Desktop 1440×900 & capturing arrival frames";
-        } else if (elapsedSec < 60) {
-          liveDetail = "Clicking apps, tabs, buttons & extracting PDF links A–Z";
+      if (stageLower.includes("render worker") || stageLower.includes("fetching") || stageLower.includes("launching")) {
+        if (elapsedSec < 12) {
+          liveDetail = "Connecting & checking initial HTML + AI discovery";
+          stepIndex = 0;
+        } else if (elapsedSec < 25) {
+          liveDetail = "Measuring Desktop 1440×900 Hero, Web Vitals & Loader";
+          stepIndex = 1;
+        } else if (elapsedSec < 58) {
+          liveDetail = "Crawling dock apps, tabs, modals & buttons A–Z";
+          stepIndex = 2;
         } else {
           liveDetail = "Running axe-core WCAG & Mobile 390×844 viewport checks";
+          stepIndex = 3;
         }
       }
       if (elapsedSec < estTotalSec) {
-        const rem = Math.max(8, estTotalSec - elapsedSec);
+        const rem = Math.max(6, estTotalSec - elapsedSec);
         remainingLabel = `~${formatDuration(rem)} remaining`;
-        pct = Math.min(82, Math.max(8, Math.round((elapsedSec / estTotalSec) * 80)));
+        pct = Math.min(82, Math.max(10, Math.round((elapsedSec / estTotalSec) * 80)));
       } else {
-        remainingLabel = "Wrapping up final checks (~15s)";
-        pct = 88;
+        remainingLabel = "Wrapping up final checks (~12s)";
+        pct = 86;
+        stepIndex = Math.max(stepIndex, 3);
       }
     }
-    return { elapsedSec, estTotalSec, remainingLabel, pct, liveDetail };
+    return { elapsedSec, estTotalSec, remainingLabel, pct, liveDetail, stepIndex };
   }
 
   return (
@@ -1321,23 +1375,55 @@ export function SubmitClient({
                         </div>
                       )}
 
-                      <ul className="space-y-1.5 font-mono-meta text-[12px]">
-                        {(activeJob.completedStages ?? []).map((st) => (
-                          <li key={st} className="text-[#245c4b]">
-                            ✓ {st}
-                          </li>
-                        ))}
-                        <li className="text-[#141b33] font-semibold">
-                          ● {timing.liveDetail}…
-                        </li>
-                      </ul>
+                      {/* 5-Stage Pipeline Stepper */}
+                      <div className="grid grid-cols-5 gap-1.5 pt-0.5">
+                        {[
+                          "1. Connect",
+                          "2. Vitals",
+                          "3. A–Z Crawl",
+                          "4. Mobile",
+                          "5. AI Critique",
+                        ].map((label, sIdx) => {
+                          const done = sIdx < timing.stepIndex;
+                          const active = sIdx === timing.stepIndex;
+                          return (
+                            <div
+                              key={label}
+                              className={`rounded-[8px] px-1.5 py-1.5 text-center font-mono-meta text-[10px] border transition-colors ${
+                                done
+                                  ? "bg-[#e3f2ec] border-[#b7dccd] text-[#245c4b] font-medium"
+                                  : active
+                                    ? "bg-[#141b33] border-[#141b33] text-[#f5d565] font-semibold"
+                                    : "bg-[#fffefa]/70 border-[#cbd0de] text-[#6d7690]"
+                              }`}
+                            >
+                              {done ? `✓ ${label.slice(3)}` : label}
+                            </div>
+                          );
+                        })}
+                      </div>
 
-                      <div className="rounded-[10px] border border-[#b9c3dc] bg-[#fffefa]/90 px-3.5 py-2.5 text-[12px] text-[#333d58] leading-relaxed">
-                        <strong className="text-[#141b33]">Runs in background:</strong> You can
-                        safely close this page anytime — the audit will keep finishing on our
-                        servers and we’ll email the report link to{" "}
-                        <span className="font-mono-meta text-[#394982]">{userEmail}</span> once
-                        done.
+                      <div className="text-[12px] font-mono-meta text-[#141b33] font-semibold">
+                        ● {timing.liveDetail}…
+                      </div>
+
+                      <div className="rounded-[10px] border border-[#b9c3dc] bg-[#fffefa]/90 px-3.5 py-2.5 text-[12px] text-[#333d58] space-y-2 leading-relaxed">
+                        <div>
+                          <strong className="text-[#141b33]">Runs in background:</strong> You can
+                          safely close this page anytime — the audit will keep finishing on our
+                          servers and we’ll email the report link to{" "}
+                          <span className="font-mono-meta text-[#394982]">{userEmail}</span> once
+                          done.
+                        </div>
+                        <label className="inline-flex items-center gap-2 font-mono-meta text-[11px] text-[#394982] cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={autoOpenWhenDone}
+                            onChange={(e) => setAutoOpenWhenDone(e.target.checked)}
+                            className="rounded border-[#cbd0de] accent-[#141b33]"
+                          />
+                          <span>Auto-open report when finished</span>
+                        </label>
                       </div>
                     </div>
                   );
@@ -1416,7 +1502,9 @@ export function SubmitClient({
                               <div className="font-mono-meta text-[11px] text-[#4a5572]">
                                 {req.siteCategory.toUpperCase()} · v{req.version} ·{" "}
                                 {req.status === "Completed"
-                                  ? "Review complete"
+                                  ? matchedReport?.diagnostics?.auditDurationMs
+                                    ? `Completed in ${Math.round(matchedReport.diagnostics.auditDurationMs / 1000)}s`
+                                    : "Review complete"
                                   : req.status === "Failed"
                                     ? explainAuditFailure(req.errorMessage, req.url).headline
                                     : `${req.progressStage} · ${getReviewTiming(req).remainingLabel}`}
@@ -1440,6 +1528,16 @@ export function SubmitClient({
                             </div>
 
                             <div className="flex flex-wrap items-center gap-2">
+                              {req.status === "Failed" && (
+                                <button
+                                  type="button"
+                                  disabled={submitting || Boolean(activeJob)}
+                                  onClick={() => void handleRetryRequest(req)}
+                                  className="btn-interactive rounded-full bg-[#141b33] text-[#f5d565] px-3.5 py-1.5 text-[12px] font-medium hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-50"
+                                >
+                                  Retry ↻
+                                </button>
+                              )}
                               {req.status === "Completed" && req.reportSlug && (
                                 <>
                                   <Link

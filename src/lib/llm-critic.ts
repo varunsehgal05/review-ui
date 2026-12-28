@@ -823,6 +823,7 @@ export async function generateReportFromAudit(params: {
   previousReportSlug?: string;
   artifacts: AuditArtifacts;
   imageUrls: Record<string, string>;
+  imageUrlsPromise?: Promise<Record<string, string>>;
 }): Promise<ReportData> {
   const {
     id,
@@ -836,7 +837,8 @@ export async function generateReportFromAudit(params: {
     version,
     previousReportSlug,
     artifacts,
-    imageUrls,
+    imageUrls: initialImageUrls,
+    imageUrlsPromise,
   } = params;
 
   let critique: LlmCritiqueShape | null = null;
@@ -852,7 +854,6 @@ export async function generateReportFromAudit(params: {
   const projB64 = artifacts.images.desktopproject?.toString("base64");
   const fullB64 = artifacts.images.desktopfull?.toString("base64");
   const mobB64 = artifacts.images.mobile3?.toString("base64");
-  const mobCaseB64 = artifacts.images.mobilecase?.toString("base64");
 
   if (geminiKey && heroB64) {
     const ai = new GoogleGenAI({ apiKey: geminiKey });
@@ -863,10 +864,10 @@ export async function generateReportFromAudit(params: {
 
     if (frame1B64) parts.push({ inlineData: { mimeType: "image/jpeg", data: frame1B64 } });
     parts.push({ inlineData: { mimeType: "image/jpeg", data: heroB64 } });
-    if (projB64) parts.push({ inlineData: { mimeType: "image/jpeg", data: projB64 } });
-    if (fullB64) parts.push({ inlineData: { mimeType: "image/jpeg", data: fullB64 } });
+    if (projB64 || fullB64) {
+      parts.push({ inlineData: { mimeType: "image/jpeg", data: (projB64 || fullB64)! } });
+    }
     if (mobB64) parts.push({ inlineData: { mimeType: "image/jpeg", data: mobB64 } });
-    if (mobCaseB64) parts.push({ inlineData: { mimeType: "image/jpeg", data: mobCaseB64 } });
 
     for (const modelName of ["gemini-2.5-flash", "gemini-2.0-flash"] as const) {
       if (critique) break;
@@ -903,28 +904,16 @@ export async function generateReportFromAudit(params: {
           image_url: { url: `data:image/jpeg;base64,${heroB64}`, detail: "high" },
         },
       ];
-      if (projB64) {
+      if (projB64 || fullB64) {
         content.push({
           type: "image_url",
-          image_url: { url: `data:image/jpeg;base64,${projB64}`, detail: "low" },
-        });
-      }
-      if (fullB64) {
-        content.push({
-          type: "image_url",
-          image_url: { url: `data:image/jpeg;base64,${fullB64}`, detail: "low" },
+          image_url: { url: `data:image/jpeg;base64,${(projB64 || fullB64)!}`, detail: "low" },
         });
       }
       if (mobB64) {
         content.push({
           type: "image_url",
           image_url: { url: `data:image/jpeg;base64,${mobB64}`, detail: "low" },
-        });
-      }
-      if (mobCaseB64) {
-        content.push({
-          type: "image_url",
-          image_url: { url: `data:image/jpeg;base64,${mobCaseB64}`, detail: "low" },
         });
       }
       const res = await openai.chat.completions.create({
@@ -950,6 +939,7 @@ export async function generateReportFromAudit(params: {
     analysisEngine = "heuristic";
   }
 
+  const imageUrls = imageUrlsPromise ? await imageUrlsPromise : initialImageUrls;
   const { first, last } = splitSiteName(artifacts.siteTitle);
 
   const notes: DesignNote[] = critique.notes.slice(0, 5).map((n, idx) => {

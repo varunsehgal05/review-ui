@@ -770,65 +770,82 @@ app.post("/audit", async (req, res) => {
   const images = {};
 
   let rawSignals = analyzeHtmlTextSignals("", "", "", "", [], []);
-  try {
-    const rawRes = await fetch(normalizedUrl, {
-      signal: AbortSignal.timeout(10000),
-      headers: { "User-Agent": "Mozilla/5.0 (compatible; SiteScopeWorker/1.0)" },
-    });
-    const html = await rawRes.text();
-    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    const metaMatch = html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)["']/i);
-    const headingMatches = Array.from(html.matchAll(/<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/gi)).map((m) =>
-      m[1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()
-    );
-    const linkMatches = Array.from(html.matchAll(/<a[^>]+href=["']([^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi)).map((m) => ({
-      href: m[1],
-      text: m[2].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(),
-    }));
-    const strippedBody = html
-      .replace(/<script[\s\S]*?<\/script>/gi, " ")
-      .replace(/<style[\s\S]*?<\/style>/gi, " ")
-      .replace(/<[^>]+>/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-    rawSignals = analyzeHtmlTextSignals(
-      html,
-      strippedBody,
-      titleMatch?.[1] ?? "",
-      metaMatch?.[1] ?? "",
-      headingMatches.filter(Boolean),
-      linkMatches
-    );
-  } catch {}
-
   let browser;
+  const isRenderEnv = Boolean(process.env.RENDER);
+  const launchArgs = [
+    "--no-sandbox",
+    "--disable-setuid-sandbox",
+    "--disable-dev-shm-usage",
+    "--disable-gpu",
+    "--disable-features=IsolateOrigins,site-per-process,Translate,BackForwardCache",
+    "--renderer-process-limit=1",
+    "--disable-extensions",
+    "--disable-component-extensions-with-background-pages",
+    "--disable-background-timer-throttling",
+    "--disable-renderer-backgrounding",
+    "--disable-ipc-flooding-protection",
+    "--mute-audio",
+    "--no-first-run",
+    "--disable-background-networking",
+    "--disable-sync",
+    "--disk-cache-size=2097152",
+    "--media-cache-size=1048576",
+    `--js-flags=--max-old-space-size=${isRenderEnv ? 144 : 256}`,
+  ];
+  const probeTextFile = async (filePath) => {
+    try {
+      const r = await fetch(`${parsed.origin}${filePath}`, { signal: AbortSignal.timeout(2400), redirect: "follow" });
+      if (!r.ok) return { ok: false, text: "" };
+      const text = await r.text().catch(() => "");
+      return { ok: true, text: text.slice(0, 2000) };
+    } catch {
+      return { ok: false, text: "" };
+    }
+  };
+  const llmsTxtPromise = probeTextFile("/llms.txt");
+  const robotsTxtPromise = probeTextFile("/robots.txt");
+  const sitemapXmlPromise = probeTextFile("/sitemap.xml");
 
   try {
-    const isRenderEnv = Boolean(process.env.RENDER);
-    const launchArgs = [
-      "--no-sandbox",
-      "--disable-setuid-sandbox",
-      "--disable-dev-shm-usage",
-      "--disable-gpu",
-      "--disable-features=IsolateOrigins,site-per-process,Translate,BackForwardCache",
-      "--renderer-process-limit=1",
-      "--disable-extensions",
-      "--disable-component-extensions-with-background-pages",
-      "--disable-background-timer-throttling",
-      "--disable-renderer-backgrounding",
-      "--disable-ipc-flooding-protection",
-      "--mute-audio",
-      "--no-first-run",
-      "--disable-background-networking",
-      "--disable-sync",
-      "--disk-cache-size=2097152",
-      "--media-cache-size=1048576",
-      `--js-flags=--max-old-space-size=${isRenderEnv ? 144 : 256}`,
-    ];
-    browser = await chromium.launch({
-      headless: true,
-      args: launchArgs,
-    });
+    const [fetchedRawSignals, launchedBrowser] = await Promise.all([
+      (async () => {
+        try {
+          const rawRes = await fetch(normalizedUrl, {
+            signal: AbortSignal.timeout(7000),
+            headers: { "User-Agent": "Mozilla/5.0 (compatible; SiteScopeWorker/1.0)" },
+          });
+          const html = await rawRes.text();
+          const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+          const metaMatch = html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)["']/i);
+          const headingMatches = Array.from(html.matchAll(/<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/gi)).map((m) =>
+            m[1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()
+          );
+          const linkMatches = Array.from(html.matchAll(/<a[^>]+href=["']([^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi)).map((m) => ({
+            href: m[1],
+            text: m[2].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(),
+          }));
+          const strippedBody = html
+            .replace(/<script[\s\S]*?<\/script>/gi, " ")
+            .replace(/<style[\s\S]*?<\/style>/gi, " ")
+            .replace(/<[^>]+>/g, " ")
+            .replace(/\s+/g, " ")
+            .trim();
+          return analyzeHtmlTextSignals(
+            html,
+            strippedBody,
+            titleMatch?.[1] ?? "",
+            metaMatch?.[1] ?? "",
+            headingMatches.filter(Boolean),
+            linkMatches
+          );
+        } catch {
+          return rawSignals;
+        }
+      })(),
+      chromium.launch({ headless: true, args: launchArgs }),
+    ]);
+    rawSignals = fetchedRawSignals;
+    browser = launchedBrowser;
     let noJsSignals = rawSignals;
     if (!isRenderEnv || rawSignals.textLength < 120) {
       const noJsContext = await browser.newContext({
@@ -1166,9 +1183,9 @@ app.post("/audit", async (req, res) => {
       ? Math.max(400, Date.now() - startTime)
       : Math.min(400, Math.max(120, Date.now() - startTime));
 
-    await page.waitForTimeout(detectedLoadingScreen ? 150 : 600);
+    await page.waitForTimeout(detectedLoadingScreen ? 100 : 400);
     images.desktop3 = await captureViewportJpeg(78);
-    await page.waitForLoadState("networkidle", { timeout: 2200 }).catch(() => {});
+    await page.waitForLoadState("networkidle", { timeout: 950 }).catch(() => {});
     const loadTimeMs = Date.now() - startTime;
     images.desktop10 = await captureViewportJpeg(isRenderEnv ? 72 : 82);
     const bodyScrollH = await page.evaluate(() => document.body?.scrollHeight || 900).catch(() => 900);
@@ -3412,16 +3429,6 @@ app.post("/audit", async (req, res) => {
     }, normalizedUrl);
 
     const brokenLinks = [];
-    const probeTextFile = async (filePath) => {
-      try {
-        const r = await fetch(`${parsed.origin}${filePath}`, { signal: AbortSignal.timeout(2500), redirect: "follow" });
-        if (!r.ok) return { ok: false, text: "" };
-        const text = await r.text().catch(() => "");
-        return { ok: true, text: text.slice(0, 2000) };
-      } catch {
-        return { ok: false, text: "" };
-      }
-    };
 
     const [, llmsRes, robotsRes, sitemapRes] = await Promise.all([
       Promise.all(
@@ -3436,14 +3443,14 @@ app.post("/audit", async (req, res) => {
             let lr = await fetch(linkUrl, {
               method: "HEAD",
               headers: reqHeaders,
-              signal: AbortSignal.timeout(3500),
+              signal: AbortSignal.timeout(3000),
               redirect: "follow",
             });
             if (lr.status === 405 || lr.status === 403 || lr.status === 404 || lr.status === 501) {
               lr = await fetch(linkUrl, {
                 method: "GET",
                 headers: reqHeaders,
-                signal: AbortSignal.timeout(3500),
+                signal: AbortSignal.timeout(3000),
                 redirect: "follow",
               });
             }
@@ -3458,9 +3465,9 @@ app.post("/audit", async (req, res) => {
           } catch {}
         })
       ),
-      probeTextFile("/llms.txt"),
-      probeTextFile("/robots.txt"),
-      probeTextFile("/sitemap.xml"),
+      llmsTxtPromise,
+      robotsTxtPromise,
+      sitemapXmlPromise,
     ]);
 
     const blockedAiBots = robotsRes.ok ? parseRobotsAiBotBlocks(robotsRes.text) : [];
@@ -3599,7 +3606,7 @@ app.post("/audit", async (req, res) => {
 
     try {
       await mobilePage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
-      await mobilePage.waitForLoadState("networkidle", { timeout: 1500 }).catch(() => {});
+      await mobilePage.waitForLoadState("networkidle", { timeout: 750 }).catch(() => {});
       const mobileElapsedMs = Date.now() - mobileStart;
       throttledMobileLcpMs = await mobilePage
         .evaluate((fb) => {

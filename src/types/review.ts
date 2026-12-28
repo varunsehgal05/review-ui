@@ -679,6 +679,7 @@ export interface ReportData {
     recommendedJsonLd?: string;
     workerOrigin?: "render" | "vercel";
     storageBackend?: "mongodb" | "postgres" | "local";
+    auditDurationMs?: number;
     iframeBlocked?: boolean;
     iframeBlockReason?: string;
     authenticatedVisit?: boolean;

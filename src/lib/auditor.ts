@@ -9,7 +9,28 @@ import {
   fetchResumeTextFromUrl,
   type ResumeArtifacts,
 } from "@/lib/resume-analyzer";
-import { validatePublicHttpUrl } from "@/lib/security";
+import {
+  computeWebAiReadinessScore,
+  detectIframeBlockFromHeaders,
+  isBrokenExternalResponse,
+  isIgnorableConsoleError,
+  isIgnorableFailedResponse,
+  parseCookieHeader,
+  parseRobotsAiBotBlocks,
+  prepareContextCookies,
+  validateTargetUrl,
+} from "@/lib/audit-helpers";
+export {
+  computeWebAiReadinessScore,
+  detectIframeBlockFromHeaders,
+  isBrokenExternalResponse,
+  isIgnorableConsoleError,
+  isIgnorableFailedResponse,
+  parseCookieHeader,
+  parseRobotsAiBotBlocks,
+  prepareContextCookies,
+  validateTargetUrl,
+};
 import {
   buildButtonSuggestedFix,
   buildFunnelAuditSummary,
@@ -116,169 +137,6 @@ export interface AuditArtifacts {
   loadingScreenReview?: LoadingScreenReview;
   projectReview?: ProjectAuditSummary;
   resumeArtifacts?: ResumeArtifacts;
-}
-
-export function detectIframeBlockFromHeaders(headers: {
-  xFrameOptions?: string | null;
-  csp?: string | null;
-}): { blocked: boolean; reason?: string } {
-  const xfo = (headers.xFrameOptions || "").trim();
-  if (xfo) {
-    const upper = xfo.toUpperCase();
-    if (upper.includes("DENY") || upper.includes("SAMEORIGIN")) {
-      return { blocked: true, reason: `X-Frame-Options: ${xfo}` };
-    }
-  }
-  const csp = (headers.csp || "").trim();
-  if (csp) {
-    const faMatch = csp.match(/frame-ancestors\s+([^;]+)/i);
-    if (faMatch) {
-      const value = faMatch[1].trim();
-      const lower = value.toLowerCase();
-      if (lower.includes("'none'") || lower.includes("'self'") || !lower.includes("*")) {
-        return { blocked: true, reason: `CSP frame-ancestors ${value.slice(0, 60)}` };
-      }
-    }
-  }
-  return { blocked: false };
-}
-
-const ANTI_BOT_SOCIAL_HOSTS = [
-  "linkedin.com",
-  "licdn.com",
-  "twitter.com",
-  "x.com",
-  "instagram.com",
-  "facebook.com",
-  "fb.com",
-  "threads.net",
-  "tiktok.com",
-  "medium.com",
-  "substack.com",
-  "dribbble.com",
-  "behance.net",
-  "glassdoor.com",
-  "reddit.com",
-  "upwork.com",
-  "fiverr.com",
-  "figma.com",
-  "canva.com",
-  "openai.com",
-];
-
-export function isBrokenExternalResponse(
-  linkUrl: string,
-  status: number,
-  cfMitigated?: string | null
-): boolean {
-  if (status < 400) return false;
-  // 999 (LinkedIn/WAF bot block) and 429 (rate limit) mean the endpoint exists behind bot protection
-  if (status === 999 || status === 429) return false;
-  if (cfMitigated && cfMitigated.toLowerCase().includes("challenge")) return false;
-
-  if (status === 401 || status === 403 || status === 405 || status === 406) {
-    try {
-      const host = new URL(linkUrl).hostname.toLowerCase();
-      if (
-        ANTI_BOT_SOCIAL_HOSTS.some(
-          (domain) => host === domain || host.endsWith(`.${domain}`)
-        )
-      ) {
-        return false;
-      }
-    } catch {
-      // fall through
-    }
-  }
-
-  return true;
-}
-
-export function isIgnorableFailedResponse(
-  reqUrl: string,
-  status: number,
-  resourceType: string,
-  hasAuthSession = false
-): boolean {
-  if (status < 400) return true;
-  if (status === 999) return true;
-  if (reqUrl.toLowerCase().includes("favicon")) return true;
-  // Unauthenticated visits to SPAs routinely hit 401 on background session/me probes
-  if (
-    status === 401 &&
-    !hasAuthSession &&
-    (resourceType === "fetch" ||
-      resourceType === "xhr" ||
-      /\/(?:api\/)?(?:auth|session|me|user|profile|account|whoami|token|verify|login)/i.test(
-        reqUrl
-      ))
-  ) {
-    return true;
-  }
-  return false;
-}
-
-export function isIgnorableConsoleError(
-  message: string,
-  hasAuthSession = false
-): boolean {
-  const lower = message.toLowerCase();
-  if (!hasAuthSession && lower.includes("responded with a status of 401")) {
-    return true;
-  }
-  if (lower.includes("responded with a status of 999")) {
-    return true;
-  }
-  return false;
-}
-
-const COOKIE_ATTRIBUTE_NAMES = new Set([
-  "path",
-  "domain",
-  "expires",
-  "max-age",
-  "samesite",
-  "secure",
-  "httponly",
-  "partitioned",
-  "priority",
-]);
-
-export function parseCookieHeader(
-  rawCookie: string,
-  targetUrl: string
-): Array<{ name: string; value: string; url: string }> {
-  const trimmed = rawCookie.replace(/^cookie:\s*/i, "").trim();
-  if (!trimmed) return [];
-  const pairs = trimmed.split(/[\r\n;]+/);
-  const results: Array<{ name: string; value: string; url: string }> = [];
-  for (const pair of pairs) {
-    const cleanPair = pair.trim();
-    if (!cleanPair) continue;
-    const eq = cleanPair.indexOf("=");
-    if (eq <= 0) continue;
-    const name = cleanPair.slice(0, eq).trim();
-    const value = cleanPair.slice(eq + 1).trim();
-    if (name && value && !COOKIE_ATTRIBUTE_NAMES.has(name.toLowerCase())) {
-      results.push({ name, value, url: targetUrl });
-    }
-  }
-  return results.slice(0, 30);
-}
-
-function prepareContextCookies<T extends { name: string; value: string; url?: string }>(
-  cookies: T[]
-): T[] {
-  return cookies.map((c) => {
-    if (c.name.startsWith("__Host-") && c.url) {
-      try {
-        return { ...c, url: `${new URL(c.url).origin}/` };
-      } catch {
-        return c;
-      }
-    }
-    return c;
-  });
 }
 
 async function performFormLogin(
@@ -467,79 +325,6 @@ async function performFormLogin(
     localStorageData: loginState.localData,
     sessionStorageData: loginState.sessionData,
   };
-}
-
-const AI_BOT_NAMES = [
-  "GPTBot",
-  "ClaudeBot",
-  "PerplexityBot",
-  "Google-Extended",
-  "CCBot",
-  "anthropic-ai",
-  "OAI-SearchBot",
-];
-
-export function parseRobotsAiBotBlocks(robotsText: string): string[] {
-  if (!robotsText.trim()) return [];
-  const lines = robotsText.split(/\r?\n/);
-  const blocked = new Set<string>();
-  let currentAgents: string[] = [];
-
-  for (const rawLine of lines) {
-    const line = rawLine.split("#")[0]?.trim() || "";
-    if (!line) {
-      currentAgents = [];
-      continue;
-    }
-    const uaMatch = line.match(/^user-agent\s*:\s*(.+)$/i);
-    if (uaMatch) {
-      currentAgents.push(uaMatch[1].trim());
-      continue;
-    }
-    const disallowMatch = line.match(/^disallow\s*:\s*(.+)$/i);
-    if (disallowMatch && disallowMatch[1].trim() === "/") {
-      for (const ua of currentAgents) {
-        if (ua === "*") {
-          blocked.add("All bots (*)");
-        } else {
-          const matchedBot = AI_BOT_NAMES.find(
-            (b) => b.toLowerCase() === ua.toLowerCase()
-          );
-          if (matchedBot) blocked.add(matchedBot);
-        }
-      }
-    }
-  }
-  return Array.from(blocked);
-}
-
-export function computeWebAiReadinessScore(input: {
-  rawScore: number;
-  renderedScore: number;
-  hasLlmsTxt: boolean;
-  jsonLdCount: number;
-  hasRobotsTxt: boolean;
-  hasSitemapXml: boolean;
-  blockedAiBotsCount: number;
-  landmarkCount: number;
-  headingHierarchyValid: boolean;
-  metaRobots?: string;
-}): number {
-  let pts = 0;
-  pts += Math.round((Math.min(9, input.rawScore) / 9) * 28);
-  pts += Math.round((Math.min(9, input.renderedScore) / 9) * 22);
-  if (input.hasLlmsTxt) pts += 15;
-  if (input.jsonLdCount > 0) pts += 15;
-  if (input.landmarkCount >= 2) pts += 5;
-  if (input.headingHierarchyValid) pts += 5;
-  if (input.hasRobotsTxt && input.blockedAiBotsCount === 0) pts += 5;
-  if (input.hasSitemapXml) pts += 5;
-  if (input.metaRobots && /noindex/i.test(input.metaRobots)) pts -= 15;
-  return Math.max(0, Math.min(100, pts));
-}
-
-export function validateTargetUrl(rawUrl: string): string {
-  return validatePublicHttpUrl(rawUrl);
 }
 
 function extractJsonLdTypes(html: string): string[] {
@@ -1015,10 +800,27 @@ export async function runPlaywrightAudit(
         (authConfig.mode === "form" && authConfig.loginEmail?.trim() && authConfig.loginPassword))
   );
 
-  await onStage?.("Fetching initial HTML");
-  const rawSignals = await fetchRawHtmlSignals(normalizedUrl);
-
-  const browser = await launchBrowser();
+  await onStage?.("Fetching initial HTML & booting browser");
+  const probeTextFile = async (filePath: string): Promise<{ ok: boolean; text: string }> => {
+    try {
+      const res = await fetch(`${parsed.origin}${filePath}`, {
+        signal: AbortSignal.timeout(2500),
+        redirect: "follow",
+      });
+      if (!res.ok) return { ok: false, text: "" };
+      const text = await res.text().catch(() => "");
+      return { ok: true, text: text.slice(0, 2000) };
+    } catch {
+      return { ok: false, text: "" };
+    }
+  };
+  const llmsTxtPromise = probeTextFile("/llms.txt");
+  const robotsTxtPromise = probeTextFile("/robots.txt");
+  const sitemapXmlPromise = probeTextFile("/sitemap.xml");
+  const [rawSignals, browser] = await Promise.all([
+    fetchRawHtmlSignals(normalizedUrl),
+    launchBrowser(),
+  ]);
 
   try {
     // 1. No-JS context
@@ -1456,11 +1258,11 @@ export async function runPlaywrightAudit(
       : Math.min(400, Math.max(120, Date.now() - startTime));
 
     // Capture 3s frame
-    await page.waitForTimeout(detectedLoadingScreen ? 150 : 600);
+    await page.waitForTimeout(detectedLoadingScreen ? 100 : 400);
     images.desktop3 = await captureViewportJpeg(78);
 
     // Wait for network idle / fonts for settled main hero (10s slot)
-    await page.waitForLoadState("networkidle", { timeout: 2200 }).catch(() => {});
+    await page.waitForLoadState("networkidle", { timeout: 950 }).catch(() => {});
     const loadTimeMs = Date.now() - startTime;
     images.desktop10 = await captureViewportJpeg(82);
     await onPreview?.(images.desktop10);
@@ -4039,26 +3841,13 @@ export async function runPlaywrightAudit(
       };
     }, normalizedUrl);
 
-    // Check up to 10 sampled links + AI discovery files (/llms.txt, /robots.txt, /sitemap.xml)
+    // Check up to 10 sampled links + pre-fetched AI discovery files (/llms.txt, /robots.txt, /sitemap.xml)
     const brokenLinks: Array<{
       url: string;
       status: number;
       sourcePath?: string;
       anchorText?: string;
     }> = [];
-    const probeTextFile = async (filePath: string): Promise<{ ok: boolean; text: string }> => {
-      try {
-        const res = await fetch(`${parsed.origin}${filePath}`, {
-          signal: AbortSignal.timeout(2500),
-          redirect: "follow",
-        });
-        if (!res.ok) return { ok: false, text: "" };
-        const text = await res.text().catch(() => "");
-        return { ok: true, text: text.slice(0, 2000) };
-      } catch {
-        return { ok: false, text: "" };
-      }
-    };
 
     const [, llmsRes, robotsRes, sitemapRes] = await Promise.all([
       Promise.all(
@@ -4073,14 +3862,14 @@ export async function runPlaywrightAudit(
             let res = await fetch(linkUrl, {
               method: "HEAD",
               headers: reqHeaders,
-              signal: AbortSignal.timeout(3500),
+              signal: AbortSignal.timeout(3000),
               redirect: "follow",
             });
             if (res.status === 405 || res.status === 403 || res.status === 404 || res.status === 501) {
               res = await fetch(linkUrl, {
                 method: "GET",
                 headers: reqHeaders,
-                signal: AbortSignal.timeout(3500),
+                signal: AbortSignal.timeout(3000),
                 redirect: "follow",
               });
             }
@@ -4103,9 +3892,9 @@ export async function runPlaywrightAudit(
           }
         })
       ),
-      probeTextFile("/llms.txt"),
-      probeTextFile("/robots.txt"),
-      probeTextFile("/sitemap.xml"),
+      llmsTxtPromise,
+      robotsTxtPromise,
+      sitemapXmlPromise,
     ]);
 
     const blockedAiBots = robotsRes.ok
@@ -4292,7 +4081,7 @@ export async function runPlaywrightAudit(
 
     try {
       await mobilePage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
-      await mobilePage.waitForLoadState("networkidle", { timeout: 1500 }).catch(() => {});
+      await mobilePage.waitForLoadState("networkidle", { timeout: 750 }).catch(() => {});
       const mobileElapsedMs = Date.now() - mobileStart;
       throttledMobileLcpMs = await mobilePage
         .evaluate((fallbackMs) => {

@@ -1346,6 +1346,11 @@ export function ReportView({
                     Projects {projectReview.avgProjectScore}/10 ({projectReview.projectsAuditedCount})
                   </a>
                 )}
+                {typeof report.diagnostics.auditDurationMs === "number" && report.diagnostics.auditDurationMs > 0 && (
+                  <span className="rounded-full bg-[#eef1f8] border border-[#cbd0de] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#4a5572]">
+                    Audited in {Math.round(report.diagnostics.auditDurationMs / 1000)}s
+                  </span>
+                )}
                 {previousReport && (() => {
                   const desktopDelta =
                     sumRubric(report, "desktop") - sumRubric(previousReport, "desktop");
