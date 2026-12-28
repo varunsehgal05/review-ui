@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "node --expose-gc --max-old-space-size=160 server.mjs"
+    "postinstall": "node -e \"if(process.env.RENDER){process.env.PLAYWRIGHT_BROWSERS_PATH='0';import('node:child_process').then(m=>m.execSync('npx playwright install chromium',{stdio:'inherit'}))}\"",
+    "start": "node --expose-gc --max-old-space-size=160 boot.mjs"
   },
   "dependencies": {
     "@axe-core/playwright": "^4.10.0",
