@@ -540,7 +540,7 @@ export async function saveRequest(req: ReviewRequestRecord): Promise<void> {
   await fs.writeFile(filePath, JSON.stringify(req, null, 2), "utf-8");
 }
 
-const STALE_AUDIT_MS = 5 * 60 * 1000;
+const STALE_AUDIT_MS = 6 * 60 * 1000;
 
 export async function reconcileStaleRequest(
   req: ReviewRequestRecord
