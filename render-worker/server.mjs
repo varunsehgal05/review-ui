@@ -790,6 +790,10 @@ app.post("/audit", async (req, res) => {
     "--disable-sync",
     "--disk-cache-size=2097152",
     "--media-cache-size=1048576",
+    "--disable-webgl",
+    "--disable-accelerated-2d-canvas",
+    "--disable-software-rasterizer",
+    "--aggressive-cache-discard",
     `--js-flags=--max-old-space-size=${isRenderEnv ? 112 : 256}`,
   ];
   const probeTextFile = async (filePath) => {
@@ -869,8 +873,8 @@ app.post("/audit", async (req, res) => {
     const shouldBlockHeavyAsset = (reqUrl, rType) => {
       if (rType === "media" || rType === "eventsource" || rType === "websocket") return true;
       if (
-        rType === "script" &&
-        /(googletagmanager|google-analytics|hotjar|clarity\.ms|intercom|segment\.io|fullstory|mixpanel|doubleclick\.net|connect\.facebook\.net)/i.test(
+        (rType === "script" || rType === "sub_frame" || rType === "xhr" || rType === "fetch") &&
+        /(googletagmanager|google-analytics|hotjar|clarity\.ms|intercom|segment\.io|segment\.com|fullstory|mixpanel|doubleclick\.net|connect\.facebook\.net|sentry\.io|sentry-cdn|posthog\.com|hubspot\.com|crisp\.chat|drift\.com|datadoghq|bugsnag|rollbar|amplitude\.com|heapanalytics|newrelic|vimeo\.com|youtube\.com|player\.)/i.test(
           reqUrl
         )
       ) {
@@ -1716,14 +1720,28 @@ app.post("/audit", async (req, res) => {
         !i.isResume &&
         !/\b(privacy|terms|cookie|legal|gdpr|disclaimer|sitemap)\b/i.test(`${i.label} ${i.href}`)
     );
+    const interactiveControlPool =
+      dockAppsPrimary.length + dockAppsSecondary.length + otherApps.length + tabs.length + functionalButtons.length;
+    const useLightweightRoutes = isRenderEnv && interactiveControlPool >= 8;
     const routeQueue = (
       nonLegalRoutes.length > 0
         ? nonLegalRoutes
         : allDiscovered.filter((i) => i.kind === "route" && !i.isResume)
-    ).slice(0, isFullAtoZ ? (isRenderEnv ? 2 : 7) : 2);
-    const externalQueue = allDiscovered.filter((i) => i.kind === "external").slice(0, isFullAtoZ ? (isRenderEnv ? 3 : 5) : 2);
+    )
+      .slice()
+      .sort((a, b) => {
+        const score = (r) =>
+          /\/(pricing|customers|features|product|about|work|projects|docs)\b/i.test(r.href)
+            ? 0
+            : /\/(releases|blog|changelog|homepage)\b/i.test(r.href)
+              ? 2
+              : 1;
+        return score(a) - score(b);
+      })
+      .slice(0, isFullAtoZ ? (isRenderEnv ? 3 : 7) : 2);
+    const externalQueue = allDiscovered.filter((i) => i.kind === "external").slice(0, isFullAtoZ ? (isRenderEnv ? 4 : 5) : 2);
 
-    const maxItems = isFullAtoZ ? (isRenderEnv ? 34 : 45) : 12;
+    const maxItems = isFullAtoZ ? (isRenderEnv ? 30 : 45) : 12;
     const orderedQueue = [
       ...dockAppsPrimary.slice(0, 16),
       ...resumeControls.slice(0, 1),
@@ -1735,8 +1753,8 @@ app.post("/audit", async (req, res) => {
       ...functionalButtons.slice(0, 8),
       ...routeQueue,
       ...externalQueue,
-      ...tabs.slice(6),
-      ...functionalButtons.slice(8),
+      ...tabs.slice(6, 10),
+      ...functionalButtons.slice(8, 12),
     ].slice(0, maxItems);
 
     const aToZItems = [];
@@ -1827,6 +1845,55 @@ app.post("/audit", async (req, res) => {
 
     for (const item of orderedQueue.slice(0, maxItems)) {
       if (Date.now() > aToZDeadline) break;
+
+      if (item.kind === "route" && item.href && useLightweightRoutes) {
+        const t0 = Date.now();
+        try {
+          const absUrl = new URL(item.href, normalizedUrl).toString();
+          const rRes = await fetch(absUrl, {
+            method: "GET",
+            signal: AbortSignal.timeout(2600),
+            redirect: "follow",
+            headers: { "User-Agent": "Mozilla/5.0 (compatible; SiteScopeRouteChecker/1.0)" },
+          });
+          const html = rRes.ok ? (await rRes.text()).slice(0, 65000) : "";
+          const routeTitle = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || "").replace(/\s+/g, " ").trim().slice(0, 54);
+          const routeH1 = (html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1] || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 54);
+          if (rRes.ok && !journeyPages.includes(absUrl)) journeyPages.push(absUrl);
+          aToZItems.push({
+            label: item.label,
+            kind: "route",
+            outcome: rRes.ok ? "navigated" : "error",
+            detail: rRes.ok
+              ? `Route verified (${absUrl.replace(parsed.origin, "") || "/"} · HTTP ${rRes.status}${routeH1 ? ` · "${routeH1}"` : routeTitle ? ` · "${routeTitle}"` : ""})`
+              : `Internal route returned HTTP ${rRes.status} (${absUrl.slice(0, 68)})`,
+            urlAfter: absUrl,
+            responsive: rRes.ok,
+            latencyMs: Date.now() - t0,
+            newHeading: routeH1 || routeTitle || undefined,
+            missingA11yLabel: item.missingA11yLabel,
+            boundsPct: item.boundsPct,
+            hitboxPx: item.hitboxPx,
+            selector: item.selector,
+            suggestedFix: buildButtonSuggestedFix({ label: item.label, selector: item.selector, outcome: rRes.ok ? "navigated" : "error", hitboxPx: item.hitboxPx, missingA11yLabel: item.missingA11yLabel }),
+          });
+        } catch {
+          aToZItems.push({
+            label: item.label,
+            kind: "route",
+            outcome: "error",
+            detail: `Internal route check timed out (${item.href.slice(0, 64)})`,
+            urlAfter: item.href,
+            responsive: false,
+            latencyMs: Date.now() - t0,
+            missingA11yLabel: item.missingA11yLabel,
+            boundsPct: item.boundsPct,
+            hitboxPx: item.hitboxPx,
+            selector: item.selector,
+          });
+        }
+        continue;
+      }
 
       if (item.kind === "external" && item.href) {
         const t0 = Date.now();
@@ -3175,7 +3242,7 @@ app.post("/audit", async (req, res) => {
               triggerLabel: rawLbl.slice(0, 40) || cleanHead,
               href: href && href.startsWith("http") ? href : href && href.startsWith("/") ? `${baseOrigin}${href}` : "",
             });
-            if (picks.length >= 6) break;
+            if (picks.length >= (isRenderEnv ? (category === "portfolio" ? 5 : 2) : 6)) break;
           }
           return picks;
         }, parsed.origin)
@@ -3208,7 +3275,7 @@ app.post("/audit", async (req, res) => {
         if (projPop) {
           await projPop.waitForLoadState("domcontentloaded", { timeout: 2200 }).catch(() => {});
           try {
-            const pBuf = await projPop.screenshot({ type: "jpeg", quality: 54, timeout: 1500 });
+            const pBuf = await projPop.screenshot({ type: "jpeg", quality: isRenderEnv ? 36 : 54, timeout: 1500 });
             if (pBuf && pBuf.length > 512) images[shotKey] = pBuf;
             else shotKey = "";
           } catch {
@@ -3228,7 +3295,7 @@ app.post("/audit", async (req, res) => {
           await projPop.close().catch(() => {});
         } else {
           try {
-            const pBuf = await captureViewportJpeg(56);
+            const pBuf = await captureViewportJpeg(isRenderEnv ? 34 : 56, isRenderEnv ? 0.72 : 1);
             if (pBuf && pBuf.length > 512) images[shotKey] = pBuf;
             else shotKey = "";
           } catch {
