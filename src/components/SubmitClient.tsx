@@ -138,6 +138,10 @@ export function SubmitClient({
     wsUrl?: string | null;
     streamUrl: string;
   } | null>(null);
+  const [wsConnectionState, setWsConnectionState] = useState<
+    "connecting" | "connected" | "reconnecting" | "sse" | "error"
+  >("connecting");
+  const [wsReconnectAttempt, setWsReconnectAttempt] = useState(0);
   const [historyFilter, setHistoryFilter] = useState<"all" | "completed" | "failed">("all");
   const [autoOpenWhenDone, setAutoOpenWhenDone] = useState(true);
   const autoOpenRef = useRef(true);
@@ -373,6 +377,7 @@ export function SubmitClient({
 
     const openSseFallback = (streamUrl: string) => {
       if (cancelled || settled || es) return;
+      setWsConnectionState("sse");
       const source = new EventSource(streamUrl);
       es = source;
       source.addEventListener("state", (evt) => {
@@ -387,7 +392,72 @@ export function SubmitClient({
       });
       source.onerror = () => {
         source.close();
+        es = null;
+        if (!settled && !cancelled) {
+          setWsConnectionState("error");
+          retryTimer = setTimeout(() => {
+            if (!cancelled && !settled) openSseFallback(streamUrl);
+          }, 3000);
+        }
       };
+    };
+
+    const connectWebSocketWithRetry = (wsUrl: string, streamUrl: string, attempt = 0) => {
+      if (cancelled || settled) return;
+      setWsConnectionState(attempt > 0 ? "reconnecting" : "connecting");
+      setWsReconnectAttempt(attempt);
+      try {
+        const socket = new WebSocket(wsUrl);
+        ws = socket;
+        let openedThisTry = false;
+        socket.onopen = () => {
+          openedThisTry = true;
+          setWsConnectionState("connected");
+          setWsReconnectAttempt(0);
+        };
+        socket.onmessage = (evt) => {
+          try {
+            const payload = JSON.parse(String(evt.data || "{}")) as {
+              status?: ReviewRequestRecord["status"];
+              progressStage?: string;
+              completedStages?: string[];
+              previewImageUrl?: string;
+              reportSlug?: string;
+              errorMessage?: string;
+              errorEasySummary?: string;
+              updatedAt?: string;
+            };
+            void applyUpdate(payload);
+          } catch {}
+        };
+        socket.onerror = () => {
+          try {
+            socket.close();
+          } catch {}
+        };
+        socket.onclose = () => {
+          if (cancelled || settled) return;
+          if (attempt < 2) {
+            const backoffMs = (attempt + 1) * 1200;
+            setWsConnectionState("reconnecting");
+            setWsReconnectAttempt(attempt + 1);
+            retryTimer = setTimeout(() => {
+              if (!cancelled && !settled) {
+                connectWebSocketWithRetry(wsUrl, streamUrl, attempt + 1);
+              }
+            }, backoffMs);
+            return;
+          }
+          if (!openedThisTry) {
+            openSseFallback(streamUrl);
+          } else {
+            setWsConnectionState("reconnecting");
+            openSseFallback(streamUrl);
+          }
+        };
+      } catch {
+        openSseFallback(streamUrl);
+      }
     };
 
     const startSubscription = async () => {
@@ -423,53 +493,9 @@ export function SubmitClient({
 
       if (cancelled || settled) return;
 
-      const wsUrl = transport.wsUrl;
-      if (wsUrl) {
-        try {
-          const socket = new WebSocket(wsUrl);
-          ws = socket;
-          let wsOpened = false;
-          socket.onopen = () => {
-            wsOpened = true;
-          };
-          socket.onmessage = (evt) => {
-            try {
-              const payload = JSON.parse(String(evt.data || "{}")) as {
-                status?: ReviewRequestRecord["status"];
-                progressStage?: string;
-                completedStages?: string[];
-                previewImageUrl?: string;
-                reportSlug?: string;
-                errorMessage?: string;
-                errorEasySummary?: string;
-                updatedAt?: string;
-              };
-              void applyUpdate(payload);
-            } catch {}
-          };
-          socket.onerror = () => {
-            try {
-              socket.close();
-            } catch {}
-          };
-          socket.onclose = () => {
-            if (!cancelled && !settled) {
-              if (!wsOpened) {
-                openSseFallback(transport!.streamUrl);
-                return;
-              }
-              // Give cold-booting worker one short pause, then switch seamlessly to SSE stream
-              retryTimer = setTimeout(() => {
-                if (!cancelled && !settled) {
-                  openSseFallback(transport!.streamUrl);
-                }
-              }, 900);
-            }
-          };
-          return;
-        } catch {
-          // Fall through to SSE
-        }
+      if (transport.wsUrl) {
+        connectWebSocketWithRetry(transport.wsUrl, transport.streamUrl, 0);
+        return;
       }
 
       openSseFallback(transport.streamUrl);
@@ -1039,66 +1065,111 @@ export function SubmitClient({
     const createdMs = new Date(req.createdAt).getTime();
     const elapsedSec = Math.max(
       0,
-      Math.floor(((Number.isFinite(createdMs) ? nowMs - createdMs : 0)) / 1000)
+      Math.floor((Number.isFinite(createdMs) ? nowMs - createdMs : 0) / 1000)
     );
-    const estTotalSec =
-      req.estimatedDurationSec ?? (req.auditDepth === "standard" ? 36 : 80);
+    const isStandard = req.auditDepth === "standard";
+    const baseEstSec =
+      req.estimatedDurationSec ?? (isStandard ? 35 : 75);
     const stageLower = (req.progressStage || "").toLowerCase();
 
-    let remainingLabel: string;
-    let pct: number;
-    let liveDetail = req.progressStage;
+    let liveDetail = req.progressStage || "Queued on audit worker";
     let stepIndex = 0;
-    if (stageLower.includes("synthesizing") || stageLower.includes("saving screenshots & synthesizing")) {
-      remainingLabel = "~6s remaining";
-      pct = 92;
+    let stageTargetPct = 10;
+    let stageRemainingSec = isStandard ? 28 : 55;
+
+    if (
+      stageLower.includes("uploading screenshots") ||
+      stageLower.includes("synthesizing") ||
+      stageLower.includes("saving captured screenshots")
+    ) {
       stepIndex = 4;
-    } else if (stageLower.includes("saving captured screenshots")) {
-      remainingLabel = "~10s remaining";
-      pct = 86;
-      stepIndex = 4;
-    } else {
-      let matchedExplicitStage = false;
-      if (stageLower.includes("mobile") || stageLower.includes("accessibility") || stageLower.includes("contrast")) {
-        stepIndex = 3;
-        matchedExplicitStage = true;
-      } else if (stageLower.includes("a-to-z") || stageLower.includes("exploring primary apps")) {
-        stepIndex = 2;
-        matchedExplicitStage = true;
-      } else if (stageLower.includes("opening site") || stageLower.includes("exploring content") || stageLower.includes("signing in")) {
-        stepIndex = 1;
-        matchedExplicitStage = true;
-      } else if (stageLower.includes("fetching") || stageLower.includes("scripts-disabled") || stageLower.includes("launching")) {
+      stageTargetPct = 92;
+      stageRemainingSec = 7;
+    } else if (stageLower.includes("mobile") || stageLower.includes("viewport")) {
+      stepIndex = 3;
+      stageTargetPct = 80;
+      stageRemainingSec = 14;
+    } else if (stageLower.includes("project case studies") || stageLower.includes("links")) {
+      stepIndex = 2;
+      stageTargetPct = 68;
+      stageRemainingSec = isStandard ? 14 : 22;
+    } else if (stageLower.includes("a-to-z") || stageLower.includes("exploring primary apps")) {
+      stepIndex = 2;
+      stageTargetPct = 54;
+      stageRemainingSec = isStandard ? 18 : 34;
+    } else if (
+      stageLower.includes("core web vitals") ||
+      stageLower.includes("loading state") ||
+      stageLower.includes("opening site") ||
+      stageLower.includes("exploring content") ||
+      stageLower.includes("signing in")
+    ) {
+      stepIndex = 1;
+      stageTargetPct = 28;
+      stageRemainingSec = isStandard ? 22 : 48;
+    } else if (stageLower.includes("queued on remote browser worker")) {
+      stepIndex = 0;
+      const posMatch = stageLower.match(/position #(\d+)/);
+      const pos = posMatch ? Number(posMatch[1]) : 1;
+      stageTargetPct = 8;
+      stageRemainingSec = Math.max(1, pos) * (isStandard ? 32 : 65);
+    } else if (
+      stageLower.includes("fetching") ||
+      stageLower.includes("scripts-disabled") ||
+      stageLower.includes("launching") ||
+      stageLower.includes("queued")
+    ) {
+      stepIndex = 0;
+      stageTargetPct = 14;
+      stageRemainingSec = isStandard ? 28 : 58;
+    } else if (stageLower.includes("render worker")) {
+      if (elapsedSec < 12) {
+        liveDetail = "Connecting & checking initial HTML + AI discovery";
         stepIndex = 0;
-        matchedExplicitStage = true;
-      } else if (stageLower.includes("render worker")) {
-        if (elapsedSec < 12) {
-          liveDetail = "Connecting & checking initial HTML + AI discovery";
-          stepIndex = 0;
-        } else if (elapsedSec < 25) {
-          liveDetail = "Measuring Desktop 1440×900 Hero, Web Vitals & Loader";
-          stepIndex = 1;
-        } else if (elapsedSec < 58) {
-          liveDetail = "Crawling dock apps, tabs, modals & buttons A–Z";
-          stepIndex = 2;
-        } else {
-          liveDetail = "Running axe-core WCAG & Mobile 390×844 viewport checks";
-          stepIndex = 3;
-        }
-      }
-      if (elapsedSec < estTotalSec) {
-        const rem = Math.max(6, estTotalSec - elapsedSec);
-        remainingLabel = `~${formatDuration(rem)} remaining`;
-        pct = Math.min(82, Math.max(10, Math.round((elapsedSec / estTotalSec) * 80)));
+        stageTargetPct = 14;
+        stageRemainingSec = baseEstSec - elapsedSec;
+      } else if (elapsedSec < 25) {
+        liveDetail = "Measuring Desktop 1440×900 Hero, Web Vitals & Loader";
+        stepIndex = 1;
+        stageTargetPct = 30;
+        stageRemainingSec = baseEstSec - elapsedSec;
       } else {
-        remainingLabel = "Wrapping up final checks (~12s)";
-        pct = 86;
-        if (!matchedExplicitStage) {
-          stepIndex = Math.max(stepIndex, 3);
-        }
+        liveDetail = "Crawling dock apps, tabs, modals & buttons A–Z";
+        stepIndex = 2;
+        stageTargetPct = 58;
+        stageRemainingSec = Math.max(18, baseEstSec - elapsedSec);
       }
     }
-    return { elapsedSec, estTotalSec, remainingLabel, pct, liveDetail, stepIndex };
+
+    const adaptiveTotalSec = Math.max(
+      baseEstSec,
+      elapsedSec + Math.max(6, stageRemainingSec)
+    );
+    const estRemaining = Math.max(
+      5,
+      Math.min(
+        adaptiveTotalSec - elapsedSec,
+        Math.round((stageRemainingSec + Math.max(5, baseEstSec - elapsedSec)) / 2)
+      )
+    );
+    const remainingLabel =
+      stepIndex === 4
+        ? `~${Math.max(4, stageRemainingSec)}s remaining`
+        : elapsedSec > adaptiveTotalSec + 15
+          ? "Finalizing heavy site (~12s)"
+          : `~${formatDuration(estRemaining)} remaining`;
+
+    const timePct = Math.round((elapsedSec / Math.max(20, adaptiveTotalSec)) * 88);
+    const pct = Math.min(96, Math.max(8, stageTargetPct, timePct));
+
+    return {
+      elapsedSec,
+      estTotalSec: adaptiveTotalSec,
+      remainingLabel,
+      pct,
+      liveDetail,
+      stepIndex,
+    };
   }
 
   return (
@@ -1505,8 +1576,24 @@ export function SubmitClient({
                           <span>LIVE AUDIT · {activeJob.status}</span>
                         </span>
                         <div className="flex items-center gap-2">
-                          <span className="rounded-full bg-[#e3f2ec] border border-[#b7dccd] text-[#245c4b] px-2 py-0.5 font-mono-meta text-[10px]">
-                            ● {liveTransport?.mode === "websocket" && liveTransport.wsUrl ? "WebSocket Push" : "Live Push"}
+                          <span
+                            className={`rounded-full border px-2 py-0.5 font-mono-meta text-[10px] ${
+                              wsConnectionState === "error"
+                                ? "bg-[#fde8e6] border-[#f0b9b2] text-[#9b2c2c]"
+                                : wsConnectionState === "reconnecting"
+                                  ? "bg-[#fef5e7] border-[#f0d8a8] text-[#8a5300]"
+                                  : "bg-[#e3f2ec] border-[#b7dccd] text-[#245c4b]"
+                            }`}
+                          >
+                            {wsConnectionState === "connected"
+                              ? "● WebSocket Push"
+                              : wsConnectionState === "reconnecting"
+                                ? `● Reconnecting (${wsReconnectAttempt}/2)`
+                                : wsConnectionState === "sse"
+                                  ? "● Live Stream (SSE)"
+                                  : wsConnectionState === "error"
+                                    ? "● Retrying Stream"
+                                    : "● Connecting WS…"}
                           </span>
                           <span className="rounded-full bg-[#141b33] text-[#f5d565] px-2.5 py-0.5 font-mono-meta text-[11px] font-medium">
                             {timing.remainingLabel}

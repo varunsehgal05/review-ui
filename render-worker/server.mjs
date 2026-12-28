@@ -3,8 +3,98 @@ import crypto from "node:crypto";
 import express from "express";
 import { WebSocketServer } from "ws";
 import { chromium } from "playwright";
-import AxeBuilder from "@axe-core/playwright";
-import { extractText } from "unpdf";
+
+async function extractPdfTextSafe(bytes) {
+  const { extractText } = await import("unpdf");
+  try {
+    return await extractText(bytes, { mergePages: true });
+  } finally {
+    if (typeof global.gc === "function") {
+      try { global.gc(); } catch {}
+    }
+  }
+}
+
+async function runLightweightAccessibilityAudit(page) {
+  return page
+    .evaluate(() => {
+      const violations = [];
+      const imgs = Array.from(document.querySelectorAll("img"));
+      const missingAlt = imgs.filter((i) => !i.hasAttribute("alt"));
+      if (missingAlt.length > 0) {
+        violations.push({
+          id: "image-alt",
+          impact: "critical",
+          description: "Images must have alternative text for screen readers.",
+          nodes: missingAlt.length,
+          sampleTarget: missingAlt[0]?.tagName?.toLowerCase() || "img",
+          sampleHtml: (missingAlt[0]?.outerHTML || "").slice(0, 140),
+        });
+      }
+      const controls = Array.from(document.querySelectorAll("button, a[href], [role='button'], [role='tab']"));
+      const unlabeled = controls.filter((el) => {
+        const st = window.getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        if (st.display === "none" || st.visibility === "hidden" || r.width < 4 || r.height < 4) return false;
+        const txt = (el.innerText || el.textContent || "").trim();
+        const aria = (el.getAttribute("aria-label") || el.getAttribute("title") || el.querySelector("img")?.getAttribute("alt") || "").trim();
+        return !txt && !aria;
+      });
+      if (unlabeled.length > 0) {
+        violations.push({
+          id: "button-name",
+          impact: "serious",
+          description: "Interactive buttons and links must have discernible accessible names.",
+          nodes: unlabeled.length,
+          sampleTarget: unlabeled[0]?.tagName?.toLowerCase() || "button",
+          sampleHtml: (unlabeled[0]?.outerHTML || "").slice(0, 140),
+        });
+      }
+      const inputs = Array.from(document.querySelectorAll("input:not([type='hidden']), textarea, select"));
+      const unlabeledInputs = inputs.filter((el) => {
+        if (el.getAttribute("aria-label") || el.getAttribute("aria-labelledby")) return false;
+        if (el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`)) return false;
+        return !el.closest("label");
+      });
+      if (unlabeledInputs.length > 0) {
+        violations.push({
+          id: "label",
+          impact: "critical",
+          description: "Form elements must have associated labels.",
+          nodes: unlabeledInputs.length,
+          sampleTarget: unlabeledInputs[0]?.tagName?.toLowerCase() || "input",
+          sampleHtml: (unlabeledInputs[0]?.outerHTML || "").slice(0, 140),
+        });
+      }
+      if (!document.querySelector("main, [role='main']")) {
+        violations.push({
+          id: "landmark-one-main",
+          impact: "moderate",
+          description: "Document should contain a main landmark region.",
+          nodes: 1,
+          sampleTarget: "body",
+          sampleHtml: "<body>",
+        });
+      }
+      const hLevels = Array.from(document.querySelectorAll("h1, h2, h3, h4, h5, h6")).map((h) => Number(h.tagName[1]));
+      let skippedHeading = false;
+      for (let i = 1; i < hLevels.length; i++) {
+        if (hLevels[i] - hLevels[i - 1] > 1) { skippedHeading = true; break; }
+      }
+      if (skippedHeading) {
+        violations.push({
+          id: "heading-order",
+          impact: "moderate",
+          description: "Heading levels should only increase by one.",
+          nodes: 1,
+          sampleTarget: "h1..h6",
+          sampleHtml: "",
+        });
+      }
+      return violations;
+    })
+    .catch(() => []);
+}
 
 const app = express();
 app.use(express.json({ limit: "6mb" }));
@@ -783,7 +873,7 @@ async function fetchResumeTextFromUrl(rawUrl) {
       if (ab.byteLength > 5 * 1024 * 1024 || ab.byteLength < 64) return null;
       const bytes = new Uint8Array(ab);
       if (bytes[0] !== 0x25 || bytes[1] !== 0x50 || bytes[2] !== 0x44 || bytes[3] !== 0x46) return null;
-      const extracted = await extractText(bytes, { mergePages: true });
+      const extracted = await extractPdfTextSafe(bytes);
       const text = String(extracted.text || "").replace(/\s+/g, " ").trim().slice(0, 12000);
       return { text, isPdf: true, finalUrl: res.url || rawUrl };
     }
@@ -815,8 +905,10 @@ app.get("/health", (_req, res) => {
 });
 
 let renderAuditLock = Promise.resolve();
+let activeOrQueuedJobs = 0;
 
 function enqueueWorkerJob(taskFn) {
+  activeOrQueuedJobs++;
   return new Promise((resolve, reject) => {
     renderAuditLock = renderAuditLock
       .catch(() => {})
@@ -825,6 +917,8 @@ function enqueueWorkerJob(taskFn) {
           resolve(await taskFn());
         } catch (err) {
           reject(err);
+        } finally {
+          activeOrQueuedJobs = Math.max(0, activeOrQueuedJobs - 1);
         }
       });
   });
@@ -861,7 +955,8 @@ async function runHeadlessAudit({
     "--no-zygote",
     "--disable-dev-shm-usage",
     "--disable-gpu",
-    "--disable-features=IsolateOrigins,site-per-process,Translate,BackForwardCache,PaintHolding",
+    ...(isRenderEnv ? ["--enable-low-end-device-mode"] : []),
+    "--disable-features=IsolateOrigins,site-per-process,Translate,BackForwardCache,PaintHolding,MediaRouter,OptimizationHints,CanvasOopRasterization",
     "--renderer-process-limit=1",
     "--disable-extensions",
     "--disable-component-extensions-with-background-pages",
@@ -873,13 +968,17 @@ async function runHeadlessAudit({
     "--no-first-run",
     "--disable-background-networking",
     "--disable-sync",
-    "--disk-cache-size=2097152",
-    "--media-cache-size=1048576",
+    `--disk-cache-size=${isRenderEnv ? 1 : 2097152}`,
+    `--media-cache-size=${isRenderEnv ? 1 : 1048576}`,
     "--disable-webgl",
+    "--disable-webgl2",
+    "--disable-3d-apis",
     "--disable-accelerated-2d-canvas",
+    "--disable-canvas-aa",
+    "--disable-2d-canvas-clip-aa",
     "--disable-software-rasterizer",
     "--aggressive-cache-discard",
-    `--js-flags=--max-old-space-size=${isRenderEnv ? 112 : 256}`,
+    `--js-flags=--max-old-space-size=${isRenderEnv ? 72 : 256}`,
   ];
   const probeTextFile = async (filePath) => {
     try {
@@ -904,7 +1003,7 @@ async function runHeadlessAudit({
             signal: AbortSignal.timeout(7000),
             headers: { "User-Agent": "Mozilla/5.0 (compatible; SiteScopeWorker/1.0)" },
           });
-          const html = await rawRes.text();
+          const html = (await rawRes.text()).slice(0, 350000);
           const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
           const metaMatch = html.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)["']/i);
           const headingMatches = Array.from(html.matchAll(/<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/gi)).map((m) =>
@@ -937,7 +1036,7 @@ async function runHeadlessAudit({
     rawSignals = fetchedRawSignals;
     browser = launchedBrowser;
     let noJsSignals = rawSignals;
-    if (!isRenderEnv || rawSignals.textLength < 120) {
+    if (!isRenderEnv && rawSignals.textLength < 120) {
       const noJsContext = await browser.newContext({
         viewport: { width: 1440, height: 900 },
         javaScriptEnabled: false,
@@ -976,10 +1075,28 @@ async function runHeadlessAudit({
       }
       return false;
     };
+    let activeMainPage = null;
+    let blockExternalPopupsInRender = false;
     if (isRenderEnv) {
       await desktopContext.route("**/*", async (route) => {
         const req = route.request();
-        if (shouldBlockHeavyAsset(req.url(), req.resourceType())) {
+        const rUrl = req.url();
+        let reqPage = null;
+        try {
+          reqPage = req.frame()?.page() ?? null;
+        } catch {
+          reqPage = null;
+        }
+        const isOtherOrNewTabNav =
+          blockExternalPopupsInRender &&
+          activeMainPage &&
+          (!reqPage || reqPage !== activeMainPage) &&
+          /^https?:/i.test(rUrl) &&
+          !rUrl.startsWith(parsed.origin);
+        if (isOtherOrNewTabNav) {
+          return route.abort().catch(() => {});
+        }
+        if (shouldBlockHeavyAsset(rUrl, req.resourceType())) {
           return route.abort().catch(() => {});
         }
         return route.continue().catch(() => {});
@@ -1030,6 +1147,7 @@ async function runHeadlessAudit({
       : [];
 
     const page = await desktopContext.newPage();
+    activeMainPage = page;
     const desktopCdp = await desktopContext.newCDPSession(page).catch(() => null);
     let lastGoodDesktopShot = null;
     const captureViewportJpeg = async (quality = 55, scale = 1) => {
@@ -1281,11 +1399,18 @@ async function runHeadlessAudit({
       ? Math.max(400, Date.now() - startTime)
       : Math.min(400, Math.max(120, Date.now() - startTime));
 
-    await page.waitForTimeout(detectedLoadingScreen ? 100 : 400);
-    images.desktop3 = await captureViewportJpeg(78);
-    await page.waitForLoadState("networkidle", { timeout: 950 }).catch(() => {});
+    if (detectedLoadingScreen || !isRenderEnv) {
+      await page.waitForTimeout(detectedLoadingScreen ? 100 : 250);
+      images.desktop3 = await captureViewportJpeg(isRenderEnv ? 72 : 78);
+    } else {
+      images.desktop3 = images.desktop1;
+    }
+    await page.waitForLoadState("networkidle", { timeout: isRenderEnv ? 600 : 950 }).catch(() => {});
     const loadTimeMs = Date.now() - startTime;
-    images.desktop10 = await captureViewportJpeg(isRenderEnv ? 72 : 82);
+    images.desktop10 =
+      images.desktop3 && !detectedLoadingScreen && isRenderEnv
+        ? images.desktop3
+        : await captureViewportJpeg(isRenderEnv ? 70 : 82);
     await onStage?.("Checking Core Web Vitals & loading state", images.desktop10);
     const bodyScrollH = await page.evaluate(() => document.body?.scrollHeight || 900).catch(() => 900);
     if (bodyScrollH > 1050 && !isRenderEnv) {
@@ -1531,7 +1656,11 @@ async function runHeadlessAudit({
       await skipBtn.click({ timeout: 2000 }).catch(() => {});
       await page.waitForTimeout(450);
     }
-    images.desktopskip = await captureViewportJpeg(78);
+    if (hasSkipOrOverlay || !isRenderEnv) {
+      images.desktopskip = await captureViewportJpeg(isRenderEnv ? 68 : 78);
+    } else {
+      images.desktopskip = images.desktop10;
+    }
 
     await page.emulateMedia({ reducedMotion: "reduce" }).catch(() => {});
     const prefersReducedMotionSafe = await page.evaluate(() => {
@@ -1876,8 +2005,11 @@ async function runHeadlessAudit({
     let downloadedPdfText = "";
     let downloadedPdfUrl = "";
     let resumeModalText = "";
-    const aToZDeadline = Date.now() + (isFullAtoZ ? (isRenderEnv ? 65000 : 55000) : 12000);
-    const maxAtoZScreenshots = isFullAtoZ ? (isRenderEnv ? 14 : 28) : 6;
+    const aToZDeadline = Date.now() + (isFullAtoZ ? (isRenderEnv ? 45000 : 55000) : 12000);
+    const maxAtoZScreenshots = isFullAtoZ ? (isRenderEnv ? 10 : 28) : 6;
+    if (isRenderEnv) {
+      blockExternalPopupsInRender = true;
+    }
 
     const installExternalSpy = async () => {
       await page
@@ -1912,10 +2044,12 @@ async function runHeadlessAudit({
     };
     await installExternalSpy();
 
-    // Disable slow CSS animations ONLY during the interactive A-Z click sweep (LCP/CLS/motion already measured)
+    // Disable slow CSS animations & offscreen Skia blur surfaces during Render A-Z click sweep
     await page
       .addStyleTag({
-        content: "*, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }",
+        content: isRenderEnv
+          ? "*, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; will-change: auto !important; }"
+          : "*, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }",
       })
       .catch(() => {});
     let aToZScreenshotIdx = 0;
@@ -2539,7 +2673,7 @@ async function runHeadlessAudit({
                     const chunks = [];
                     for await (const chunk of stream) chunks.push(Buffer.from(chunk));
                     const bytes = new Uint8Array(Buffer.concat(chunks));
-                    const extracted = await extractText(bytes, { mergePages: true });
+                    const extracted = await extractPdfTextSafe(bytes);
                     const parsedPdf = String(extracted.text || "").replace(/\s+/g, " ").trim().slice(0, 12000);
                     if (parsedPdf.length >= 60) {
                       downloadedPdfText = parsedPdf;
@@ -2959,6 +3093,10 @@ async function runHeadlessAudit({
         await page.keyboard.press("Escape").catch(() => {});
         await page.waitForTimeout(100);
       }
+      if (isRenderEnv && (aToZItems.length === 5 || aToZItems.length === 10)) {
+        await desktopCdp?.send("Memory.simulatePressureNotification", { level: "critical" }).catch(() => {});
+        if (typeof global.gc === "function") { try { global.gc(); } catch {} }
+      }
     }
 
     // Guarantee lightweight route & external link coverage even when interactive button probes reach aToZDeadline
@@ -3160,6 +3298,11 @@ async function runHeadlessAudit({
     };
 
     // Phase C: Dedicated Projects & Inside-Project Deep Audit
+    if (isRenderEnv) {
+      await desktopCdp?.send("Memory.simulatePressureNotification", { level: "critical" }).catch(() => {});
+      await desktopCdp?.send("HeapProfiler.collectGarbage").catch(() => {});
+      if (typeof global.gc === "function") { try { global.gc(); } catch {} }
+    }
     const auditedProjects = [];
     let insideScreensAudited = 0;
     await onStage?.("Auditing project case studies & links");
@@ -3915,8 +4058,18 @@ async function runHeadlessAudit({
     let axeDesktopViolations = 0;
     const axeSummary = [];
     const axeNodeSamples = [];
-    if (!isRenderEnv || Date.now() - startTime < 38000) {
+    if (isRenderEnv) {
+      const liteViolations = await runLightweightAccessibilityAudit(page);
+      axeDesktopViolations = liteViolations.length;
+      for (const v of liteViolations.slice(0, 6)) {
+        axeSummary.push({ id: v.id, impact: v.impact, description: v.description, nodes: v.nodes });
+        if (v.sampleTarget && axeNodeSamples.length < 4) {
+          axeNodeSamples.push({ ruleId: v.id, target: v.sampleTarget, html: v.sampleHtml });
+        }
+      }
+    } else if (Date.now() - startTime < 55000) {
       try {
+        const { default: AxeBuilder } = await import("@axe-core/playwright");
         const axeD = await new AxeBuilder({ page })
           .options({ resultTypes: ["violations"] })
           .analyze();
@@ -4124,12 +4277,19 @@ async function runHeadlessAudit({
 
       if (!isRenderEnv && Date.now() - startTime < 68000) {
         try {
+          const { default: AxeBuilder } = await import("@axe-core/playwright");
           const axeM = await new AxeBuilder({ page: mobilePage }).options({ resultTypes: ["violations"] }).analyze();
           axeMobileViolations = axeM.violations.length;
           for (const v of axeM.violations.slice(0, 6)) {
             mobileAxeSummary.push({ id: v.id, impact: v.impact || "moderate", description: v.help, nodes: v.nodes.length });
           }
         } catch {}
+      } else if (isRenderEnv) {
+        const liteMobile = await runLightweightAccessibilityAudit(mobilePage);
+        axeMobileViolations = liteMobile.length;
+        for (const v of liteMobile.slice(0, 6)) {
+          mobileAxeSummary.push({ id: v.id, impact: v.impact, description: v.description, nodes: v.nodes });
+        }
       }
     } catch {
       images.mobile3 = images.mobile3 || images.desktop10;
@@ -4246,6 +4406,7 @@ async function runHeadlessAudit({
     }
 
     const siteTitle = (renderedSignals.h1 || renderedSignals.title.split(/[|\-–—]/)[0]?.trim() || host).slice(0, 64);
+    lastGoodDesktopShot = null;
     const imagesBase64 = {};
     for (const k of Object.keys(images)) {
       const buf = images[k];
@@ -4254,6 +4415,7 @@ async function runHeadlessAudit({
       }
       delete images[k];
     }
+    if (typeof global.gc === "function") { try { global.gc(); } catch {} }
 
     return {
       artifacts: {
@@ -4368,13 +4530,17 @@ app.post("/audit-async", async (req, res) => {
     return res.status(400).json({ error: err instanceof Error ? err.message : "Invalid URL" });
   }
 
+  const queuePos = activeOrQueuedJobs + 1;
   broadcastWsEvent(requestId, {
     type: "progress",
     status: "Reviewing",
-    progressStage: "Queued on remote browser worker",
+    progressStage:
+      queuePos > 1
+        ? `Queued on remote browser worker (position #${queuePos})`
+        : "Queued on remote browser worker",
     completedStages: [],
   });
-  res.status(202).json({ accepted: true, requestId });
+  res.status(202).json({ accepted: true, requestId, queuePosition: queuePos });
 
   enqueueWorkerJob(async () => {
     const completedStages = [];
@@ -4410,7 +4576,7 @@ app.post("/audit-async", async (req, res) => {
         progressStage: currentStage,
         completedStages: [...completedStages],
       }).catch(() => {});
-    }, 45000);
+    }, 25000);
 
     try {
       const result = await Promise.race([

@@ -409,13 +409,31 @@ export function AdminClient({
     }
   }
 
+  const activeAdminJobId = requests.find(
+    (r) => r.status === "New" || r.status === "Reviewing"
+  )?.id;
+
   useEffect(() => {
-    if (!hasActiveJobs) return;
-    const timer = setInterval(() => {
+    if (!activeAdminJobId) return;
+    const source = new EventSource(`/api/reviews/${encodeURIComponent(activeAdminJobId)}/stream`);
+    source.addEventListener("state", () => {
       void refreshOverview();
-    }, 2200);
-    return () => clearInterval(timer);
-  }, [hasActiveJobs]);
+    });
+    source.addEventListener("done", () => {
+      void refreshOverview();
+      source.close();
+    });
+    source.onerror = () => {
+      source.close();
+    };
+    const safetyTimer = setInterval(() => {
+      void refreshOverview();
+    }, 30000);
+    return () => {
+      source.close();
+      clearInterval(safetyTimer);
+    };
+  }, [activeAdminJobId]);
 
   function openUserDossier(email: string) {
     setInspectedUserEmail(email.toLowerCase());
