@@ -858,13 +858,15 @@ async function runHeadlessAudit({
   const launchArgs = [
     "--no-sandbox",
     "--disable-setuid-sandbox",
+    "--no-zygote",
     "--disable-dev-shm-usage",
     "--disable-gpu",
-    "--disable-features=IsolateOrigins,site-per-process,Translate,BackForwardCache",
+    "--disable-features=IsolateOrigins,site-per-process,Translate,BackForwardCache,PaintHolding",
     "--renderer-process-limit=1",
     "--disable-extensions",
     "--disable-component-extensions-with-background-pages",
     "--disable-background-timer-throttling",
+    "--disable-backgrounding-occluded-windows",
     "--disable-renderer-backgrounding",
     "--disable-ipc-flooding-protection",
     "--mute-audio",
@@ -956,6 +958,14 @@ async function runHeadlessAudit({
     });
     const shouldBlockHeavyAsset = (reqUrl, rType) => {
       if (rType === "media" || rType === "eventsource" || rType === "websocket") return true;
+      if (
+        isRenderEnv &&
+        rType === "sub_frame" &&
+        /^https?:/i.test(reqUrl) &&
+        !reqUrl.startsWith(parsed.origin)
+      ) {
+        return true;
+      }
       if (
         (rType === "script" || rType === "sub_frame" || rType === "xhr" || rType === "fetch") &&
         /(googletagmanager|google-analytics|hotjar|clarity\.ms|intercom|segment\.io|segment\.com|fullstory|mixpanel|doubleclick\.net|connect\.facebook\.net|sentry\.io|sentry-cdn|posthog\.com|hubspot\.com|crisp\.chat|drift\.com|datadoghq|bugsnag|rollbar|amplitude\.com|heapanalytics|newrelic|vimeo\.com|youtube\.com|player\.)/i.test(
@@ -1281,10 +1291,6 @@ async function runHeadlessAudit({
     if (bodyScrollH > 1050 && !isRenderEnv) {
       images.desktopfull = await page
         .screenshot({ type: "jpeg", quality: 65, fullPage: true, animations: "disabled", timeout: 4000 })
-        .catch(() => images.desktop10);
-    } else if (bodyScrollH > 1050 && bodyScrollH <= 2600) {
-      images.desktopfull = await page
-        .screenshot({ type: "jpeg", quality: 52, fullPage: true, animations: "disabled", timeout: 3000 })
         .catch(() => images.desktop10);
     } else {
       images.desktopfull = images.desktop10;
@@ -1871,7 +1877,7 @@ async function runHeadlessAudit({
     let downloadedPdfUrl = "";
     let resumeModalText = "";
     const aToZDeadline = Date.now() + (isFullAtoZ ? (isRenderEnv ? 85000 : 55000) : 12000);
-    const maxAtoZScreenshots = isFullAtoZ ? (isRenderEnv ? 18 : 28) : 6;
+    const maxAtoZScreenshots = isFullAtoZ ? (isRenderEnv ? 14 : 28) : 6;
 
     const installExternalSpy = async () => {
       await page

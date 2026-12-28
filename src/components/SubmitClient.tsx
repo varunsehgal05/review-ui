@@ -428,6 +428,10 @@ export function SubmitClient({
         try {
           const socket = new WebSocket(wsUrl);
           ws = socket;
+          let wsOpened = false;
+          socket.onopen = () => {
+            wsOpened = true;
+          };
           socket.onmessage = (evt) => {
             try {
               const payload = JSON.parse(String(evt.data || "{}")) as {
@@ -450,12 +454,16 @@ export function SubmitClient({
           };
           socket.onclose = () => {
             if (!cancelled && !settled) {
+              if (!wsOpened) {
+                openSseFallback(transport!.streamUrl);
+                return;
+              }
               // Give cold-booting worker one short pause, then switch seamlessly to SSE stream
               retryTimer = setTimeout(() => {
                 if (!cancelled && !settled) {
                   openSseFallback(transport!.streamUrl);
                 }
-              }, 1200);
+              }, 900);
             }
           };
           return;
