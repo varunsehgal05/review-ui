@@ -790,7 +790,7 @@ app.post("/audit", async (req, res) => {
     "--disable-sync",
     "--disk-cache-size=2097152",
     "--media-cache-size=1048576",
-    `--js-flags=--max-old-space-size=${isRenderEnv ? 144 : 256}`,
+    `--js-flags=--max-old-space-size=${isRenderEnv ? 112 : 256}`,
   ];
   const probeTextFile = async (filePath) => {
     try {
@@ -1720,10 +1720,10 @@ app.post("/audit", async (req, res) => {
       nonLegalRoutes.length > 0
         ? nonLegalRoutes
         : allDiscovered.filter((i) => i.kind === "route" && !i.isResume)
-    ).slice(0, isFullAtoZ ? 7 : 2);
-    const externalQueue = allDiscovered.filter((i) => i.kind === "external").slice(0, isFullAtoZ ? 5 : 2);
+    ).slice(0, isFullAtoZ ? (isRenderEnv ? 2 : 7) : 2);
+    const externalQueue = allDiscovered.filter((i) => i.kind === "external").slice(0, isFullAtoZ ? (isRenderEnv ? 3 : 5) : 2);
 
-    const maxItems = isFullAtoZ ? 45 : 12;
+    const maxItems = isFullAtoZ ? (isRenderEnv ? 34 : 45) : 12;
     const orderedQueue = [
       ...dockAppsPrimary.slice(0, 16),
       ...resumeControls.slice(0, 1),
@@ -1734,7 +1734,7 @@ app.post("/audit", async (req, res) => {
       ...otherModes.slice(0, 2),
       ...functionalButtons.slice(0, 8),
       ...routeQueue,
-      ...externalQueue.slice(0, isFullAtoZ ? 4 : 2),
+      ...externalQueue,
       ...tabs.slice(6),
       ...functionalButtons.slice(8),
     ].slice(0, maxItems);
@@ -1762,8 +1762,8 @@ app.post("/audit", async (req, res) => {
     let downloadedPdfText = "";
     let downloadedPdfUrl = "";
     let resumeModalText = "";
-    const aToZDeadline = Date.now() + (isFullAtoZ ? (isRenderEnv ? 90000 : 55000) : 12000);
-    const maxAtoZScreenshots = isFullAtoZ ? (isRenderEnv ? 26 : 28) : 6;
+    const aToZDeadline = Date.now() + (isFullAtoZ ? (isRenderEnv ? 85000 : 55000) : 12000);
+    const maxAtoZScreenshots = isFullAtoZ ? (isRenderEnv ? 18 : 28) : 6;
 
     const installExternalSpy = async () => {
       await page
@@ -1815,7 +1815,7 @@ app.post("/audit", async (req, res) => {
     const recordAtoZScreenshot = async (sig) => {
       if (aToZScreenshotIdx >= maxAtoZScreenshots || sig === lastScreenshotSig) return undefined;
       try {
-        const shotBuf = await captureViewportJpeg(isRenderEnv ? 28 : 42, isRenderEnv ? 0.68 : 0.8);
+        const shotBuf = await captureViewportJpeg(isRenderEnv ? 26 : 42, isRenderEnv ? 0.64 : 0.8);
         const key = `atoz_${aToZScreenshotIdx++}`;
         images[key] = shotBuf;
         lastScreenshotSig = sig;
@@ -2005,17 +2005,17 @@ app.post("/audit", async (req, res) => {
       let hoverFeedback = undefined;
       let focusVisible = undefined;
       let hoverOpenedDropdown = false;
-      const maxHoverProbeCount = isRenderEnv ? 8 : 10;
+      const maxHoverProbeCount = isRenderEnv ? 4 : 10;
       if (item.kind !== "route" && Date.now() < aToZDeadline - 12000 && aToZItems.length < maxHoverProbeCount) {
         try {
           const preStyle = await loc
             .evaluate((el) => {
               const s = window.getComputedStyle(el);
               return { cursor: s.cursor, bg: s.backgroundColor, color: s.color, transform: s.transform, shadow: s.boxShadow, border: s.borderColor, opacity: s.opacity };
-            }, undefined, { timeout: 220 })
+            }, undefined, { timeout: 360 })
             .catch(() => null);
           if (preStyle) {
-            await loc.hover({ timeout: 200, force: true }).catch(() => {});
+            await loc.hover({ timeout: 280, force: true }).catch(() => {});
             const postHover = await loc
               .evaluate((el) => {
                 const s = window.getComputedStyle(el);
@@ -2027,7 +2027,7 @@ app.post("/audit", async (req, res) => {
                   return mr.width > 40 && mr.height > 20 && mst.display !== "none" && mst.visibility !== "hidden" && parseFloat(mst.opacity || "1") > 0.1;
                 }).length;
                 return { cursor: s.cursor, bg: s.backgroundColor, color: s.color, transform: s.transform, shadow: s.boxShadow, border: s.borderColor, opacity: s.opacity, openCount };
-              }, undefined, { timeout: 200 })
+              }, undefined, { timeout: 360 })
               .catch(() => null);
             if (postHover) {
               hoverFeedback =
