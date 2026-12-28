@@ -111,6 +111,11 @@ export async function dispatchAsyncWorkerAudit(
 
   const secret = process.env.RENDER_WORKER_SECRET?.trim() || "";
   const webhookUrl = `${getPublicAppUrl(requestOrigin)}/api/webhooks/worker`;
+  const workerIsRemote = !/^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(workerUrl);
+  const webhookIsLocal = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?/i.test(webhookUrl);
+  if (workerIsRemote && webhookIsLocal) {
+    return { dispatched: false };
+  }
   const payload = {
     requestId: record.id,
     url: record.url,

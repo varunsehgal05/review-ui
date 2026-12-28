@@ -224,14 +224,21 @@ export async function POST(request: Request) {
 
     const reqOrigin = (() => {
       try {
-        const o = new URL(request.url).origin;
-        return !/localhost|127\.0\.0\.1/i.test(o) ? o : undefined;
+        return new URL(request.url).origin;
       } catch {
         return undefined;
       }
     })();
+    const isLocalReqOrigin = Boolean(
+      reqOrigin && /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(reqOrigin)
+    );
+    const workerUrl = process.env.RENDER_WORKER_URL?.trim() || "";
+    const isRemoteWorker = Boolean(
+      workerUrl && !/^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?/i.test(workerUrl)
+    );
+    const useAsyncWebhook = hasRemoteWorker && !(isRemoteWorker && isLocalReqOrigin);
 
-    if (hasRemoteWorker) {
+    if (useAsyncWebhook) {
       // Dispatch to Render async webhook queue (202 Accepted) instead of blocking Vercel lambda for 210s
       const quickDispatch = await dispatchAsyncWorkerAudit(
         record,
@@ -281,7 +288,7 @@ export async function POST(request: Request) {
       });
     }
 
-    const wsUrl = getWorkerWsUrl(record.id);
+    const wsUrl = useAsyncWebhook ? getWorkerWsUrl(record.id) : null;
     return NextResponse.json(
       {
         request: record,
