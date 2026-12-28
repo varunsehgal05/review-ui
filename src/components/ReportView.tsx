@@ -456,7 +456,9 @@ export function ReportView({
   const [aToZFilter, setAToZFilter] = useState<
     "all" | "with_shots" | "nested" | "app" | "tab" | "button" | "route" | "issues"
   >("all");
+  const [aToZQuery, setAToZQuery] = useState("");
   const [lightboxItem, setLightboxItem] = useState<AtoZElementCheck | null>(null);
+  const [copiedLightboxFix, setCopiedLightboxFix] = useState(false);
 
   useEffect(() => {
     if (!lightboxItem) return;
@@ -3508,10 +3510,22 @@ export function ReportView({
                       </button>
                     ))}
                   </div>
-                  <div className="font-mono-meta text-[12px] text-[#245c4b]">
-                    {aToZAudit.workingCount} responsive · {aToZAudit.noOpCount} no-op ·{" "}
-                    {aToZAudit.missingHoverFeedbackCount ?? 0} no-hover ·{" "}
-                    {aToZAudit.errorCount} error(s)
+                  <div className="flex flex-wrap items-center gap-3">
+                    {aToZAudit.items.length > 6 && (
+                      <input
+                        type="search"
+                        value={aToZQuery}
+                        onChange={(e) => setAToZQuery(e.target.value)}
+                        placeholder="Search controls, apps, routes..."
+                        aria-label="Filter A to Z audited controls"
+                        className="rounded-full border border-[#cbd0de] bg-[#fffefa] px-3 py-1 font-mono-meta text-[11px] text-[#141b33] placeholder:text-[#7c87a2] focus:outline-none focus:border-[#394982] w-48"
+                      />
+                    )}
+                    <div className="font-mono-meta text-[12px] text-[#245c4b]">
+                      {aToZAudit.workingCount} responsive · {aToZAudit.noOpCount} no-op ·{" "}
+                      {aToZAudit.missingHoverFeedbackCount ?? 0} no-hover ·{" "}
+                      {aToZAudit.errorCount} error(s)
+                    </div>
                   </div>
                 </div>
 
@@ -3624,6 +3638,11 @@ export function ReportView({
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                   {aToZAudit.items
                     .filter((item) => {
+                      const q = aToZQuery.trim().toLowerCase();
+                      if (q) {
+                        const hay = `${item.label} ${item.parentApp || ""} ${item.detail} ${item.selector || ""}`.toLowerCase();
+                        if (!hay.includes(q)) return false;
+                      }
                       if (aToZFilter === "all") return true;
                       if (aToZFilter === "with_shots") return Boolean(item.image);
                       if (aToZFilter === "nested") return Boolean(item.parentApp);
@@ -3904,8 +3923,22 @@ export function ReportView({
                           </div>
                         </div>
                         {lightboxItem.suggestedFix && (
-                          <div className="rounded-[10px] bg-[#141b33] text-[#faf9f4] p-3 font-mono-meta text-[11px] space-y-1">
-                            <div className="text-[#f5d565]">Point-to-Point Fix for {lightboxItem.label}:</div>
+                          <div className="rounded-[10px] bg-[#141b33] text-[#faf9f4] p-3 font-mono-meta text-[11px] space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[#f5d565]">Point-to-Point Fix for {lightboxItem.label}:</span>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const promptText = `Fix "${lightboxItem.label}" (${lightboxItem.selector || lightboxItem.kind}) on ${report.targetUrl}:\n${lightboxItem.suggestedFix}`;
+                                  await navigator.clipboard.writeText(promptText).catch(() => {});
+                                  setCopiedLightboxFix(true);
+                                  setTimeout(() => setCopiedLightboxFix(false), 2000);
+                                }}
+                                className="rounded-full bg-[#faf9f4]/15 hover:bg-[#faf9f4]/25 px-2.5 py-0.5 text-[10px] text-[#f5d565] cursor-pointer transition-colors"
+                              >
+                                {copiedLightboxFix ? "Copied ✓" : "Copy Fix"}
+                              </button>
+                            </div>
                             <pre className="whitespace-pre-wrap text-[#dce3f5]">{lightboxItem.suggestedFix}</pre>
                           </div>
                         )}

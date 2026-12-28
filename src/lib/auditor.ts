@@ -1892,11 +1892,11 @@ export async function runPlaywrightAudit(
       ...tabs.slice(0, 6),
       ...recruiterModes.slice(0, 2),
       ...otherModes.slice(0, 2),
-      ...functionalButtons.slice(0, 10),
-      ...tabs.slice(6),
-      ...functionalButtons.slice(10),
-      ...externalQueue.slice(0, isFullAtoZ ? 5 : 2),
+      ...functionalButtons.slice(0, 8),
       ...routeQueue,
+      ...externalQueue.slice(0, isFullAtoZ ? 4 : 2),
+      ...tabs.slice(6),
+      ...functionalButtons.slice(8),
     ].slice(0, maxItems);
 
     const aToZItems: AtoZElementCheck[] = [];
@@ -2148,10 +2148,21 @@ export async function runPlaywrightAudit(
           const closeBtns = Array.from(
             document.querySelectorAll('button[title*="close" i], button[aria-label*="close" i]')
           ).filter((b) => b.getBoundingClientRect().width > 0).length;
+          const midHash = (() => {
+            let h = 2166136261;
+            const s = txt.slice(0, 6000);
+            for (let i = 0; i < s.length; i += 2) {
+              h ^= s.charCodeAt(i);
+              h = Math.imul(h, 16777619);
+            }
+            const mediaCount = document.querySelectorAll("img, svg, canvas, video").length;
+            return `${h >>> 0}:${mediaCount}`;
+          })();
           return {
             url: window.location.href,
             len: txt.length,
             sig: `${txt.slice(0, 180)}::${txt.slice(-180)}`,
+            midHash,
             heads,
             activeTitle,
             dialogs: openDialogs.length + activeWins,
@@ -2163,8 +2174,25 @@ export async function runPlaywrightAudit(
       if (!beforeSnap) continue;
 
       const beforeErrCount = consoleErrors.length + failedRequests.length;
-      const beforeAriaSelected = await loc.getAttribute("aria-selected", { timeout: 120 }).catch(() => null);
-      const beforeAriaExpanded = await loc.getAttribute("aria-expanded", { timeout: 120 }).catch(() => null);
+      const beforeElFlags = await loc
+        .evaluate(
+          (el) => ({
+            sel: el.getAttribute("aria-selected"),
+            stateSig: [
+              el.getAttribute("aria-selected") || "",
+              el.getAttribute("aria-expanded") || "",
+              el.getAttribute("aria-pressed") || "",
+              el.getAttribute("aria-current") || "",
+              el.getAttribute("aria-checked") || "",
+              el.getAttribute("data-state") || "",
+              String(el.className || "").slice(0, 80),
+            ].join("|"),
+          }),
+          undefined,
+          { timeout: 150 }
+        )
+        .catch(() => ({ sel: null, stateSig: "" }));
+      const beforeAriaSelected = beforeElFlags.sel;
       const elementHrefHint = await loc
         .evaluate(
           (el) => {
@@ -2190,7 +2218,8 @@ export async function runPlaywrightAudit(
       let hoverFeedback: boolean | undefined = undefined;
       let focusVisible: boolean | undefined = undefined;
       let hoverOpenedDropdown = false;
-      if (Date.now() < aToZDeadline - 12000 && aToZItems.length < 4) {
+      const maxHoverProbeCount = 10;
+      if (item.kind !== "route" && Date.now() < aToZDeadline - 12000 && aToZItems.length < maxHoverProbeCount) {
         try {
           const preStyle = await loc
             .evaluate((el) => {
@@ -2312,6 +2341,9 @@ export async function runPlaywrightAudit(
       }
 
       await page.waitForTimeout(item.isPrimaryMode ? 240 : item.isDockApp ? 140 : 110);
+      if (item.kind === "route" && page.url() === beforeSnap.url) {
+        await page.waitForURL((u) => u.toString() !== beforeSnap.url, { timeout: 650 }).catch(() => {});
+      }
       if (page.url() !== beforeSnap.url) {
         await page.waitForLoadState("networkidle", { timeout: 1800 }).catch(() => {});
         await page.waitForTimeout(200);
@@ -2441,10 +2473,21 @@ export async function runPlaywrightAudit(
           const openWindowTitles = Array.from(document.querySelectorAll('.app-window, [data-window], .os-window'))
             .map((w) => (w.querySelector('.window-title, .titlebar, header')?.textContent || '').replace(/\s+/g, ' ').trim())
             .filter(Boolean);
+          const midHash = (() => {
+            let h = 2166136261;
+            const s = txt.slice(0, 6000);
+            for (let i = 0; i < s.length; i += 2) {
+              h ^= s.charCodeAt(i);
+              h = Math.imul(h, 16777619);
+            }
+            const mediaCount = document.querySelectorAll("img, svg, canvas, video").length;
+            return `${h >>> 0}:${mediaCount}`;
+          })();
           return {
             url: window.location.href,
             len: txt.length,
             sig: `${txt.slice(0, 180)}::${txt.slice(-180)}`,
+            midHash,
             headsJoined: heads.slice(0, 6).join("|"),
             headings: heads.slice(0, 10),
             links: links.slice(0, 20),
@@ -2461,12 +2504,24 @@ export async function runPlaywrightAudit(
 
       const afterErrCount = consoleErrors.length + failedRequests.length;
       const sameOriginUrl = afterSnap && afterSnap.url === beforeSnap.url;
-      const afterAriaSelected = sameOriginUrl
-        ? await loc.getAttribute("aria-selected", { timeout: 180 }).catch(() => null)
-        : null;
-      const afterAriaExpanded = sameOriginUrl
-        ? await loc.getAttribute("aria-expanded", { timeout: 180 }).catch(() => null)
-        : null;
+      const afterElStateSig = sameOriginUrl
+        ? await loc
+            .evaluate(
+              (el) =>
+                [
+                  el.getAttribute("aria-selected") || "",
+                  el.getAttribute("aria-expanded") || "",
+                  el.getAttribute("aria-pressed") || "",
+                  el.getAttribute("aria-current") || "",
+                  el.getAttribute("aria-checked") || "",
+                  el.getAttribute("data-state") || "",
+                  String(el.className || "").slice(0, 80),
+                ].join("|"),
+              undefined,
+              { timeout: 150 }
+            )
+            .catch(() => beforeElFlags.stateSig)
+        : beforeElFlags.stateSig;
 
       let outcome: AtoZElementCheck["outcome"] = "no_op";
       let detail = "Clicked without observable URL, dialog, or text change";
@@ -2651,9 +2706,9 @@ export async function runPlaywrightAudit(
         } else if (
           afterSnap.headsJoined !== beforeSnap.heads ||
           afterSnap.sig !== beforeSnap.sig ||
-          Math.abs(afterSnap.len - beforeSnap.len) > 20 ||
-          afterAriaSelected !== beforeAriaSelected ||
-          afterAriaExpanded !== beforeAriaExpanded
+          afterSnap.midHash !== beforeSnap.midHash ||
+          Math.abs(afterSnap.len - beforeSnap.len) > 12 ||
+          afterElStateSig !== beforeElFlags.stateSig
         ) {
           outcome = "switched_state";
           responsive = true;
