@@ -899,14 +899,27 @@ export function SubmitClient({
     let stepIndex = 0;
     if (stageLower.includes("synthesizing") || stageLower.includes("saving screenshots & synthesizing")) {
       remainingLabel = "~6s remaining";
-      pct = 90;
+      pct = 92;
       stepIndex = 4;
     } else if (stageLower.includes("saving captured screenshots")) {
       remainingLabel = "~10s remaining";
-      pct = 84;
+      pct = 86;
       stepIndex = 4;
     } else {
-      if (stageLower.includes("render worker") || stageLower.includes("fetching") || stageLower.includes("launching")) {
+      let matchedExplicitStage = false;
+      if (stageLower.includes("mobile") || stageLower.includes("accessibility") || stageLower.includes("contrast")) {
+        stepIndex = 3;
+        matchedExplicitStage = true;
+      } else if (stageLower.includes("a-to-z") || stageLower.includes("exploring primary apps")) {
+        stepIndex = 2;
+        matchedExplicitStage = true;
+      } else if (stageLower.includes("opening site") || stageLower.includes("exploring content") || stageLower.includes("signing in")) {
+        stepIndex = 1;
+        matchedExplicitStage = true;
+      } else if (stageLower.includes("fetching") || stageLower.includes("scripts-disabled") || stageLower.includes("launching")) {
+        stepIndex = 0;
+        matchedExplicitStage = true;
+      } else if (stageLower.includes("render worker")) {
         if (elapsedSec < 12) {
           liveDetail = "Connecting & checking initial HTML + AI discovery";
           stepIndex = 0;
@@ -928,7 +941,9 @@ export function SubmitClient({
       } else {
         remainingLabel = "Wrapping up final checks (~12s)";
         pct = 86;
-        stepIndex = Math.max(stepIndex, 3);
+        if (!matchedExplicitStage) {
+          stepIndex = Math.max(stepIndex, 3);
+        }
       }
     }
     return { elapsedSec, estTotalSec, remainingLabel, pct, liveDetail, stepIndex };
