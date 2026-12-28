@@ -1766,6 +1766,7 @@ async function runHeadlessAudit({
 
           for (const el of els) {
             if (el.disabled) continue;
+            if (el.closest('[aria-hidden="true"], [inert]')) continue;
             const r = el.getBoundingClientRect();
             if (r.width < 10 || r.height < 10) continue;
             if (
@@ -1786,8 +1787,34 @@ async function runHeadlessAudit({
             if (
               st.visibility === "hidden" ||
               st.display === "none" ||
+              st.pointerEvents === "none" ||
               (!isDockOrMenu && st.opacity === "0") ||
               st.clip === "rect(0px, 0px, 0px, 0px)"
+            ) {
+              continue;
+            }
+            let hiddenAncestor = false;
+            let anc = el.parentElement;
+            let depth = 0;
+            while (anc && anc !== document.body && depth < 12) {
+              const ast = window.getComputedStyle(anc);
+              if (
+                ast.display === "none" ||
+                ast.visibility === "hidden" ||
+                ast.pointerEvents === "none" ||
+                (!isDockOrMenu && parseFloat(ast.opacity || "1") === 0)
+              ) {
+                hiddenAncestor = true;
+                break;
+              }
+              anc = anc.parentElement;
+              depth++;
+            }
+            if (hiddenAncestor) continue;
+            if (
+              !isDockOrMenu &&
+              el.getAttribute("tabindex") === "-1" &&
+              !el.closest('[role="dialog"], dialog[open], [aria-modal="true"], [role="menu"], [role="tablist"]')
             ) {
               continue;
             }
@@ -1948,6 +1975,16 @@ async function runHeadlessAudit({
     const interactiveControlPool =
       dockAppsPrimary.length + dockAppsSecondary.length + otherApps.length + tabs.length + functionalButtons.length;
     const useLightweightRoutes = isRenderEnv && interactiveControlPool >= 8;
+    const seenCanonicalRoutes = new Set();
+    const normCanon = (href) => {
+      try {
+        const u = new URL(href, normalizedUrl);
+        return `${u.origin}${u.pathname.replace(/\/+$/, "") || "/"}`;
+      } catch {
+        return href;
+      }
+    };
+    const rootCanon = normCanon(normalizedUrl);
     const routeQueue = (
       nonLegalRoutes.length > 0
         ? nonLegalRoutes
@@ -1963,8 +2000,24 @@ async function runHeadlessAudit({
               : 1;
         return score(a) - score(b);
       })
-      .slice(0, isFullAtoZ ? (isRenderEnv ? 3 : 7) : 2);
-    const externalQueue = allDiscovered.filter((i) => i.kind === "external").slice(0, isFullAtoZ ? (isRenderEnv ? 4 : 5) : 2);
+      .filter((r) => {
+        if (!r.href) return false;
+        const c = normCanon(r.href);
+        if (c === rootCanon || seenCanonicalRoutes.has(c)) return false;
+        seenCanonicalRoutes.add(c);
+        return true;
+      })
+      .slice(0, isFullAtoZ ? (isRenderEnv ? 4 : 7) : 2);
+    const seenExternalUrls = new Set();
+    const externalQueue = allDiscovered
+      .filter((i) => {
+        if (i.kind !== "external" || !i.href) return false;
+        const c = i.href.split("#")[0];
+        if (seenExternalUrls.has(c)) return false;
+        seenExternalUrls.add(c);
+        return true;
+      })
+      .slice(0, isFullAtoZ ? (isRenderEnv ? 4 : 5) : 2);
 
     const maxItems = isFullAtoZ ? (isRenderEnv ? 30 : 45) : 12;
     const orderedQueue = [
@@ -2405,25 +2458,44 @@ async function runHeadlessAudit({
         }
       } else if (item.kind === "route") {
         try {
-          await loc.click({ timeout: 600 });
+          await loc.click({ timeout: 850 });
         } catch {
           try {
-            await loc.click({ timeout: 400, force: true });
+            await loc.click({ timeout: 650, force: true });
           } catch {
-            try {
-              await loc.evaluate((el) => el.click(), undefined, { timeout: 400 });
-            } catch {
+            const clickedRouteDom = await page
+              .evaluate((probeAttr) => {
+                const el = document.querySelector(`[data-ss-probe="${probeAttr}"]`);
+                if (!el) return false;
+                try { el.scrollIntoView({ block: "center", inline: "center" }); } catch {}
+                el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+                if (typeof el.click === "function") el.click();
+                return true;
+              }, item.probeKey)
+              .catch(() => false);
+            if (!clickedRouteDom) {
               clickErr = "Navigation link could not be clicked (covered or offscreen)";
             }
           }
         }
       } else {
         try {
-          await loc.click({ force: true, timeout: 380 });
+          await loc.click({ force: true, timeout: 850 });
         } catch {
-          try {
-            await loc.evaluate((el) => el.click(), undefined, { timeout: 450 });
-          } catch {
+          const clickedBtnDom = await page
+            .evaluate((probeAttr) => {
+              const el = document.querySelector(`[data-ss-probe="${probeAttr}"]`);
+              if (!el) return false;
+              try { el.scrollIntoView({ block: "center", inline: "center" }); } catch {}
+              el.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true, view: window }));
+              el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, view: window }));
+              el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, view: window }));
+              el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+              if (typeof el.click === "function") el.click();
+              return true;
+            }, item.probeKey)
+            .catch(() => false);
+          if (!clickedBtnDom) {
             clickErr = "Button did not respond within timeout (likely animated or covered)";
           }
         }
@@ -3206,18 +3278,28 @@ async function runHeadlessAudit({
         emptyStateIssue: currentBrokenAnchors > 0 ? `${currentBrokenAnchors} in-page #anchor link(s) point to missing section IDs.` : undefined,
       },
     ];
+    const seenSubPageCanon = new Set([`${parsed.pathname.replace(/\/+$/, "") || "/"}`]);
+    const subRouteUrls = Array.from(
+      new Set(
+        routeQueue
+          .map((r) => {
+            try {
+              const u = new URL(r.href, normalizedUrl);
+              const canon = `${u.origin}${u.pathname.replace(/\/+$/, "") || "/"}`;
+              const p = u.pathname.replace(/\/+$/, "") || "/";
+              if (seenSubPageCanon.has(p)) return "";
+              seenSubPageCanon.add(p);
+              return canon;
+            } catch {
+              return "";
+            }
+          })
+          .filter((u) => u && u !== normalizedUrl)
+      )
+    ).slice(0, 4);
+
     await Promise.all(
-      routeQueue
-        .map((r) => {
-          try {
-            return new URL(r.href, normalizedUrl).toString();
-          } catch {
-            return "";
-          }
-        })
-        .filter((u) => u && u !== normalizedUrl)
-        .slice(0, 4)
-        .map(async (subUrl) => {
+      subRouteUrls.map(async (subUrl) => {
           try {
             const uObj = new URL(subUrl);
             const r = await fetch(subUrl, { signal: AbortSignal.timeout(2500), headers: { "User-Agent": "SiteScopeSubPageAudit/1.0" } });
@@ -3316,7 +3398,7 @@ async function runHeadlessAudit({
           })
         )
         .catch(() => false);
-      if (page.url() !== normalizedUrl && !hasHubControlNow) {
+      if (page.url() !== normalizedUrl) {
         await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 6500 }).catch(() => {});
         for (let wp = 0; wp < 8; wp++) {
           await page.waitForTimeout(320);
@@ -4094,6 +4176,47 @@ async function runHeadlessAudit({
       })
       .catch(() => "");
     if (fallbackResumeLink && !discoveredResumeUrl) discoveredResumeUrl = fallbackResumeLink;
+
+    // Capture live visual screenshots for top verified internal routes (e.g. /pricing, /customers) when A-Z screenshot slots remain
+    const maxRouteShots = isRenderEnv ? 2 : 4;
+    const routeShotTargets = aToZItems
+      .filter((it) => it.kind === "route" && !it.imageKey && it.responsive && it.urlAfter)
+      .slice(0, maxRouteShots);
+    if (
+      routeShotTargets.length > 0 &&
+      aToZScreenshotIdx < maxAtoZScreenshots &&
+      Date.now() - startTime < (isRenderEnv ? 46000 : 62000)
+    ) {
+      for (const routeItem of routeShotTargets) {
+        if (aToZScreenshotIdx >= maxAtoZScreenshots || Date.now() - startTime >= (isRenderEnv ? 52000 : 68000)) {
+          break;
+        }
+        try {
+          await page.goto(routeItem.urlAfter, { waitUntil: "domcontentloaded", timeout: 5200 });
+          await page.waitForTimeout(280);
+          const shotKey = await recordAtoZScreenshot(`routeview:${routeItem.urlAfter}`);
+          if (shotKey) {
+            routeItem.imageKey = shotKey;
+            routeItem.beforeImageKey = "desktop10";
+          }
+          const subDom = await page
+            .evaluate(() => ({
+              h1: (document.querySelector("h1")?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 60),
+              controls: document.querySelectorAll("a[href], button, [role='tab']").length,
+            }))
+            .catch(() => null);
+          if (subDom) {
+            const subPath = new URL(routeItem.urlAfter).pathname.replace(/\/+$/, "") || "/";
+            const matchSub = subPagesAudited.find((sp) => (sp.path.replace(/\/+$/, "") || "/") === subPath);
+            if (matchSub) {
+              if (subDom.h1) matchSub.h1 = subDom.h1;
+              if (subDom.controls > 0) matchSub.buttonsCount = subDom.controls;
+            }
+          }
+        } catch {}
+      }
+      aToZAudit.screenshotsCount = aToZScreenshotIdx;
+    }
 
     await desktopCdp?.detach().catch(() => {});
     await page.goto("about:blank").catch(() => {});

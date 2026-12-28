@@ -2,7 +2,8 @@ import { after, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { isAdminEmail } from "@/lib/admin";
 import { validateTargetUrl } from "@/lib/auditor";
-import { runReviewPipeline } from "@/lib/pipeline";
+import { dispatchAsyncWorkerAudit, runReviewPipeline } from "@/lib/pipeline";
+import { verifySameOrigin } from "@/lib/security";
 import {
   deleteMonitorById,
   generateId,
@@ -38,6 +39,9 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
+  if (!verifySameOrigin(request)) {
+    return NextResponse.json({ error: "Forbidden origin." }, { status: 403 });
+  }
   const session = await auth();
   const email = session?.user?.email;
   if (!email) {
@@ -83,6 +87,9 @@ export async function POST(request: Request) {
 }
 
 export async function PATCH(request: Request) {
+  if (!verifySameOrigin(request)) {
+    return NextResponse.json({ error: "Forbidden origin." }, { status: 403 });
+  }
   const session = await auth();
   const email = session?.user?.email;
   if (!email) {
@@ -128,7 +135,22 @@ export async function PATCH(request: Request) {
       };
       await saveRequest(record);
 
+      const reqOrigin = (() => {
+        try {
+          return new URL(request.url).origin;
+        } catch {
+          return undefined;
+        }
+      })();
       after(async () => {
+        const remote = await dispatchAsyncWorkerAudit(
+          record,
+          undefined,
+          undefined,
+          12000,
+          reqOrigin
+        );
+        if (remote.dispatched) return;
         const report = await runReviewPipeline(record);
         if (report) {
           await saveMonitor({
@@ -150,6 +172,9 @@ export async function PATCH(request: Request) {
 }
 
 export async function DELETE(request: Request) {
+  if (!verifySameOrigin(request)) {
+    return NextResponse.json({ error: "Forbidden origin." }, { status: 403 });
+  }
   const session = await auth();
   const email = session?.user?.email;
   if (!email) {

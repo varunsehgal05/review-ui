@@ -1655,6 +1655,7 @@ export async function runPlaywrightAudit(
 
           for (const el of els) {
             if ((el as HTMLButtonElement).disabled) continue;
+            if (el.closest('[aria-hidden="true"], [inert]')) continue;
             const r = el.getBoundingClientRect();
             if (r.width < 10 || r.height < 10) continue;
             if (
@@ -1675,8 +1676,34 @@ export async function runPlaywrightAudit(
             if (
               st.visibility === "hidden" ||
               st.display === "none" ||
+              st.pointerEvents === "none" ||
               (!isDockOrMenu && st.opacity === "0") ||
               st.clip === "rect(0px, 0px, 0px, 0px)"
+            ) {
+              continue;
+            }
+            let hiddenAncestor = false;
+            let anc = el.parentElement;
+            let depth = 0;
+            while (anc && anc !== document.body && depth < 12) {
+              const ast = window.getComputedStyle(anc);
+              if (
+                ast.display === "none" ||
+                ast.visibility === "hidden" ||
+                ast.pointerEvents === "none" ||
+                (!isDockOrMenu && parseFloat(ast.opacity || "1") === 0)
+              ) {
+                hiddenAncestor = true;
+                break;
+              }
+              anc = anc.parentElement;
+              depth++;
+            }
+            if (hiddenAncestor) continue;
+            if (
+              !isDockOrMenu &&
+              el.getAttribute("tabindex") === "-1" &&
+              !el.closest('[role="dialog"], dialog[open], [aria-modal="true"], [role="menu"], [role="tablist"]')
             ) {
               continue;
             }
@@ -1876,12 +1903,39 @@ export async function runPlaywrightAudit(
         !i.isResume &&
         !/\b(privacy|terms|cookie|legal|gdpr|disclaimer|sitemap)\b/i.test(`${i.label} ${i.href}`)
     );
+    const seenCanonicalRoutes = new Set<string>();
+    const normCanon = (href: string) => {
+      try {
+        const u = new URL(href, normalizedUrl);
+        return `${u.origin}${u.pathname.replace(/\/+$/, "") || "/"}`;
+      } catch {
+        return href;
+      }
+    };
+    const rootCanon = normCanon(normalizedUrl);
     const routeQueue = (
       nonLegalRoutes.length > 0
         ? nonLegalRoutes
         : allDiscovered.filter((i) => i.kind === "route" && !i.isResume)
-    ).slice(0, isFullAtoZ ? 7 : 2);
-    const externalQueue = allDiscovered.filter((i) => i.kind === "external").slice(0, isFullAtoZ ? 5 : 2);
+    )
+      .filter((r) => {
+        if (!r.href) return false;
+        const c = normCanon(r.href);
+        if (c === rootCanon || seenCanonicalRoutes.has(c)) return false;
+        seenCanonicalRoutes.add(c);
+        return true;
+      })
+      .slice(0, isFullAtoZ ? 7 : 2);
+    const seenExternalUrls = new Set<string>();
+    const externalQueue = allDiscovered
+      .filter((i) => {
+        if (i.kind !== "external" || !i.href) return false;
+        const c = i.href.split("#")[0];
+        if (seenExternalUrls.has(c)) return false;
+        seenExternalUrls.add(c);
+        return true;
+      })
+      .slice(0, isFullAtoZ ? 5 : 2);
 
     const maxItems = isFullAtoZ ? 45 : 12;
     const orderedQueue: typeof allDiscovered = [
@@ -2374,25 +2428,44 @@ export async function runPlaywrightAudit(
         }
       } else if (item.kind === "route") {
         try {
-          await loc.click({ timeout: 600 });
+          await loc.click({ timeout: 850 });
         } catch {
           try {
-            await loc.click({ timeout: 400, force: true });
+            await loc.click({ timeout: 650, force: true });
           } catch {
-            try {
-              await loc.evaluate((el) => (el as HTMLElement).click(), undefined, { timeout: 400 });
-            } catch {
+            const clickedRouteDom = await page
+              .evaluate((probeAttr) => {
+                const el = document.querySelector(`[data-ss-probe="${probeAttr}"]`) as HTMLElement | null;
+                if (!el) return false;
+                try { el.scrollIntoView({ block: "center", inline: "center" }); } catch {}
+                el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+                if (typeof el.click === "function") el.click();
+                return true;
+              }, item.probeKey)
+              .catch(() => false);
+            if (!clickedRouteDom) {
               clickErr = "Navigation link could not be clicked (covered or offscreen)";
             }
           }
         }
       } else {
         try {
-          await loc.click({ force: true, timeout: 380 });
+          await loc.click({ force: true, timeout: 850 });
         } catch {
-          try {
-            await loc.evaluate((el) => (el as HTMLElement).click(), undefined, { timeout: 450 });
-          } catch {
+          const clickedBtnDom = await page
+            .evaluate((probeAttr) => {
+              const el = document.querySelector(`[data-ss-probe="${probeAttr}"]`) as HTMLElement | null;
+              if (!el) return false;
+              try { el.scrollIntoView({ block: "center", inline: "center" }); } catch {}
+              el.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true, view: window }));
+              el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, view: window }));
+              el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, view: window }));
+              el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+              if (typeof el.click === "function") el.click();
+              return true;
+            }, item.probeKey)
+            .catch(() => false);
+          if (!clickedBtnDom) {
             clickErr = "Button did not respond within timeout (likely animated or covered)";
           }
         }
@@ -3245,16 +3318,24 @@ export async function runPlaywrightAudit(
             : undefined,
       });
 
-      const subRouteTargets = routeQueue
-        .map((r) => {
-          try {
-            return new URL(r.href, normalizedUrl).toString();
-          } catch {
-            return "";
-          }
-        })
-        .filter((u) => u && u !== normalizedUrl)
-        .slice(0, 4);
+      const seenSubPageCanon = new Set<string>([parsed.pathname.replace(/\/+$/, "") || "/"]);
+      const subRouteTargets = Array.from(
+        new Set(
+          routeQueue
+            .map((r) => {
+              try {
+                const u = new URL(r.href, normalizedUrl);
+                const p = u.pathname.replace(/\/+$/, "") || "/";
+                if (seenSubPageCanon.has(p)) return "";
+                seenSubPageCanon.add(p);
+                return `${u.origin}${p}`;
+              } catch {
+                return "";
+              }
+            })
+            .filter((u) => u && u !== normalizedUrl)
+        )
+      ).slice(0, 4);
 
       await Promise.all(
         subRouteTargets.map(async (subUrl) => {
@@ -3347,7 +3428,7 @@ export async function runPlaywrightAudit(
           })
         )
         .catch(() => false);
-      if (page.url() !== normalizedUrl && !hasHubControlNow) {
+      if (page.url() !== normalizedUrl) {
         await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 6500 }).catch(() => {});
         for (let wp = 0; wp < 8; wp++) {
           await page.waitForTimeout(320);

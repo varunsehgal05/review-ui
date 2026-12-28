@@ -364,10 +364,12 @@ export function SubmitClient({
 
       if (patch.status === "Completed" && patch.reportSlug) {
         settled = true;
-        setActiveRequestId(null);
+        const wantsAutoOpen = autoOpenRef.current;
+        const destination = `/r/${patch.reportSlug}`;
         await refreshAllLists();
-        if (!cancelled && autoOpenRef.current) {
-          router.push(`/r/${patch.reportSlug}`);
+        setActiveRequestId(null);
+        if (wantsAutoOpen) {
+          router.push(destination);
         }
       } else if (patch.status === "Failed") {
         settled = true;

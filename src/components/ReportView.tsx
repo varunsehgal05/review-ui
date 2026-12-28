@@ -3492,7 +3492,7 @@ export function ReportView({
                         { key: "route", label: `Routes & Links (${aToZAudit.routesTested})` },
                         {
                           key: "issues",
-                          label: `Needs Fix (${aToZAudit.noOpCount + aToZAudit.errorCount + (aToZAudit.missingA11yLabelsCount ?? 0)})`,
+                          label: `Needs Fix (${aToZAudit.items.filter((i) => !i.responsive || Boolean(i.missingA11yLabel)).length})`,
                         },
                       ] as const
                     ).map((f) => (
@@ -3635,7 +3635,7 @@ export function ReportView({
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-start">
                   {aToZAudit.items
                     .filter((item) => {
                       const q = aToZQuery.trim().toLowerCase();
@@ -3649,6 +3649,12 @@ export function ReportView({
                       if (aToZFilter === "route") return item.kind === "route" || item.kind === "external";
                       if (aToZFilter === "issues") return !item.responsive || Boolean(item.missingA11yLabel);
                       return item.kind === aToZFilter;
+                    })
+                    .slice()
+                    .sort((a, b) => {
+                      const aScore = (a.image ? 2 : 0) + (!a.responsive ? 1 : 0);
+                      const bScore = (b.image ? 2 : 0) + (!b.responsive ? 1 : 0);
+                      return bScore - aScore;
                     })
                     .map((item, idx) => {
                       const badgeStyle =
@@ -3717,9 +3723,28 @@ export function ReportView({
                               </span>
                             </button>
                           ) : (
-                            <div className="px-4 pt-3.5 pb-1 flex items-center justify-between border-b border-[#f0f2f8] bg-[#faf9f4] font-mono-meta text-[10px] text-[#6d7894]">
-                              <span>{item.urlAfter ? "EXTERNAL / LINK CHECK" : "STATE PROBE"}</span>
-                              {typeof item.latencyMs === "number" && <span>{item.latencyMs}ms</span>}
+                            <div className="px-4 py-3 border-b border-[#eceef5] bg-gradient-to-br from-[#faf9f4] to-[#eef1f8]/60 space-y-1.5">
+                              <div className="flex items-center justify-between font-mono-meta text-[10px] text-[#4a5572]">
+                                <span className="uppercase tracking-wide">
+                                  {item.kind === "external"
+                                    ? "EXTERNAL LINK CHECK"
+                                    : item.kind === "route"
+                                      ? "INTERNAL ROUTE VERIFIED"
+                                      : "DOM STATE PROBE"}
+                                </span>
+                                {typeof item.latencyMs === "number" && (
+                                  <span className="rounded bg-[#fffefa] border border-[#dce1ee] px-1.5 py-0.5 text-[#141b33]">
+                                    {item.latencyMs}ms
+                                  </span>
+                                )}
+                              </div>
+                              {(item.urlAfter || item.newHeading || item.selector) && (
+                                <div className="rounded-[8px] border border-[#dce1ee] bg-[#fffefa] px-2.5 py-1.5 font-mono-meta text-[11px] text-[#394982] truncate">
+                                  {item.urlAfter
+                                    ? item.urlAfter.replace(/^https?:\/\//, "")
+                                    : item.newHeading || item.selector}
+                                </div>
+                              )}
                             </div>
                           )}
 
