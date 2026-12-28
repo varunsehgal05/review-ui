@@ -1609,6 +1609,19 @@ export async function runPlaywrightAudit(
       await page.waitForTimeout(350);
     }
 
+    // Quick scroll-reveal sweep so scroll-triggered animations/tabs/CTAs below the fold mount before discovery
+    await page
+      .evaluate(async () => {
+        const h = Math.max(document.body?.scrollHeight || 0, 1200);
+        window.scrollTo({ top: Math.round(h * 0.4), behavior: "instant" });
+        await new Promise((r) => setTimeout(r, 70));
+        window.scrollTo({ top: Math.round(h * 0.78), behavior: "instant" });
+        await new Promise((r) => setTimeout(r, 70));
+        window.scrollTo({ top: 0, behavior: "instant" });
+      })
+      .catch(() => {});
+    await page.waitForTimeout(100);
+
     const discoverInteractiveControls = async () => {
       return page
         .evaluate((baseOrigin) => {
@@ -1617,7 +1630,7 @@ export async function runPlaywrightAudit(
 
           const els = Array.from(
             document.querySelectorAll(
-              'a[href], button, [role="tab"], [role="button"], [role="menuitem"], summary, [aria-expanded], [aria-controls], [data-app], [data-app-id], .dock-item, .menu-recruiter-btn, [data-tab], [onclick]'
+              'a[href], button, [role="tab"], [role="button"], [role="menuitem"], [role="switch"], [role="combobox"], [aria-haspopup], [data-radix-collection-item], .w-dropdown-toggle, .w-tab-link, summary, [aria-expanded], [aria-controls], [data-app], [data-app-id], .dock-item, .menu-recruiter-btn, [data-tab], [onclick], article[class*="cursor" i], div[class*="cursor-pointer" i], li[class*="cursor-pointer" i]'
             )
           ) as HTMLElement[];
 
@@ -1644,6 +1657,16 @@ export async function runPlaywrightAudit(
             if ((el as HTMLButtonElement).disabled) continue;
             const r = el.getBoundingClientRect();
             if (r.width < 10 || r.height < 10) continue;
+            if (
+              !/^(A|BUTTON|SUMMARY)$/.test(el.tagName) &&
+              !el.hasAttribute("role") &&
+              !el.hasAttribute("data-app-id") &&
+              !el.hasAttribute("data-app") &&
+              !el.classList.contains("dock-item") &&
+              ((r.width > vw * 0.78 && r.height > vh * 0.55) || Boolean(el.querySelector("a[href], button")))
+            ) {
+              continue;
+            }
             const isDockOrMenu =
               el.hasAttribute("data-app-id") ||
               el.classList.contains("dock-item") ||
@@ -1683,9 +1706,10 @@ export async function runPlaywrightAudit(
             const displayLabel = label || href.slice(0, 40) || `Icon control #${rawItems.length + 1}`;
 
             if (
-              /^(skip|skip intro|accept cookies|accept all|close|close window|minimize|maximize|dismiss|trash|×|✕|□|–|—)$/i.test(displayLabel) ||
-              /^(?:dismiss|close|hide)\s+(?:announcement|banner|notice|alert|cookie|modal|popup)/i.test(displayLabel) ||
+              /^(skip|skip intro|accept cookies|accept all|close|close window|minimize|minimise|maximize|maximise|dismiss|trash|×|✕|✖|□|❐|⬜|🗕|🗖|🗗|–|—|−|-|\+|_)$/i.test(displayLabel) ||
+              /^(?:dismiss|close|hide|minimize|minimise|maximize|maximise)\s+(?:announcement|banner|notice|alert|cookie|modal|popup|window)/i.test(`${displayLabel} ${ariaOrTitle}`) ||
               el.classList.contains("window-control") ||
+              Boolean(el.closest(".window-controls, .mac-traffic-lights, .ubuntu-window-controls, [data-window-control]")) ||
               /^skip to\b/i.test(displayLabel) ||
               /^[█▓▒░▄▀■□●○•\s]{3,}$/.test(displayLabel) ||
               /\b(sign out|log out|logout|delete account|unsubscribe)\b/i.test(displayLabel) ||
@@ -1716,6 +1740,8 @@ export async function runPlaywrightAudit(
               kind = "app";
             } else if (
               role === "tab" ||
+              role === "switch" ||
+              el.classList.contains("w-tab-link") ||
               el.hasAttribute("aria-selected") ||
               el.hasAttribute("data-tab") ||
               (el.tagName === "BUTTON" && inTabList)
@@ -1854,21 +1880,21 @@ export async function runPlaywrightAudit(
       nonLegalRoutes.length > 0
         ? nonLegalRoutes
         : allDiscovered.filter((i) => i.kind === "route" && !i.isResume)
-    ).slice(0, isFullAtoZ ? 5 : 2);
+    ).slice(0, isFullAtoZ ? 7 : 2);
     const externalQueue = allDiscovered.filter((i) => i.kind === "external").slice(0, isFullAtoZ ? 5 : 2);
 
-    const maxItems = isFullAtoZ ? 38 : 12;
+    const maxItems = isFullAtoZ ? 45 : 12;
     const orderedQueue: typeof allDiscovered = [
       ...dockAppsPrimary.slice(0, 16),
       ...resumeControls.slice(0, 1),
       ...dockAppsSecondary.slice(0, 4),
-      ...otherApps.slice(0, 5),
-      ...tabs.slice(0, 4),
+      ...otherApps.slice(0, 8),
+      ...tabs.slice(0, 6),
       ...recruiterModes.slice(0, 2),
-      ...otherModes.slice(0, 1),
-      ...functionalButtons.slice(0, 6),
-      ...tabs.slice(4),
-      ...functionalButtons.slice(6),
+      ...otherModes.slice(0, 2),
+      ...functionalButtons.slice(0, 10),
+      ...tabs.slice(6),
+      ...functionalButtons.slice(10),
       ...externalQueue.slice(0, isFullAtoZ ? 5 : 2),
       ...routeQueue,
     ].slice(0, maxItems);
@@ -1896,8 +1922,8 @@ export async function runPlaywrightAudit(
     let downloadedPdfText = "";
     let downloadedPdfUrl = "";
     let resumeModalText = "";
-    const aToZDeadline = Date.now() + (isFullAtoZ ? 50000 : 12000);
-    const maxAtoZScreenshots = isFullAtoZ ? 22 : 6;
+    const aToZDeadline = Date.now() + (isFullAtoZ ? 55000 : 12000);
+    const maxAtoZScreenshots = isFullAtoZ ? 28 : 6;
 
     const installExternalSpy = async () => {
       await page
@@ -1947,6 +1973,7 @@ export async function runPlaywrightAudit(
     let lastScreenshotSig = "";
     const seenWindowSigs = new Set<string>();
     let nestedSubScreensTested = 0;
+    let nestedViewsExplored = 0;
     let capturedProjectShot = false;
     let capturedDeepShot = false;
 
@@ -2689,90 +2716,233 @@ export async function runPlaywrightAudit(
         }),
       });
 
-      // Nested sub-control exploration inside opened tabs/apps (only when no primary apps/modes remain in queue)
-      const hasPendingPrimaryApps = orderedQueue
-        .slice(aToZItems.length, maxItems)
-        .some((q) => q.isDockApp || q.isPrimaryMode || q.kind === "app");
+      // Inline inside-the-view crawl: right while an app/modal/dropdown/tab/sub-page is open, probe up to 2 controls inside it across any UI framework
+      const openedFreshView =
+        afterSnap !== null &&
+        (afterSnap.dialogs > beforeSnap.dialogs ||
+          (afterSnap.openMenus || 0) > (beforeSnap.openMenus || 0) ||
+          afterSnap.closeBtns > beforeSnap.closeBtns ||
+          (Boolean(afterSnap.activeTitle) && afterSnap.activeTitle !== beforeSnap.activeTitle) ||
+          outcome === "opened_view" ||
+          outcome === "switched_state" ||
+          outcome === "navigated");
 
       if (
         isFullAtoZ &&
-        !hasPendingPrimaryApps &&
         responsive &&
-        (item.kind === "app" || item.kind === "tab") &&
-        nestedSubScreensTested < 2 &&
-        Date.now() < aToZDeadline - 3000 &&
+        openedFreshView &&
+        !item.isUtility &&
+        nestedSubScreensTested < 12 &&
+        nestedViewsExplored < 6 &&
+        Date.now() < aToZDeadline - 10000 &&
         sameOriginUrl
       ) {
-        const subControls = await page
-          .evaluate(() => {
-            const scopes = Array.from(
-              document.querySelectorAll('[role="dialog"], dialog[open], [aria-modal="true"], [data-window], [role="tabpanel"]')
+        const subDiscovery = await page
+          .evaluate(({ parentLabel, didNavigate, baseHref }) => {
+            const pWords = parentLabel
+              .toLowerCase()
+              .split(/[^a-z0-9]+/)
+              .filter((w) => w.length >= 3);
+            const scopeCandidates = Array.from(
+              document.querySelectorAll(
+                '.app-window.active, .window.active, [data-window].active, .os-window.active, [role="dialog"], dialog[open], [aria-modal="true"], [data-radix-popper-content-wrapper], [role="menu"], .w-dropdown-list.w--open, details[open], [data-state="open"], [role="tabpanel"]:not([hidden]), .app-window, .window, [data-window], .os-window, [class*="modal" i][class*="open" i], [class*="drawer" i][class*="open" i]'
+              )
             ).filter((d) => {
               const rect = d.getBoundingClientRect();
               const st = window.getComputedStyle(d);
-              return rect.width > 0 && rect.height > 0 && st.display !== "none" && st.visibility !== "hidden";
+              return (
+                rect.width > 80 &&
+                rect.height > 40 &&
+                st.display !== "none" &&
+                st.visibility !== "hidden" &&
+                st.opacity !== "0"
+              );
             });
-            const container = scopes[0];
-            if (!container) return [];
-            const candidates = Array.from(container.querySelectorAll("button, a[href], [role='tab']")) as HTMLElement[];
-            const out: Array<{ idx: number; label: string }> = [];
-            container.querySelectorAll("[data-ss-sub]").forEach((e) => e.removeAttribute("data-ss-sub"));
+
+            scopeCandidates.sort((a, b) => {
+              const scoreEl = (el: Element) => {
+                const st = window.getComputedStyle(el);
+                const z = Math.min(200, Math.max(0, parseInt(st.zIndex || "0", 10) || 0));
+                const isExplicitTop =
+                  el.matches('.app-window.active, .window.active, [data-window].active, .os-window.active, [role="dialog"], dialog[open], [aria-modal="true"], [role="menu"], [data-radix-popper-content-wrapper], .w-dropdown-list.w--open')
+                    ? 500
+                    : 0;
+                const txt = ((el as HTMLElement).innerText || "").slice(0, 180).toLowerCase();
+                const nameMatch = pWords.some((w) => txt.includes(w)) ? 120 : 0;
+                return isExplicitTop + nameMatch + z;
+              };
+              return scoreEl(b) - scoreEl(a);
+            });
+
+            const container =
+              scopeCandidates[0] ||
+              (didNavigate && window.location.href !== baseHref
+                ? document.querySelector("main") || document.body
+                : null);
+            if (!container) return { baselineContainerSig: "", subControls: [] as Array<{ idx: number; label: string; selector: string }> };
+
+            const rawContainerTxt = ((container as HTMLElement).innerText || "").replace(/\s+/g, " ").trim();
+            const baselineContainerSig = `${rawContainerTxt.length}:${rawContainerTxt.slice(0, 180)}::${rawContainerTxt.slice(-180)}`;
+
+            const candidates = Array.from(
+              container.querySelectorAll(
+                'button, [role="tab"], [role="button"], [role="menuitem"], [role="switch"], summary, [data-tab], [aria-controls], a[href]'
+              )
+            ) as HTMLElement[];
+
+            candidates.sort((a, b) => {
+              const aIsLink = a.tagName === "A" && !(a.getAttribute("href") || "").startsWith("#") ? 1 : 0;
+              const bIsLink = b.tagName === "A" && !(b.getAttribute("href") || "").startsWith("#") ? 1 : 0;
+              return aIsLink - bIsLink;
+            });
+
+            document.querySelectorAll("[data-ss-sub]").forEach((e) => e.removeAttribute("data-ss-sub"));
+            const seenSubLabels = new Set<string>();
+            const out: Array<{ idx: number; label: string; selector: string }> = [];
             for (const c of candidates) {
+              if ((c as HTMLButtonElement).disabled) continue;
+              if (
+                c.classList.contains("window-control") ||
+                Boolean(c.closest(".window-controls, .mac-traffic-lights, .ubuntu-window-controls, [data-window-control]"))
+              ) {
+                continue;
+              }
               const r = c.getBoundingClientRect();
               if (r.width < 12 || r.height < 12) continue;
-              const lbl = (c.innerText || c.getAttribute("aria-label") || c.getAttribute("title") || "")
+              const cst = window.getComputedStyle(c);
+              if (cst.display === "none" || cst.visibility === "hidden" || cst.opacity === "0") continue;
+              const ariaSubMeta = `${c.getAttribute("aria-label") || ""} ${c.getAttribute("title") || ""}`.trim();
+              const lbl = (c.innerText || ariaSubMeta)
                 .replace(/\s+/g, " ")
                 .trim()
                 .slice(0, 38);
-              if (!lbl || /^(close|×|x|dismiss|cancel)$/i.test(lbl)) continue;
+              if (
+                !lbl ||
+                /^(close|×|✕|✖|x|dismiss|cancel|minimize|minimise|maximize|maximise|restore|fullscreen|full screen|sign out|log out|logout|–|—|−|-|□|❐|⬜|🗕|🗖|🗗|\+|_)+$/i.test(lbl) ||
+                /\b(close window|minimize|minimise|maximize|maximise|restore window)\b/i.test(`${lbl} ${ariaSubMeta}`) ||
+                lbl.toLowerCase() === parentLabel.toLowerCase()
+              ) {
+                continue;
+              }
+              const hrefVal = (c.getAttribute("href") || "").trim();
+              if (/^(mailto:|tel:|javascript:)/i.test(hrefVal)) continue;
+              if (seenSubLabels.has(lbl.toLowerCase())) continue;
+              seenSubLabels.add(lbl.toLowerCase());
               const idx = out.length;
               c.setAttribute("data-ss-sub", String(idx));
-              out.push({ idx, label: lbl });
+              const cTag = c.tagName.toLowerCase();
+              const sel = c.id
+                ? `${cTag}#${c.id.slice(0, 28)}`
+                : c.getAttribute("aria-label")
+                  ? `${cTag}[aria-label="${c.getAttribute("aria-label")!.slice(0, 24)}"]`
+                  : cTag;
+              out.push({ idx, label: lbl, selector: sel });
               if (out.length >= 2) break;
             }
-            return out;
-          })
-          .catch(() => [] as Array<{ idx: number; label: string }>);
+            return { baselineContainerSig, subControls: out };
+          }, { parentLabel: item.label, didNavigate: afterSnap?.url !== beforeSnap.url, baseHref: normalizedUrl })
+          .catch(() => ({ baselineContainerSig: "", subControls: [] as Array<{ idx: number; label: string; selector: string }> }));
 
-        for (const sub of subControls) {
-          if (Date.now() > aToZDeadline - 1500) break;
+        let exploredAnyForView = false;
+        let prevSubSig = subDiscovery.baselineContainerSig;
+
+        for (const sub of subDiscovery.subControls) {
+          if (Date.now() > aToZDeadline - 4000 || nestedSubScreensTested >= 12) break;
           const subLoc = page.locator(`[data-ss-sub="${sub.idx}"]`).first();
           if (!(await subLoc.isVisible().catch(() => false))) continue;
           const subPreUrl = page.url();
+          const subPreFlags = await page
+            .evaluate((subIdx) => {
+              const el = document.querySelector(`[data-ss-sub="${subIdx}"]`);
+              return {
+                sel: el?.getAttribute("aria-selected") ?? null,
+                exp: el?.getAttribute("aria-expanded") ?? null,
+                st: el?.getAttribute("data-state") ?? null,
+              };
+            }, sub.idx)
+            .catch(() => ({ sel: null, exp: null, st: null }));
           const subT0 = Date.now();
-          await subLoc.click({ timeout: 1400 }).catch(() => {});
-          await page.waitForTimeout(240);
+          await subLoc.click({ timeout: 900, force: true }).catch(() => {});
+          await page.waitForTimeout(160);
           const subPostSnap = await page
-            .evaluate(() => {
+            .evaluate((subIdx) => {
               const txt = (document.body?.innerText || "").replace(/\s+/g, " ").trim();
-              const h = (document.querySelector('[role="dialog"] h2, [role="dialog"] h3, h1, h2') as HTMLElement | null)?.innerText?.trim() || "";
-              return { url: window.location.href, len: txt.length, sig: `${txt.slice(0, 160)}::${txt.slice(-160)}`, h, sample: txt.slice(0, 800) };
-            })
+              const activeBox = document.querySelector(
+                '.app-window.active, .window.active, .window, [role="dialog"], dialog[open], [aria-modal="true"], [data-radix-popper-content-wrapper], [role="menu"], [role="tabpanel"]:not([hidden])'
+              ) as HTMLElement | null;
+              const cTxt = (activeBox?.innerText || txt).replace(/\s+/g, " ").trim();
+              const cSig = `${cTxt.length}:${cTxt.slice(0, 180)}::${cTxt.slice(-180)}`;
+              const h =
+                (
+                  activeBox?.querySelector("h1, h2, h3, .window-title") ||
+                  document.querySelector('[role="dialog"] h2, [role="dialog"] h3, h1, h2')
+                )?.textContent
+                  ?.replace(/\s+/g, " ")
+                  .trim() || "";
+              const subEl = document.querySelector(`[data-ss-sub="${subIdx}"]`);
+              return {
+                url: window.location.href,
+                len: txt.length,
+                sig: `${txt.slice(0, 160)}::${txt.slice(-160)}`,
+                cSig,
+                h,
+                sel: subEl?.getAttribute("aria-selected") ?? null,
+                exp: subEl?.getAttribute("aria-expanded") ?? null,
+                st: subEl?.getAttribute("data-state") ?? null,
+              };
+            }, sub.idx)
             .catch(() => null);
           if (subPostSnap) {
-            const subShotKey = await recordAtoZScreenshot(`sub:${item.label}:${sub.label}:${subPostSnap.sig}`);
-            const subChanged = subPostSnap.url !== subPreUrl || subPostSnap.sig !== afterSnap?.sig;
+            const subShotKey = await recordAtoZScreenshot(
+              `sub:${item.label}:${sub.label}:${subPostSnap.cSig}:${subPostSnap.sig}`
+            );
+            const stateFlipped =
+              subPostSnap.sel !== subPreFlags.sel ||
+              subPostSnap.exp !== subPreFlags.exp ||
+              subPostSnap.st !== subPreFlags.st;
+            const subChanged =
+              subPostSnap.url !== subPreUrl ||
+              subPostSnap.cSig !== prevSubSig ||
+              subPostSnap.sig !== afterSnap?.sig ||
+              stateFlipped;
+            prevSubSig = subPostSnap.cSig;
             aToZItems.push({
               label: sub.label,
               kind: "button",
-              outcome: subPostSnap.url !== subPreUrl ? "navigated" : subChanged ? "opened_view" : "no_op",
-              detail: `Inside "${item.label}": ${subChanged ? subPostSnap.h || "Revealed sub-view content" : "No visible state change"}`,
+              outcome:
+                subPostSnap.url !== subPreUrl
+                  ? "navigated"
+                  : subChanged
+                    ? stateFlipped
+                      ? "switched_state"
+                      : "opened_view"
+                    : "no_op",
+              detail: `Inside "${item.label}": ${
+                subChanged
+                  ? subPostSnap.h || "Revealed inside view / updated state"
+                  : "No visible state change"
+              }`,
               urlAfter: subPostSnap.url !== subPreUrl ? subPostSnap.url : undefined,
               responsive: subChanged,
               latencyMs: Math.max(15, Date.now() - subT0),
               imageKey: subShotKey,
+              beforeImageKey: itemImageKey || "desktop10",
               newHeading: subPostSnap.h?.slice(0, 60) || undefined,
               parentApp: item.label,
+              selector: sub.selector,
             });
             nestedSubScreensTested++;
+            exploredAnyForView = true;
             if (subPostSnap.url !== normalizedUrl) break;
           }
         }
+        if (exploredAnyForView) nestedViewsExplored++;
       }
 
       if (
         afterSnap &&
         (afterSnap.dialogs > beforeSnap.dialogs ||
+          (afterSnap.openMenus || 0) > (beforeSnap.openMenus || 0) ||
           afterSnap.closeBtns > beforeSnap.closeBtns ||
           (Boolean(afterSnap.activeTitle) && afterSnap.activeTitle !== beforeSnap.activeTitle))
       ) {
@@ -2813,6 +2983,10 @@ export async function runPlaywrightAudit(
             .isVisible()
             .catch(() => false);
           escapeClosedModal = !stillOpen;
+        }
+        if ((afterSnap.openMenus || 0) > (beforeSnap.openMenus || 0)) {
+          await page.keyboard.press("Escape").catch(() => {});
+          await page.waitForTimeout(80);
         }
       } else if (responsive && item.isPrimaryMode && afterSnap?.url === beforeSnap.url) {
         // Exit screensaver / Lo-Fi overlay if triggered in-page so later controls remain unblocked

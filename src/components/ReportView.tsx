@@ -454,7 +454,7 @@ export function ReportView({
 
   const [notesState, setNotesState] = useState<DesignNote[]>(report.review.notes);
   const [aToZFilter, setAToZFilter] = useState<
-    "all" | "with_shots" | "app" | "tab" | "button" | "route" | "issues"
+    "all" | "with_shots" | "nested" | "app" | "tab" | "button" | "route" | "issues"
   >("all");
   const [lightboxItem, setLightboxItem] = useState<AtoZElementCheck | null>(null);
 
@@ -3480,6 +3480,10 @@ export function ReportView({
                           key: "with_shots",
                           label: `With Screenshots (${aToZAudit.items.filter((i) => Boolean(i.image)).length})`,
                         },
+                        {
+                          key: "nested",
+                          label: `Inside Views (${aToZAudit.items.filter((i) => Boolean(i.parentApp)).length})`,
+                        },
                         { key: "app", label: `Apps & Folders (${aToZAudit.appsTested})` },
                         { key: "tab", label: `Tabs (${aToZAudit.tabsTested})` },
                         { key: "button", label: `Buttons (${aToZAudit.buttonsTested})` },
@@ -3622,6 +3626,7 @@ export function ReportView({
                     .filter((item) => {
                       if (aToZFilter === "all") return true;
                       if (aToZFilter === "with_shots") return Boolean(item.image);
+                      if (aToZFilter === "nested") return Boolean(item.parentApp);
                       if (aToZFilter === "route") return item.kind === "route" || item.kind === "external";
                       if (aToZFilter === "issues") return !item.responsive || Boolean(item.missingA11yLabel);
                       return item.kind === aToZFilter;
@@ -3718,8 +3723,9 @@ export function ReportView({
                               </div>
 
                               {item.parentApp && (
-                                <div className="font-mono-meta text-[10px] text-[#394982]">
-                                  Nested inside: {item.parentApp}
+                                <div className="inline-flex items-center gap-1 rounded bg-[#eef1f8] px-2 py-0.5 font-mono-meta text-[10px] text-[#394982]">
+                                  <span>↳ Inside:</span>
+                                  <span className="font-medium text-[#141b33]">{item.parentApp}</span>
                                 </div>
                               )}
 
