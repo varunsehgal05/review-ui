@@ -235,6 +235,10 @@ export interface AtoZElementCheck {
   focusVisible?: boolean;
   selector?: string;
   suggestedFix?: string;
+  whatChanged?: string;
+  aiInsight?: string;
+  uxVerdict?: "great" | "needs_polish" | "broken";
+  settleTimeMs?: number;
 }
 
 export interface AtoZAuditSummary {

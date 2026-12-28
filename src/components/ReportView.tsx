@@ -119,6 +119,7 @@ function classifyUxVsUi(note: DesignNote): {
   uxImpact: string;
   uiPolish: string;
   inEasyWords: string;
+  hasIssue: boolean;
 } {
   const hay = `${note.title} ${note.body} ${note.recommendation}`.toLowerCase();
   const touchesNav = /\b(nav|click|flow|button|link|discover|find|project|tab|scroll|menu|focus|keyboard|loading|skip|speed|lcp|mobile)\b/.test(
@@ -127,15 +128,25 @@ function classifyUxVsUi(note: DesignNote): {
   const touchesVisual = /\b(contrast|font|color|space|spacing|align|layout|cls|card|typography|padding|truncate|visual|hero)\b/.test(
     hay
   );
+  const looksHealthy = /\b(scored 9\/9|pass|0 desktop|clean|strong|verified|healthy|accessible)\b/i.test(
+    `${note.body}`
+  ) && !/\b(missing|broken|slow|unlabeled|failed|fix|add|improve)\b/i.test(note.body);
+
+  const easyExplanation = looksHealthy
+    ? `This area already performs well for most visitors — keep the structure intact as you ship updates while applying the optional polish tip below.`
+    : touchesNav
+      ? `Right now visitors or keyboard users can lose momentum here because controls, routes, or proof take extra effort to reach. Streamlining this shortens time-to-value.`
+      : `First-time visitors scan quickly for clarity, trust, and contrast. Tightening this makes the value and primary next step obvious in under 3 seconds.`;
 
   return {
-    inEasyWords: `${note.title}: ${(note.body.split(".")[0] || note.body).trim()}. Fix this by: ${note.recommendation}`,
+    hasIssue: !looksHealthy,
+    inEasyWords: easyExplanation,
     uxImpact: touchesNav
-      ? "UX (How it feels & works): Affects how quickly visitors find information, click controls, or move through tasks without confusion."
-      : "UX (User journey): Helps visitors understand your value proposition and next step within the first few seconds.",
+      ? "Faster task completion, clearer navigation flow, and fewer dead-end clicks across desktop & keyboard."
+      : "Visitors grasp what you offer and where to click within the first few seconds.",
     uiPolish: touchesVisual
-      ? "UI (How it looks): Improves readability, spacing, visual hierarchy, color contrast, or card alignment across screen sizes."
-      : "UI (Interface clarity): Keeps key labels, buttons, and visual states unmistakably recognizable at a glance.",
+      ? "Stronger typography hierarchy, cleaner card spacing, and higher contrast across screen sizes."
+      : "Labels, active states, and call-to-action affordances stand out unambiguously at a glance.",
   };
 }
 
@@ -469,6 +480,7 @@ export function ReportView({
     return () => window.removeEventListener("keydown", onKey);
   }, [lightboxItem]);
   const [activeNoteIndex, setActiveNoteIndex] = useState<number>(0);
+  const [noteDetailTab, setNoteDetailTab] = useState<"summary" | "easy" | "code" | "discuss">("summary");
   const [stageMode, setStageMode] = useState<"screenshot" | "mobile" | "full" | "live">(
     "screenshot"
   );
@@ -734,6 +746,7 @@ export function ReportView({
   function jumpToNote(noteIdx: number) {
     const clamped = Math.max(0, Math.min(notesState.length - 1, noteIdx));
     setActiveNoteIndex(clamped);
+    setNoteDetailTab("summary");
     setStageMode("screenshot");
     window.history.replaceState(null, "", "#review");
     const reviewEl = document.getElementById("review");
@@ -2091,6 +2104,64 @@ export function ReportView({
             <p className="font-mono-meta text-[12px] text-[#4a5572]">
               {report.review.keyboardNote}
             </p>
+
+            {/* At-a-Glance Priority Showcase Strip */}
+            {(() => {
+              const strongItems = report.review.tasks
+                .filter((t) => (t.desktopGrade ?? 0) >= 2 || (t.mobileGrade ?? 0) >= 2)
+                .slice(0, 3);
+              const fixItems = notesState.slice(0, 3);
+              return (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+                  <div className="rounded-[14px] border border-[#b9decb] bg-[#eef7f3]/70 p-4 space-y-2">
+                    <div className="font-mono-meta text-[10px] uppercase tracking-wider text-[#245c4b] font-semibold">
+                      Top Wins Working Well ({strongItems.length})
+                    </div>
+                    {strongItems.length > 0 ? (
+                      <ul className="space-y-1.5 text-[13px] text-[#141b33]">
+                        {strongItems.map((t) => (
+                          <li key={t.task} className="flex items-start gap-2">
+                            <span className="text-[#245c4b] font-bold shrink-0">✓</span>
+                            <span>
+                              <strong>{t.task}:</strong>{" "}
+                              <span className="text-[#333d58]">{t.desktopNote}</span>
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-[13px] text-[#4a5572]">
+                        Core fundamentals are ready to elevate — start with the top fixes on the right.
+                      </p>
+                    )}
+                  </div>
+                  <div className="rounded-[14px] border border-[#f0d890] bg-[#fef9eb] p-4 space-y-2">
+                    <div className="font-mono-meta text-[10px] uppercase tracking-wider text-[#8a5612] font-semibold">
+                      Highest-Impact Next Fixes ({fixItems.length})
+                    </div>
+                    <ul className="space-y-1.5 text-[13px] text-[#141b33]">
+                      {fixItems.map((fn, fIdx) => (
+                        <li key={fn.index} className="flex items-start justify-between gap-2">
+                          <span className="flex items-start gap-2 min-w-0">
+                            <span className="font-mono-meta text-[11px] font-semibold text-[#8a5612] shrink-0">
+                              {fn.index}
+                            </span>
+                            <span className="truncate font-medium">{fn.title}</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => jumpToNote(fIdx)}
+                            className="shrink-0 rounded-full border border-[#d4be7a] bg-white px-2.5 py-0.5 font-mono-meta text-[10px] text-[#141b33] hover:bg-[#141b33] hover:text-[#f5d565] cursor-pointer transition-colors"
+                          >
+                            Inspect →
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
 
           <div className="space-y-8 pt-6 border-t border-[#d4d8e4]">
@@ -2175,8 +2246,8 @@ export function ReportView({
               </div>
             )}
 
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
-              <div className="lg:col-span-7 min-w-0 space-y-3">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start relative">
+              <div className="lg:col-span-7 lg:sticky lg:top-[84px] lg:self-start min-w-0 space-y-3">
                 {stageMode === "screenshot" ? (
                   <>
                     <div className="relative rounded-[14px] border border-[#cbd0de] bg-[#fffefa] overflow-hidden shadow-sm">
@@ -2205,9 +2276,34 @@ export function ReportView({
                           ))}
                     </div>
 
-                    <div className="flex items-center justify-between gap-3 font-mono-meta text-[12px] text-[#4a5572]">
-                      <span>{activeNote.figureLabel}</span>
-                      <div className="no-print flex items-center gap-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-mono-meta text-[12px] text-[#4a5572]">
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-[#141b33]">{activeNote.figureLabel}</span>
+                        <span>· Note {activeNote.index} of {String(notesState.length).padStart(2, "0")}</span>
+                      </div>
+                      <div className="no-print flex items-center gap-2 sm:gap-3">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveNoteIndex((i) => Math.max(0, i - 1));
+                            setNoteDetailTab("summary");
+                          }}
+                          disabled={activeNoteIndex === 0}
+                          className="rounded-full border border-[#cbd0de] bg-[#fffefa] px-2.5 py-0.5 text-[11px] text-[#141b33] hover:bg-[#eef1f8] disabled:opacity-40 cursor-pointer"
+                        >
+                          ← Prev
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveNoteIndex((i) => Math.min(notesState.length - 1, i + 1));
+                            setNoteDetailTab("summary");
+                          }}
+                          disabled={activeNoteIndex >= notesState.length - 1}
+                          className="rounded-full border border-[#cbd0de] bg-[#fffefa] px-2.5 py-0.5 text-[11px] text-[#141b33] hover:bg-[#eef1f8] disabled:opacity-40 cursor-pointer"
+                        >
+                          Next →
+                        </button>
                         <button
                           type="button"
                           onClick={() => setShowPins((v) => !v)}
@@ -2220,9 +2316,34 @@ export function ReportView({
                           onClick={() => dialogRef.current?.showModal()}
                           className="text-[#141b33] underline underline-offset-4 cursor-pointer"
                         >
-                          Enlarge image ⤢
+                          Enlarge ⤢
                         </button>
                       </div>
+                    </div>
+
+                    {/* Quick Note Switcher Pills below Screenshot */}
+                    <div className="no-print flex flex-wrap items-center gap-1.5 pt-1">
+                      {notesState.map((n, nIdx) => (
+                        <button
+                          key={n.index}
+                          type="button"
+                          onClick={() => {
+                            setActiveNoteIndex(nIdx);
+                            setNoteDetailTab("summary");
+                            setStageMode("screenshot");
+                          }}
+                          title={n.title}
+                          className={`rounded-full px-2.5 py-0.5 font-mono-meta text-[11px] border cursor-pointer transition-colors ${
+                            nIdx === activeNoteIndex
+                              ? "bg-[#141b33] text-[#f5d565] border-[#141b33] font-semibold"
+                              : n.resolved
+                                ? "bg-[#e3f2ec] text-[#245c4b] border-[#b7dccd]"
+                                : "bg-[#fffefa] text-[#4a5572] border-[#cbd0de] hover:bg-[#eef1f8]"
+                          }`}
+                        >
+                          {n.index}
+                        </button>
+                      ))}
                     </div>
                   </>
                 ) : stageMode === "mobile" ? (
@@ -2443,16 +2564,17 @@ export function ReportView({
                         aria-expanded={isOpen}
                         onClick={() => {
                           setActiveNoteIndex(idx);
+                          setNoteDetailTab("summary");
                           setStageMode("screenshot");
                         }}
-                        className="w-full py-4 text-left flex items-baseline justify-between gap-4 cursor-pointer group"
+                        className="w-full py-3.5 text-left flex items-baseline justify-between gap-4 cursor-pointer group"
                       >
                         <div className="flex items-baseline gap-3 min-w-0">
                           <span className="font-mono-meta text-[12px] text-[#394982]">
                             {note.index}
                           </span>
                           <span
-                            className={`font-editorial text-[22px] transition-colors ${
+                            className={`font-editorial text-[21px] transition-colors ${
                               note.resolved
                                 ? "line-through text-[#6d7690]"
                                 : isOpen
@@ -2476,19 +2598,102 @@ export function ReportView({
                         </span>
                       </button>
 
-                      {isOpen && (
-                        <div className="pb-5 pl-7 space-y-4 text-[15px] leading-[1.6] text-[#4a5572]">
-                          <p>{note.body}</p>
-                          <p className="text-[#141b33]">
-                            <strong>Recommendation:</strong> {note.recommendation}
-                          </p>
+                      {isOpen && (() => {
+                        const plain = classifyUxVsUi(note);
+                        const hasCodeOrRewrite = Boolean(note.codeFix || note.rewriteBefore || note.rewriteAfter);
+                        const currentTab =
+                          noteDetailTab === "code" && !hasCodeOrRewrite
+                            ? "summary"
+                            : noteDetailTab;
+                        return (
+                          <div className="pb-5 pl-6 space-y-3 text-[14px] leading-[1.55] text-[#4a5572]">
+                            {/* Compact Segmented Sub-Tabs — avoids long repetitive text walls */}
+                            <div className="no-print flex flex-wrap items-center justify-between gap-2">
+                              <div className="inline-flex flex-wrap rounded-full border border-[#dce1ee] bg-[#faf9f4] p-0.5 gap-0.5 font-mono-meta text-[10.5px]">
+                                <button
+                                  type="button"
+                                  onClick={() => setNoteDetailTab("summary")}
+                                  className={`rounded-full px-2.5 py-1 cursor-pointer transition-colors ${
+                                    currentTab === "summary"
+                                      ? "bg-[#141b33] text-[#f5d565] font-medium"
+                                      : "text-[#4a5572] hover:text-[#141b33]"
+                                  }`}
+                                >
+                                  Summary
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setNoteDetailTab("easy")}
+                                  className={`rounded-full px-2.5 py-1 cursor-pointer transition-colors ${
+                                    currentTab === "easy"
+                                      ? "bg-[#141b33] text-[#f5d565] font-medium"
+                                      : "text-[#4a5572] hover:text-[#141b33]"
+                                  }`}
+                                >
+                                  In Easy Words
+                                </button>
+                                {hasCodeOrRewrite && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setNoteDetailTab("code")}
+                                    className={`rounded-full px-2.5 py-1 cursor-pointer transition-colors ${
+                                      currentTab === "code"
+                                        ? "bg-[#141b33] text-[#f5d565] font-medium"
+                                        : "text-[#4a5572] hover:text-[#141b33]"
+                                    }`}
+                                  >
+                                    Code Fix
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setNoteDetailTab("discuss")}
+                                  className={`rounded-full px-2.5 py-1 cursor-pointer transition-colors ${
+                                    currentTab === "discuss"
+                                      ? "bg-[#141b33] text-[#f5d565] font-medium"
+                                      : "text-[#4a5572] hover:text-[#141b33]"
+                                  }`}
+                                >
+                                  Discuss ({noteComments.length})
+                                </button>
+                              </div>
 
-                          {(() => {
-                            const plain = classifyUxVsUi(note);
-                            return (
-                              <div className="rounded-[12px] border border-[#dce1ee] bg-[#faf9f4] p-3.5 space-y-2 text-[12px]">
-                                <div className="font-mono-meta text-[10px] uppercase tracking-wider text-[#394982] font-semibold">
-                                  IN EASY WORDS · WHAT&apos;S WRONG &amp; UX/UI BREAKDOWN
+                              <button
+                                type="button"
+                                onClick={() => dialogRef.current?.showModal()}
+                                className="lg:hidden rounded-full border border-[#cbd0de] bg-[#eef1f8] px-2.5 py-1 font-mono-meta text-[10px] text-[#394982] cursor-pointer"
+                              >
+                                View Figure ⤢
+                              </button>
+                            </div>
+
+                            {currentTab === "summary" && (
+                              <div className="space-y-3">
+                                <p className="text-[#4a5572]">{note.body}</p>
+                                <div className="rounded-[10px] border border-[#dce1ee] bg-[#fffefa] px-3.5 py-2.5 text-[#141b33] text-[13.5px]">
+                                  <span className="font-mono-meta text-[10px] uppercase tracking-wider text-[#394982] font-semibold block mb-0.5">
+                                    Actionable Fix
+                                  </span>
+                                  {note.recommendation}
+                                </div>
+                              </div>
+                            )}
+
+                            {currentTab === "easy" && (
+                              <div className="rounded-[12px] border border-[#dce1ee] bg-[#faf9f4] p-3.5 space-y-2.5 text-[12.5px]">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-mono-meta text-[10px] uppercase tracking-wider text-[#394982] font-semibold">
+                                    PLAIN-ENGLISH EXPLANATION
+                                  </span>
+                                  <span
+                                    className={`rounded-full px-2 py-0.5 font-mono-meta text-[9.5px] uppercase font-semibold ${
+                                      plain.hasIssue
+                                        ? "bg-[#fef4d6] text-[#8a5612]"
+                                        : "bg-[#e3f2ec] text-[#245c4b]"
+                                    }`}
+                                  >
+                                    {plain.hasIssue ? "Improve" : "Healthy"}
+                                  </span>
                                 </div>
                                 <p className="text-[#141b33] leading-[1.5]">
                                   {plain.inEasyWords}
@@ -2496,141 +2701,146 @@ export function ReportView({
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
                                   <div className="rounded-[8px] border border-[#e5e8f1] bg-white px-2.5 py-2 text-[#4a5572]">
                                     <strong className="text-[#141b33]">UX:</strong>{" "}
-                                    {plain.uxImpact.replace(/^UX \([^)]+\):\s*/i, "")}
+                                    {plain.uxImpact}
                                   </div>
                                   <div className="rounded-[8px] border border-[#e5e8f1] bg-white px-2.5 py-2 text-[#4a5572]">
                                     <strong className="text-[#141b33]">UI:</strong>{" "}
-                                    {plain.uiPolish.replace(/^UI \([^)]+\):\s*/i, "")}
+                                    {plain.uiPolish}
                                   </div>
                                 </div>
-                              </div>
-                            );
-                          })()}
-
-                          {(note.rewriteBefore || note.rewriteAfter) && (
-                            <div className="rounded-[10px] border border-[#cbd0de] bg-[#fffefa] p-3.5 space-y-2 text-[13px]">
-                              <div className="font-eyebrow text-[#394982]">
-                                BEFORE → SUGGESTED REWRITE
-                              </div>
-                              {note.rewriteBefore && (
-                                <div className="text-[#963c29] line-through">
-                                  {note.rewriteBefore}
-                                </div>
-                              )}
-                              {note.rewriteAfter && (
-                                <div className="font-medium text-[#245c4b]">
-                                  {note.rewriteAfter}
-                                </div>
-                              )}
-                            </div>
-                          )}
-
-                          {note.codeFix && (
-                            <div className="rounded-[10px] border border-[#cbd0de] bg-[#141b33] text-[#faf9f4] p-3.5 space-y-2">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-eyebrow text-[#f5d565]">
-                                  SUGGESTED CODE / ARIA FIX
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    navigator.clipboard
-                                      .writeText(note.codeFix || "")
-                                      .catch(() => {});
-                                    setCopiedFixIdx(note.index);
-                                    setTimeout(() => setCopiedFixIdx(null), 2000);
-                                  }}
-                                  className="no-print rounded-full border border-[#3a4773] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#f5d565] cursor-pointer"
-                                >
-                                  {copiedFixIdx === note.index ? "Copied ✓" : "Copy fix"}
-                                </button>
-                              </div>
-                              <pre className="whitespace-pre-wrap font-mono-meta text-[12px] text-[#e8ecf5] overflow-x-auto">
-                                {note.codeFix}
-                              </pre>
-                            </div>
-                          )}
-
-                          {/* Resolution & Discussion */}
-                          <div className="no-print pt-3 border-t border-[#e5e8f1] space-y-3">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="font-mono-meta text-[11px] uppercase tracking-wider text-[#394982]">
-                                Discussion ({noteComments.length})
-                              </span>
-                              {!report.isPublicSample && userEmail && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void handleToggleResolve(
-                                      note.index,
-                                      Boolean(note.resolved)
-                                    )
-                                  }
-                                  className={`rounded-full px-3 py-1 font-mono-meta text-[11px] border cursor-pointer ${
-                                    note.resolved
-                                      ? "bg-[#e3f2ec] text-[#245c4b] border-[#b7dccd]"
-                                      : "bg-[#faf9f4] text-[#4a5572] border-[#cbd0de] hover:text-[#141b33]"
-                                  }`}
-                                >
-                                  {note.resolved ? "Resolved ✓" : "Mark resolved"}
-                                </button>
-                              )}
-                            </div>
-
-                            {noteComments.length > 0 && (
-                              <div className="space-y-2">
-                                {noteComments.map((c) => (
-                                  <div
-                                    key={c.id}
-                                    className="rounded-[10px] bg-[#eef1f8] px-3.5 py-2.5 text-[13px]"
-                                  >
-                                    <div className="font-mono-meta text-[11px] text-[#394982]">
-                                      {c.authorName} · {c.authorEmail}
-                                    </div>
-                                    <p className="text-[#141b33] mt-0.5">{c.body}</p>
-                                  </div>
-                                ))}
                               </div>
                             )}
 
-                            {userEmail ? (
-                              <div className="flex flex-col sm:flex-row gap-2">
-                                <input
-                                  type="text"
-                                  value={commentInput[note.index] || ""}
-                                  onChange={(e) =>
-                                    setCommentInput((prev) => ({
-                                      ...prev,
-                                      [note.index]: e.target.value,
-                                    }))
-                                  }
-                                  placeholder="Add feedback or reply..."
-                                  className="flex-1 rounded-[10px] border border-[#cbd0de] bg-[#fffefa] px-3 py-2 sm:py-1.5 text-[13px] text-[#141b33]"
-                                />
-                                <button
-                                  type="button"
-                                  disabled={
-                                    commentBusy ||
-                                    !(commentInput[note.index] || "").trim()
-                                  }
-                                  onClick={() => void handleAddComment(note.index)}
-                                  className="btn-interactive inline-flex items-center justify-center gap-1.5 rounded-full bg-[#141b33] text-[#f5d565] px-4 py-2 sm:py-1.5 text-[12px] font-medium cursor-pointer disabled:opacity-50"
-                                >
-                                  {commentBusy && <ButtonSpinner className="w-3 h-3" />}
-                                  <span>{commentBusy ? "Posting…" : "Post"}</span>
-                                </button>
+                            {currentTab === "code" && hasCodeOrRewrite && (
+                              <div className="space-y-3">
+                                {(note.rewriteBefore || note.rewriteAfter) && (
+                                  <div className="rounded-[10px] border border-[#cbd0de] bg-[#fffefa] p-3.5 space-y-2 text-[13px]">
+                                    <div className="font-eyebrow text-[#394982]">
+                                      BEFORE → SUGGESTED REWRITE
+                                    </div>
+                                    {note.rewriteBefore && (
+                                      <div className="text-[#963c29] line-through">
+                                        {note.rewriteBefore}
+                                      </div>
+                                    )}
+                                    {note.rewriteAfter && (
+                                      <div className="font-medium text-[#245c4b]">
+                                        {note.rewriteAfter}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+
+                                {note.codeFix && (
+                                  <div className="rounded-[10px] border border-[#cbd0de] bg-[#141b33] text-[#faf9f4] p-3.5 space-y-2">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="font-eyebrow text-[#f5d565]">
+                                        SUGGESTED CODE / ARIA FIX
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          navigator.clipboard
+                                            .writeText(note.codeFix || "")
+                                            .catch(() => {});
+                                          setCopiedFixIdx(note.index);
+                                          setTimeout(() => setCopiedFixIdx(null), 2000);
+                                        }}
+                                        className="no-print rounded-full border border-[#3a4773] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#f5d565] cursor-pointer"
+                                      >
+                                        {copiedFixIdx === note.index ? "Copied ✓" : "Copy fix"}
+                                      </button>
+                                    </div>
+                                    <pre className="whitespace-pre-wrap font-mono-meta text-[12px] text-[#e8ecf5] overflow-x-auto">
+                                      {note.codeFix}
+                                    </pre>
+                                  </div>
+                                )}
                               </div>
-                            ) : (
-                              <Link
-                                href={`/submit?callbackUrl=${encodeURIComponent(`/r/${report.slug}`)}`}
-                                className="inline-block font-mono-meta text-[11px] text-[#394982] underline underline-offset-4"
-                              >
-                                Sign in to comment on this note ↗
-                              </Link>
+                            )}
+
+                            {currentTab === "discuss" && (
+                              <div className="no-print space-y-3 pt-1">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-mono-meta text-[11px] uppercase tracking-wider text-[#394982]">
+                                    Discussion ({noteComments.length})
+                                  </span>
+                                  {!report.isPublicSample && userEmail && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void handleToggleResolve(
+                                          note.index,
+                                          Boolean(note.resolved)
+                                        )
+                                      }
+                                      className={`rounded-full px-3 py-1 font-mono-meta text-[11px] border cursor-pointer ${
+                                        note.resolved
+                                          ? "bg-[#e3f2ec] text-[#245c4b] border-[#b7dccd]"
+                                          : "bg-[#faf9f4] text-[#4a5572] border-[#cbd0de] hover:text-[#141b33]"
+                                      }`}
+                                    >
+                                      {note.resolved ? "Resolved ✓" : "Mark resolved"}
+                                    </button>
+                                  )}
+                                </div>
+
+                                {noteComments.length > 0 && (
+                                  <div className="space-y-2">
+                                    {noteComments.map((c) => (
+                                      <div
+                                        key={c.id}
+                                        className="rounded-[10px] bg-[#eef1f8] px-3.5 py-2.5 text-[13px]"
+                                      >
+                                        <div className="font-mono-meta text-[11px] text-[#394982]">
+                                          {c.authorName} · {c.authorEmail}
+                                        </div>
+                                        <p className="text-[#141b33] mt-0.5">{c.body}</p>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {userEmail ? (
+                                  <div className="flex flex-col sm:flex-row gap-2">
+                                    <input
+                                      type="text"
+                                      value={commentInput[note.index] || ""}
+                                      onChange={(e) =>
+                                        setCommentInput((prev) => ({
+                                          ...prev,
+                                          [note.index]: e.target.value,
+                                        }))
+                                      }
+                                      placeholder="Add feedback or reply..."
+                                      className="flex-1 rounded-[10px] border border-[#cbd0de] bg-[#fffefa] px-3 py-2 sm:py-1.5 text-[13px] text-[#141b33]"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={
+                                        commentBusy ||
+                                        !(commentInput[note.index] || "").trim()
+                                      }
+                                      onClick={() => void handleAddComment(note.index)}
+                                      className="btn-interactive inline-flex items-center justify-center gap-1.5 rounded-full bg-[#141b33] text-[#f5d565] px-4 py-2 sm:py-1.5 text-[12px] font-medium cursor-pointer disabled:opacity-50"
+                                    >
+                                      {commentBusy && <ButtonSpinner className="w-3 h-3" />}
+                                      <span>{commentBusy ? "Posting…" : "Post"}</span>
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <Link
+                                    href={`/submit?callbackUrl=${encodeURIComponent(`/r/${report.slug}`)}`}
+                                    className="inline-block font-mono-meta text-[11px] text-[#394982] underline underline-offset-4"
+                                  >
+                                    Sign in to comment on this note ↗
+                                  </Link>
+                                )}
+                              </div>
                             )}
                           </div>
-                        </div>
-                      )}
+                        );
+                      })()}
                     </div>
                   );
                 })}
@@ -3773,9 +3983,30 @@ export function ReportView({
                                 </div>
                               )}
 
-                              <p className="text-[12px] leading-[1.45] text-[#4a5572]">
-                                {item.detail}
+                              <p className="text-[12.5px] leading-[1.48] text-[#141b33] font-medium">
+                                {item.whatChanged || item.detail}
                               </p>
+
+                              {item.aiInsight && (
+                                <div
+                                  className={`rounded-[9px] border px-2.5 py-2 text-[11.5px] leading-[1.45] ${
+                                    item.uxVerdict === "broken"
+                                      ? "bg-[#fce8e6]/60 border-[#e6beb7] text-[#7a281c]"
+                                      : item.uxVerdict === "needs_polish"
+                                        ? "bg-[#fef9eb] border-[#f0d890] text-[#6d460e]"
+                                        : "bg-[#eef7f3]/70 border-[#b9decb] text-[#1e4a3d]"
+                                  }`}
+                                >
+                                  <span className="font-mono-meta text-[9.5px] uppercase tracking-wider font-semibold mr-1.5">
+                                    {item.uxVerdict === "broken"
+                                      ? "AI AUDIT · FIX"
+                                      : item.uxVerdict === "needs_polish"
+                                        ? "AI AUDIT · POLISH"
+                                        : "AI AUDIT · GOOD"}
+                                  </span>
+                                  <span>{item.aiInsight}</span>
+                                </div>
+                              )}
                             </div>
 
                             <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[#eceef5] font-mono-meta text-[10px] text-[#4a5572]">
@@ -3968,12 +4199,22 @@ export function ReportView({
                           </div>
                         )}
                       </div>
-                      <div className="px-5 py-3 text-[13px] text-[#4a5572] flex flex-wrap items-center justify-between gap-2 bg-[#faf9f4] border-t border-[#e5e8f1]">
-                        <span>{lightboxItem.detail}</span>
-                        <span className="font-mono-meta text-[11px]">
-                          {lightboxItem.latencyMs ? `${lightboxItem.latencyMs}ms · ` : ""}
-                          {lightboxItem.outcome}
-                        </span>
+                      <div className="px-5 py-3 text-[13px] text-[#4a5572] space-y-1.5 bg-[#faf9f4] border-t border-[#e5e8f1]">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[#141b33] font-medium">
+                            {lightboxItem.whatChanged || lightboxItem.detail}
+                          </span>
+                          <span className="font-mono-meta text-[11px]">
+                            {lightboxItem.settleTimeMs ? `Settle ${lightboxItem.settleTimeMs}ms · ` : ""}
+                            {lightboxItem.latencyMs ? `${lightboxItem.latencyMs}ms · ` : ""}
+                            {lightboxItem.outcome}
+                          </span>
+                        </div>
+                        {lightboxItem.aiInsight && (
+                          <div className="text-[12px] text-[#394982]">
+                            <strong>AI Insight:</strong> {lightboxItem.aiInsight}
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>

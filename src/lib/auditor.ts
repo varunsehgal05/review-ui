@@ -1676,8 +1676,7 @@ export async function runPlaywrightAudit(
             if (
               st.visibility === "hidden" ||
               st.display === "none" ||
-              st.pointerEvents === "none" ||
-              (!isDockOrMenu && st.opacity === "0") ||
+              (!isDockOrMenu && (st.pointerEvents === "none" || st.opacity === "0")) ||
               st.clip === "rect(0px, 0px, 0px, 0px)"
             ) {
               continue;
@@ -1690,8 +1689,7 @@ export async function runPlaywrightAudit(
               if (
                 ast.display === "none" ||
                 ast.visibility === "hidden" ||
-                ast.pointerEvents === "none" ||
-                (!isDockOrMenu && parseFloat(ast.opacity || "1") === 0)
+                (!isDockOrMenu && (ast.pointerEvents === "none" || parseFloat(ast.opacity || "1") === 0))
               ) {
                 hiddenAncestor = true;
                 break;
@@ -1937,20 +1935,20 @@ export async function runPlaywrightAudit(
       })
       .slice(0, isFullAtoZ ? 5 : 2);
 
-    const maxItems = isFullAtoZ ? 45 : 12;
+    const maxItems = isFullAtoZ ? 55 : 12;
     const orderedQueue: typeof allDiscovered = [
-      ...dockAppsPrimary.slice(0, 16),
+      ...dockAppsPrimary.slice(0, 18),
       ...resumeControls.slice(0, 1),
       ...dockAppsSecondary.slice(0, 4),
-      ...otherApps.slice(0, 8),
-      ...tabs.slice(0, 6),
-      ...recruiterModes.slice(0, 2),
-      ...otherModes.slice(0, 2),
-      ...functionalButtons.slice(0, 8),
+      ...otherApps.slice(0, 12),
+      ...tabs.slice(0, 10),
+      ...functionalButtons.slice(0, 12),
+      ...tabs.slice(10),
+      ...functionalButtons.slice(12),
       ...routeQueue,
       ...externalQueue.slice(0, isFullAtoZ ? 4 : 2),
-      ...tabs.slice(6),
-      ...functionalButtons.slice(8),
+      ...recruiterModes.slice(0, 2),
+      ...otherModes.slice(0, 2),
     ].slice(0, maxItems);
 
     const aToZItems: AtoZElementCheck[] = [];
@@ -3430,6 +3428,11 @@ export async function runPlaywrightAudit(
         .catch(() => false);
       if (page.url() !== normalizedUrl) {
         await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 6500 }).catch(() => {});
+        const phaseCSkip = page.locator("button, a").filter({ hasText: /^skip\b/i }).first();
+        if (await phaseCSkip.isVisible().catch(() => false)) {
+          await phaseCSkip.click({ force: true, timeout: 1000 }).catch(() => {});
+          await page.waitForTimeout(350);
+        }
         for (let wp = 0; wp < 8; wp++) {
           await page.waitForTimeout(320);
           const cur = await readLoadingState();

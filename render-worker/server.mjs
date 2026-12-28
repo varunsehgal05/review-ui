@@ -220,6 +220,85 @@ function buildButtonSuggestedFix(params) {
   return snippets.length > 0 ? snippets.join("\n\n") : undefined;
 }
 
+function buildAtoZCardIntelligence({
+  label,
+  kind,
+  outcome,
+  afterTitle,
+  newHeading,
+  textDelta,
+  urlAfter,
+  hitboxPx,
+  hoverFeedback,
+  focusVisible,
+  missingA11yLabel,
+  settleTimeMs,
+  sawLoaderFlash,
+  parentApp,
+  subControlsCount,
+  linksCount,
+  activeSnippet,
+}) {
+  const issues = [];
+  if (outcome === "error") issues.push("control threw an error or timed out");
+  else if (outcome === "no_op") issues.push("clicking caused zero DOM, route, or dialog change");
+  if (sawLoaderFlash) issues.push("showed a temporary loading curtain before content appeared");
+  if (hitboxPx && (hitboxPx.width < 44 || hitboxPx.height < 44)) {
+    issues.push(`small click target (${hitboxPx.width}×${hitboxPx.height}px < 44px)`);
+  }
+  if (hoverFeedback === false) issues.push("no visual hover feedback");
+  if (focusVisible === false) issues.push("no keyboard focus ring");
+  if (missingA11yLabel) issues.push("missing accessible aria-label");
+
+  let whatChanged = "";
+  const titleLabel = afterTitle || newHeading || label;
+  if (outcome === "error") {
+    whatChanged = `Clicking "${label}" failed to trigger a clean response or threw an error.`;
+  } else if (outcome === "no_op") {
+    whatChanged = `Clicked "${label}" (${kind}), but visible page text, URL, and dialog state remained unchanged.`;
+  } else if (outcome === "external_tab") {
+    whatChanged = `Verified external destination for "${label}" → ${urlAfter || "new tab"}.`;
+  } else if (urlAfter) {
+    whatChanged = `Navigated to ${urlAfter}${newHeading ? ` ("${newHeading}")` : ""} and mounted interactive content${settleTimeMs ? ` in ${settleTimeMs}ms` : ""}.`;
+  } else if (parentApp) {
+    const snippetBit = activeSnippet ? ` Preview: "${activeSnippet.slice(0, 90)}${activeSnippet.length > 90 ? "…" : ""}"` : "";
+    whatChanged = `Switched/triggered "${label}" inside ${parentApp}${afterTitle && afterTitle !== parentApp ? ` → ${afterTitle}` : ""}.${snippetBit}`;
+  } else if (outcome === "opened_view") {
+    const parts = [`Opened "${titleLabel}" view`];
+    if (subControlsCount > 0) parts.push(`exposing ${subControlsCount} interactive control(s)`);
+    if (linksCount > 0) parts.push(`${linksCount} link(s)`);
+    if (textDelta > 20) parts.push(`+${textDelta} chars`);
+    whatChanged = `${parts.join(", ")}${settleTimeMs ? ` (settled in ${settleTimeMs}ms)` : ""}.`;
+  } else {
+    const parts = [`Updated "${titleLabel}" state`];
+    if (textDelta > 20) parts.push(`revealed +${textDelta} chars`);
+    if (subControlsCount > 0) parts.push(`${subControlsCount} active controls`);
+    whatChanged = `${parts.join(" · ")}.`;
+  }
+
+  let uxVerdict = "great";
+  if (outcome === "error" || outcome === "no_op") {
+    uxVerdict = "broken";
+  } else if (issues.length > 0) {
+    uxVerdict = "needs_polish";
+  }
+
+  let aiInsight = "";
+  if (outcome === "error") {
+    aiInsight = `Needs immediate fix: "${label}" did not open cleanly. Check z-index overlays, disabled states, or JS exceptions on click.`;
+  } else if (outcome === "no_op") {
+    aiInsight = `Dead control: Visitors expect "${label}" to navigate, filter, or open a modal — wire an interactive handler or remove it.`;
+  } else if (sawLoaderFlash) {
+    aiInsight = `Lazy-load pause (${settleTimeMs}ms): Rendered a loading state before content mounted. Show an instant skeleton or preload data so it feels instantaneous.${issues.length > 1 ? ` Also: ${issues.slice(1).join("; ")}.` : ""}`;
+  } else if (issues.length > 0) {
+    aiInsight = `Works functionally, but polish needed: ${issues.join("; ")}.`;
+  } else {
+    aiInsight = `Smooth & responsive: Worked cleanly${settleTimeMs ? ` (${settleTimeMs}ms settle)` : ""} with proper feedback and readable structure.`;
+  }
+
+  return { whatChanged, aiInsight, uxVerdict };
+}
+
 function isBrokenExternalResponse(linkUrl, status, cfMitigated) {
   if (status < 400) return false;
   if (status === 999 || status === 429) return false;
@@ -1649,7 +1728,7 @@ async function runHeadlessAudit({
 
     let hasSkipOrOverlay = false;
     let skipButtonText;
-    const skipBtn = page.locator("button, a").filter({ hasText: /^(skip|skip intro|enter|continue|accept|close|got it)$/i }).first();
+    const skipBtn = page.locator("button, a").filter({ hasText: /^(skip(?:\s+(?:intro|rebuild|boot|animation))?(?:\s*\([^)]+\))?\s*[⏭→]*|enter|continue|accept|close|got it)$/i }).first();
     if (await skipBtn.isVisible().catch(() => false)) {
       hasSkipOrOverlay = true;
       skipButtonText = ((await skipBtn.textContent()) || "Skip").trim();
@@ -1787,8 +1866,7 @@ async function runHeadlessAudit({
             if (
               st.visibility === "hidden" ||
               st.display === "none" ||
-              st.pointerEvents === "none" ||
-              (!isDockOrMenu && st.opacity === "0") ||
+              (!isDockOrMenu && (st.pointerEvents === "none" || st.opacity === "0")) ||
               st.clip === "rect(0px, 0px, 0px, 0px)"
             ) {
               continue;
@@ -1801,8 +1879,7 @@ async function runHeadlessAudit({
               if (
                 ast.display === "none" ||
                 ast.visibility === "hidden" ||
-                ast.pointerEvents === "none" ||
-                (!isDockOrMenu && parseFloat(ast.opacity || "1") === 0)
+                (!isDockOrMenu && (ast.pointerEvents === "none" || parseFloat(ast.opacity || "1") === 0))
               ) {
                 hiddenAncestor = true;
                 break;
@@ -2019,20 +2096,20 @@ async function runHeadlessAudit({
       })
       .slice(0, isFullAtoZ ? (isRenderEnv ? 4 : 5) : 2);
 
-    const maxItems = isFullAtoZ ? (isRenderEnv ? 30 : 45) : 12;
+    const maxItems = isFullAtoZ ? (isRenderEnv ? 48 : 60) : 12;
     const orderedQueue = [
-      ...dockAppsPrimary.slice(0, 16),
+      ...dockAppsPrimary.slice(0, 18),
       ...resumeControls.slice(0, 1),
       ...dockAppsSecondary.slice(0, 4),
-      ...otherApps.slice(0, 8),
-      ...tabs.slice(0, 6),
-      ...recruiterModes.slice(0, 2),
-      ...otherModes.slice(0, 2),
-      ...functionalButtons.slice(0, 8),
+      ...otherApps.slice(0, 12),
+      ...tabs.slice(0, 10),
+      ...functionalButtons.slice(0, 12),
+      ...tabs.slice(10, 14),
+      ...functionalButtons.slice(12, 18),
       ...routeQueue,
       ...externalQueue,
-      ...tabs.slice(6, 10),
-      ...functionalButtons.slice(8, 12),
+      ...recruiterModes.slice(0, 2),
+      ...otherModes.slice(0, 2),
     ].slice(0, maxItems);
 
     const aToZItems = [];
@@ -2058,8 +2135,8 @@ async function runHeadlessAudit({
     let downloadedPdfText = "";
     let downloadedPdfUrl = "";
     let resumeModalText = "";
-    const aToZDeadline = Date.now() + (isFullAtoZ ? (isRenderEnv ? 45000 : 55000) : 12000);
-    const maxAtoZScreenshots = isFullAtoZ ? (isRenderEnv ? 10 : 28) : 6;
+    const aToZDeadline = Date.now() + (isFullAtoZ ? (isRenderEnv ? 115000 : 115000) : 16000);
+    const maxAtoZScreenshots = isFullAtoZ ? (isRenderEnv ? 22 : 32) : 6;
     if (isRenderEnv) {
       blockExternalPopupsInRender = true;
     }
@@ -2140,6 +2217,15 @@ async function runHeadlessAudit({
         const routeTitle = (html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || "").replace(/\s+/g, " ").trim().slice(0, 54);
         const routeH1 = (html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1] || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 54);
         if (rRes.ok && !journeyPages.includes(absUrl)) journeyPages.push(absUrl);
+        const rIntel = buildAtoZCardIntelligence({
+          label: item.label,
+          kind: "route",
+          outcome: rRes.ok ? "navigated" : "error",
+          newHeading: routeH1 || routeTitle,
+          urlAfter: absUrl,
+          hitboxPx: item.hitboxPx,
+          missingA11yLabel: item.missingA11yLabel,
+        });
         aToZItems.push({
           label: item.label,
           kind: "route",
@@ -2147,6 +2233,9 @@ async function runHeadlessAudit({
           detail: rRes.ok
             ? `Route verified (${absUrl.replace(parsed.origin, "") || "/"} · HTTP ${rRes.status}${routeH1 ? ` · "${routeH1}"` : routeTitle ? ` · "${routeTitle}"` : ""})`
             : `Internal route returned HTTP ${rRes.status} (${absUrl.slice(0, 68)})`,
+          whatChanged: rIntel.whatChanged,
+          aiInsight: rIntel.aiInsight,
+          uxVerdict: rIntel.uxVerdict,
           urlAfter: absUrl,
           responsive: rRes.ok,
           latencyMs: Date.now() - t0,
@@ -2189,6 +2278,14 @@ async function runHeadlessAudit({
         if (/\b(résumé|resume|cv)\b|\.pdf(?:$|[?#])/i.test(`${item.label} ${absUrl}`) && !discoveredResumeUrl) {
           discoveredResumeUrl = absUrl;
         }
+        const extIntel = buildAtoZCardIntelligence({
+          label: item.label,
+          kind: "external",
+          outcome: okExt ? "external_tab" : "error",
+          urlAfter: absUrl,
+          hitboxPx: item.hitboxPx,
+          missingA11yLabel: item.missingA11yLabel,
+        });
         aToZItems.push({
           label: item.label,
           kind: "external",
@@ -2196,6 +2293,9 @@ async function runHeadlessAudit({
           detail: okExt
             ? `External link verified (${absUrl.slice(0, 68)} · HTTP ${status || 200})`
             : `External link returned HTTP ${status} (${absUrl.slice(0, 64)})`,
+          whatChanged: extIntel.whatChanged,
+          aiInsight: extIntel.aiInsight,
+          uxVerdict: extIntel.uxVerdict,
           urlAfter: absUrl,
           responsive: okExt,
           latencyMs: Date.now() - t0,
@@ -2222,8 +2322,56 @@ async function runHeadlessAudit({
       }
     };
 
+    const waitForInteractiveSettle = async (maxWaitMs = 2200) => {
+      const tStart = Date.now();
+      let sawLoaderFlash = false;
+      let prevSig = "";
+      let stablePasses = 0;
+      while (Date.now() - tStart < maxWaitMs) {
+        const probe = await page
+          .evaluate(() => {
+            const active =
+              document.querySelector(".app-window.active") ||
+              document.querySelector('[role="dialog"]:not([aria-hidden="true"]), dialog[open], [aria-modal="true"]') ||
+              document.querySelector("main") ||
+              document.body;
+            const txt = (active?.innerText || "").replace(/\s+/g, " ").trim();
+            const hasSpinner = Boolean(
+              active?.querySelector('[role="progressbar"], .animate-spin, [class*="spinner" i], [class*="skeleton" i]')
+            );
+            const hasLoadingWords =
+              txt.length < 420 &&
+              /\b(loading|initializing|preparing|fetching|connecting|assembling)\b/i.test(txt);
+            return {
+              sig: `${txt.length}:${txt.slice(0, 120)}:${txt.slice(-80)}`,
+              isLoading: hasSpinner || hasLoadingWords,
+            };
+          })
+          .catch(() => ({ sig: "", isLoading: false }));
+        if (probe.isLoading) sawLoaderFlash = true;
+        if (!probe.isLoading && probe.sig && probe.sig === prevSig) {
+          stablePasses++;
+          if (stablePasses >= 2) break;
+        } else {
+          stablePasses = 0;
+          prevSig = probe.sig;
+        }
+        await page.waitForTimeout(220);
+      }
+      return { sawLoaderFlash, settleTimeMs: Date.now() - tStart };
+    };
+
+    let consecutiveStalls = 0;
     for (const item of orderedQueue.slice(0, maxItems)) {
       if (Date.now() > aToZDeadline) break;
+      if (consecutiveStalls >= 3) {
+        consecutiveStalls = 0;
+        await onStage?.("Recovering from slow element — continuing A–Z exploration");
+        await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 6500 }).catch(() => {});
+        await page.waitForTimeout(350);
+        await installExternalSpy();
+        await discoverInteractiveControls();
+      }
 
       if (item.kind === "route" && item.href && useLightweightRoutes) {
         await verifyRouteLightweight(item);
@@ -2501,15 +2649,33 @@ async function runHeadlessAudit({
         }
       }
 
-      await page.waitForTimeout(item.isPrimaryMode ? 220 : item.isDockApp ? 120 : 100);
+      await page.waitForTimeout(item.isPrimaryMode ? 240 : item.isDockApp ? 220 : 140);
+      if ((item.isDockApp || item.kind === "app") && !clickErr) {
+        const afterWinCount = await page.evaluate(() => document.querySelectorAll(".app-window.active, .app-window, [role='dialog'], dialog[open]").length).catch(() => 0);
+        if (afterWinCount < beforeSnap.dialogs) {
+          await page
+            .evaluate((probeAttr) => {
+              const el = document.querySelector(`[data-ss-probe="${probeAttr}"]`);
+              el?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }));
+              if (el && typeof el.click === "function") el.click();
+            }, item.probeKey)
+            .catch(() => {});
+          await page.waitForTimeout(240);
+        }
+      }
       if (item.kind === "route" && page.url() === beforeSnap.url) {
-        await page.waitForURL((u) => u.toString() !== beforeSnap.url, { timeout: 650 }).catch(() => {});
+        await page.waitForURL((u) => u.toString() !== beforeSnap.url, { timeout: 750 }).catch(() => {});
       }
       if (page.url() !== beforeSnap.url) {
-        await page.waitForLoadState("domcontentloaded", { timeout: 1000 }).catch(() => {});
-        await page.waitForTimeout(160);
+        await page.waitForLoadState("domcontentloaded", { timeout: 1400 }).catch(() => {});
       }
+      const settleInfo = await Promise.race([
+        waitForInteractiveSettle(item.isDockApp || item.kind === "app" || item.kind === "route" ? 2400 : 1100),
+        new Promise((resolve) => setTimeout(() => resolve({ sawLoaderFlash: false, settleTimeMs: 2400 }), 2500)),
+      ]);
       const latencyMs = Math.max(15, Date.now() - clickT0);
+      if (clickErr) consecutiveStalls++;
+      else consecutiveStalls = 0;
       const popupPage = skipPopupSpy
         ? null
         : await Promise.race([
@@ -2667,6 +2833,7 @@ async function runHeadlessAudit({
       let textDelta = 0;
       let itemImageKey;
 
+      let itemIntel = null;
       if (clickErr && (!afterSnap || (afterSnap.url === beforeSnap.url && afterSnap.sig === beforeSnap.sig))) {
         outcome = "error";
         detail = `Click blocked or failed (${clickErr})`;
@@ -2881,13 +3048,47 @@ async function runHeadlessAudit({
           images.desktopcase = images.desktop30;
           capturedDeepShot = true;
         }
+
+        itemIntel = buildAtoZCardIntelligence({
+          label: item.label,
+          kind: item.kind,
+          outcome,
+          afterTitle: afterSnap.activeTitle,
+          newHeading: cleanTitleChip || newHeading,
+          textDelta,
+          urlAfter: afterSnap.url !== beforeSnap.url ? afterSnap.url : undefined,
+          hitboxPx: item.hitboxPx,
+          hoverFeedback,
+          focusVisible,
+          missingA11yLabel: item.missingA11yLabel,
+          settleTimeMs: settleInfo?.settleTimeMs,
+          sawLoaderFlash: settleInfo?.sawLoaderFlash,
+          linksCount: afterSnap.links?.length || 0,
+          activeSnippet: (rawDialogTxt || afterSnap.activeWinText || "").slice(0, 140),
+        });
       }
+
+      const finalIntel =
+        itemIntel ||
+        buildAtoZCardIntelligence({
+          label: item.label,
+          kind: item.kind,
+          outcome,
+          hitboxPx: item.hitboxPx,
+          hoverFeedback,
+          focusVisible,
+          missingA11yLabel: item.missingA11yLabel,
+        });
 
       aToZItems.push({
         label: item.label,
         kind: item.kind,
         outcome,
-        detail,
+        detail: finalIntel.whatChanged || detail,
+        whatChanged: finalIntel.whatChanged,
+        aiInsight: finalIntel.aiInsight,
+        uxVerdict: finalIntel.uxVerdict,
+        settleTimeMs: settleInfo?.settleTimeMs,
         urlAfter: afterSnap?.url && afterSnap.url !== beforeSnap.url ? afterSnap.url : undefined,
         responsive,
         latencyMs,
@@ -2919,8 +3120,8 @@ async function runHeadlessAudit({
         responsive &&
         openedFreshView &&
         !item.isUtility &&
-        nestedSubScreensTested < 12 &&
-        nestedViewsExplored < 6 &&
+        nestedSubScreensTested < 20 &&
+        nestedViewsExplored < 8 &&
         Date.now() < aToZDeadline - 10000 &&
         sameOriginUrl
       ) {
@@ -3034,8 +3235,8 @@ async function runHeadlessAudit({
         let exploredAnyForView = false;
         let prevSubSig = subDiscovery.baselineContainerSig;
 
-        for (const sub of subDiscovery.subControls) {
-          if (Date.now() > aToZDeadline - 4000 || nestedSubScreensTested >= 12) break;
+          for (const sub of subDiscovery.subControls) {
+            if (Date.now() > aToZDeadline - 4000 || nestedSubScreensTested >= 20) break;
           const subLoc = page.locator(`[data-ss-sub="${sub.idx}"]`).first();
           if (!(await subLoc.isVisible().catch(() => false))) continue;
           const subPreUrl = page.url();
@@ -3080,45 +3281,56 @@ async function runHeadlessAudit({
               };
             }, sub.idx)
             .catch(() => null);
-          if (subPostSnap) {
-            const subShotKey = await recordAtoZScreenshot(
-              `sub:${item.label}:${sub.label}:${subPostSnap.cSig}:${subPostSnap.sig}`
-            );
-            const stateFlipped =
-              subPostSnap.sel !== subPreFlags.sel ||
-              subPostSnap.exp !== subPreFlags.exp ||
-              subPostSnap.st !== subPreFlags.st;
-            const subChanged =
-              subPostSnap.url !== subPreUrl ||
-              subPostSnap.cSig !== prevSubSig ||
-              subPostSnap.sig !== afterSnap?.sig ||
-              stateFlipped;
-            prevSubSig = subPostSnap.cSig;
-            aToZItems.push({
-              label: sub.label,
-              kind: "button",
-              outcome:
+            if (subPostSnap) {
+              const stateFlipped =
+                subPostSnap.sel !== subPreFlags.sel ||
+                subPostSnap.exp !== subPreFlags.exp ||
+                subPostSnap.st !== subPreFlags.st;
+              const subChanged =
+                subPostSnap.url !== subPreUrl ||
+                subPostSnap.cSig !== prevSubSig ||
+                subPostSnap.sig !== afterSnap?.sig ||
+                stateFlipped;
+              prevSubSig = subPostSnap.cSig;
+              const subOutcome =
                 subPostSnap.url !== subPreUrl
                   ? "navigated"
                   : subChanged
                     ? stateFlipped
                       ? "switched_state"
                       : "opened_view"
-                    : "no_op",
-              detail: `Inside "${item.label}": ${
-                subChanged
-                  ? subPostSnap.h || "Revealed inside view / updated state"
-                  : "No visible state change"
-              }`,
-              urlAfter: subPostSnap.url !== subPreUrl ? subPostSnap.url : undefined,
-              responsive: subChanged,
-              latencyMs: Math.max(15, Date.now() - subT0),
-              imageKey: subShotKey,
-              beforeImageKey: itemImageKey || "desktop10",
-              newHeading: subPostSnap.h?.slice(0, 60) || undefined,
-              parentApp: item.label,
-              selector: sub.selector,
-            });
+                    : "no_op";
+              const subShotKey = subChanged
+                ? await recordAtoZScreenshot(
+                    `sub:${item.label}:${sub.label}:${subPostSnap.cSig}:${subPostSnap.sig}`
+                  )
+                : undefined;
+              const subIntel = buildAtoZCardIntelligence({
+                label: sub.label,
+                kind: "button",
+                outcome: subOutcome,
+                afterTitle: subPostSnap.h,
+                newHeading: subPostSnap.h,
+                urlAfter: subPostSnap.url !== subPreUrl ? subPostSnap.url : undefined,
+                parentApp: item.label,
+              });
+              aToZItems.push({
+                label: sub.label,
+                kind: "button",
+                outcome: subOutcome,
+                detail: subIntel.whatChanged,
+                whatChanged: subIntel.whatChanged,
+                aiInsight: subIntel.aiInsight,
+                uxVerdict: subIntel.uxVerdict,
+                urlAfter: subPostSnap.url !== subPreUrl ? subPostSnap.url : undefined,
+                responsive: subChanged,
+                latencyMs: Math.max(15, Date.now() - subT0),
+                imageKey: subShotKey,
+                beforeImageKey: itemImageKey || "desktop10",
+                newHeading: subPostSnap.h?.slice(0, 60) || undefined,
+                parentApp: item.label,
+                selector: sub.selector,
+              });
             nestedSubScreensTested++;
             exploredAnyForView = true;
             if (subPostSnap.url !== normalizedUrl) break;
@@ -3400,6 +3612,11 @@ async function runHeadlessAudit({
         .catch(() => false);
       if (page.url() !== normalizedUrl) {
         await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 6500 }).catch(() => {});
+        const phaseCSkip = page.locator("button, a").filter({ hasText: /^skip\b/i }).first();
+        if (await phaseCSkip.isVisible().catch(() => false)) {
+          await phaseCSkip.click({ force: true, timeout: 1000 }).catch(() => {});
+          await page.waitForTimeout(350);
+        }
         for (let wp = 0; wp < 8; wp++) {
           await page.waitForTimeout(320);
           const cur = await readLoadingState();
@@ -4178,17 +4395,17 @@ async function runHeadlessAudit({
     if (fallbackResumeLink && !discoveredResumeUrl) discoveredResumeUrl = fallbackResumeLink;
 
     // Capture live visual screenshots for top verified internal routes (e.g. /pricing, /customers) when A-Z screenshot slots remain
-    const maxRouteShots = isRenderEnv ? 2 : 4;
+    const maxRouteShots = isRenderEnv ? 4 : 6;
     const routeShotTargets = aToZItems
       .filter((it) => it.kind === "route" && !it.imageKey && it.responsive && it.urlAfter)
       .slice(0, maxRouteShots);
     if (
       routeShotTargets.length > 0 &&
       aToZScreenshotIdx < maxAtoZScreenshots &&
-      Date.now() - startTime < (isRenderEnv ? 46000 : 62000)
+      Date.now() - startTime < (isRenderEnv ? 145000 : 145000)
     ) {
       for (const routeItem of routeShotTargets) {
-        if (aToZScreenshotIdx >= maxAtoZScreenshots || Date.now() - startTime >= (isRenderEnv ? 52000 : 68000)) {
+        if (aToZScreenshotIdx >= maxAtoZScreenshots || Date.now() - startTime >= (isRenderEnv ? 165000 : 165000)) {
           break;
         }
         try {

@@ -1071,13 +1071,13 @@ export function SubmitClient({
     );
     const isStandard = req.auditDepth === "standard";
     const baseEstSec =
-      req.estimatedDurationSec ?? (isStandard ? 35 : 75);
+      req.estimatedDurationSec ?? (isStandard ? 34 : 110);
     const stageLower = (req.progressStage || "").toLowerCase();
 
     let liveDetail = req.progressStage || "Queued on audit worker";
     let stepIndex = 0;
     let stageTargetPct = 10;
-    let stageRemainingSec = isStandard ? 28 : 55;
+    let stageRemainingSec = isStandard ? 28 : 95;
 
     if (
       stageLower.includes("uploading screenshots") ||
@@ -1089,16 +1089,16 @@ export function SubmitClient({
       stageRemainingSec = 7;
     } else if (stageLower.includes("mobile") || stageLower.includes("viewport")) {
       stepIndex = 3;
-      stageTargetPct = 80;
-      stageRemainingSec = 14;
+      stageTargetPct = 82;
+      stageRemainingSec = 15;
     } else if (stageLower.includes("project case studies") || stageLower.includes("links")) {
       stepIndex = 2;
-      stageTargetPct = 68;
-      stageRemainingSec = isStandard ? 14 : 22;
-    } else if (stageLower.includes("a-to-z") || stageLower.includes("exploring primary apps")) {
+      stageTargetPct = 70;
+      stageRemainingSec = isStandard ? 14 : 26;
+    } else if (stageLower.includes("a-to-z") || stageLower.includes("exploring primary apps") || stageLower.includes("recovering from slow")) {
       stepIndex = 2;
-      stageTargetPct = 54;
-      stageRemainingSec = isStandard ? 18 : 34;
+      stageTargetPct = 52;
+      stageRemainingSec = isStandard ? 18 : Math.max(24, Math.min(75, baseEstSec - elapsedSec));
     } else if (
       stageLower.includes("core web vitals") ||
       stageLower.includes("loading state") ||
@@ -1108,7 +1108,7 @@ export function SubmitClient({
     ) {
       stepIndex = 1;
       stageTargetPct = 28;
-      stageRemainingSec = isStandard ? 22 : 48;
+      stageRemainingSec = isStandard ? 22 : Math.max(45, baseEstSec - elapsedSec);
     } else if (stageLower.includes("queued on remote browser worker")) {
       stepIndex = 0;
       const posMatch = stageLower.match(/position #(\d+)/);

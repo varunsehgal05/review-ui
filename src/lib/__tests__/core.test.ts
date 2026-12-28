@@ -87,8 +87,10 @@ describe("SiteScope core helpers", () => {
     expect(v2.startsWith("review-example-com-work-v2-")).toBe(true);
   });
 
-  it("restricts admin access strictly to varun.sehgal02@gmail.com and verifies admin password", () => {
+  it("restricts admin access strictly to configured co-admin emails and verifies admin password", () => {
     expect(isAdminEmail("VARUN.SEHGAL02@GMAIL.COM")).toBe(true);
+    expect(isAdminEmail("sitescope.review@gmail.com")).toBe(true);
+    expect(isAdminEmail("SITESCOPE.REVIEW@GMAIL.COM")).toBe(true);
     expect(isAdminEmail("varun@sitescope.local")).toBe(false);
     expect(isAdminEmail("varunsehgal02@gmail.com")).toBe(false);
     expect(isAdminEmail("stranger@example.com")).toBe(false);

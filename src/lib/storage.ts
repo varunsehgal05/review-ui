@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import { neon } from "@neondatabase/serverless";
 import { Redis } from "@upstash/redis";
 import { del, list, put } from "@vercel/blob";
-import { ADMIN_EMAIL, verifyAdminPassword } from "@/lib/admin";
+import { ADMIN_EMAIL, isAdminEmail, verifyAdminPassword } from "@/lib/admin";
 import { getMongoDb } from "@/lib/mongo";
 import type {
   ApiKeyRecord,
@@ -400,7 +400,7 @@ export async function verifyUserCredentials(
   const normalized = email.trim().toLowerCase();
   const user = await getUserByEmail(normalized);
 
-  if (normalized === ADMIN_EMAIL) {
+  if (isAdminEmail(normalized)) {
     const matchesStored =
       Boolean(user?.passwordHash) &&
       verifyPasswordHash(password, user!.passwordHash!);
@@ -411,8 +411,10 @@ export async function verifyUserCredentials(
 
     if (!user || !user.passwordHash) {
       const adminUser: StoredUser = {
-        email: ADMIN_EMAIL,
-        name: user?.name || "Varun Sehgal",
+        email: normalized,
+        name:
+          user?.name ||
+          (normalized === ADMIN_EMAIL ? "Varun Sehgal" : "SiteScope Admin"),
         passwordHash: hashPassword(password),
         provider: user?.provider || "credentials",
         createdAt: user?.createdAt || new Date().toISOString(),
@@ -421,7 +423,7 @@ export async function verifyUserCredentials(
       if (mongo) {
         await mongo
           .collection("sitescope_users")
-          .updateOne({ email: ADMIN_EMAIL }, { $set: adminUser }, { upsert: true });
+          .updateOne({ email: normalized }, { $set: adminUser }, { upsert: true });
       }
       const sql = await ensureSchema();
       if (sql) {
@@ -433,7 +435,7 @@ export async function verifyUserCredentials(
       } else if (!mongo) {
         await ensureDir(USERS_DIR);
         await fs.writeFile(
-          path.join(USERS_DIR, `${sanitizeEmailKey(ADMIN_EMAIL)}.json`),
+          path.join(USERS_DIR, `${sanitizeEmailKey(normalized)}.json`),
           JSON.stringify(adminUser, null, 2),
           "utf-8"
         );

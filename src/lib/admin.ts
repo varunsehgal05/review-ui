@@ -1,6 +1,18 @@
 import crypto from "node:crypto";
 
 export const ADMIN_EMAIL = "varun.sehgal02@gmail.com";
+export const SECONDARY_ADMIN_EMAIL = "sitescope.review@gmail.com";
+
+export const ADMIN_EMAILS: readonly string[] = Array.from(
+  new Set([
+    ADMIN_EMAIL,
+    SECONDARY_ADMIN_EMAIL,
+    ...(process.env.ADMIN_EMAILS_EXTRA || "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
+  ])
+);
 
 // Scrypt salt:derived hash for the configured admin credential
 const DEFAULT_ADMIN_PASSWORD_HASH =
@@ -8,7 +20,7 @@ const DEFAULT_ADMIN_PASSWORD_HASH =
 
 export function isAdminEmail(email?: string | null): boolean {
   if (!email) return false;
-  return email.trim().toLowerCase() === ADMIN_EMAIL;
+  return ADMIN_EMAILS.includes(email.trim().toLowerCase());
 }
 
 export function verifyAdminPassword(password: string): boolean {
