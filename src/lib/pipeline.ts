@@ -170,6 +170,12 @@ export async function dispatchAsyncWorkerAudit(
     if (isDistributedQueueConfigured()) {
       const bullRes = await enqueueDistributedAuditJob(payload);
       if (bullRes.enqueued) {
+        // Wake a scaled-to-zero Render Free worker immediately without blocking BullMQ enqueue latency
+        if (workerUrl) {
+          void fetch(`${workerUrl}/health`, {
+            signal: AbortSignal.timeout(4500),
+          }).catch(() => {});
+        }
         return {
           dispatched: true,
           queuePosition: bullRes.queuePosition,
