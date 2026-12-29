@@ -541,6 +541,18 @@ export function ReportView({
   const [aToZQuery, setAToZQuery] = useState("");
   const [lightboxItem, setLightboxItem] = useState<AtoZElementCheck | null>(null);
   const [copiedLightboxFix, setCopiedLightboxFix] = useState(false);
+  const [replayOpen, setReplayOpen] = useState(false);
+  const [replayIndex, setReplayIndex] = useState(0);
+  const [replayPlaying, setReplayPlaying] = useState(false);
+  const aToZItemsCount = report.diagnostics.aToZAudit?.items?.length ?? 0;
+
+  useEffect(() => {
+    if (!replayOpen || !replayPlaying || aToZItemsCount <= 1) return;
+    const timer = window.setInterval(() => {
+      setReplayIndex((prev) => (prev + 1) % aToZItemsCount);
+    }, 1800);
+    return () => window.clearInterval(timer);
+  }, [replayOpen, replayPlaying, aToZItemsCount]);
 
   useEffect(() => {
     if (!lightboxItem) return;
@@ -4324,6 +4336,167 @@ export function ReportView({
                     </div>
                   ))}
                 </div>
+
+                {/* Interactive Step-by-Step A-Z Audit Replay Player */}
+                {(() => {
+                  const replayItems = aToZAudit.items;
+                  const safeIdx = Math.min(Math.max(0, replayIndex), Math.max(0, replayItems.length - 1));
+                  const stepItem = replayItems[safeIdx];
+                  const nextIssueIdx = replayItems.findIndex(
+                    (it, idx) => idx > safeIdx && (!it.responsive || it.outcome === "error" || it.outcome === "no_op")
+                  );
+                  const firstIssueIdx = replayItems.findIndex(
+                    (it) => !it.responsive || it.outcome === "error" || it.outcome === "no_op"
+                  );
+                  const targetIssueIdx = nextIssueIdx >= 0 ? nextIssueIdx : firstIssueIdx;
+                  return (
+                    <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-4 sm:p-5 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <div className="font-mono-meta text-[10px] uppercase tracking-wider text-[#394982]">
+                            SITESCOPE AUDIT REPLAY · CHRONOLOGICAL INTERACTION TIMELINE
+                          </div>
+                          <div className="text-[14px] font-medium text-[#141b33]">
+                            Replay each clicked control, state delta, selector &amp; screenshot step-by-step
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReplayOpen((v) => !v);
+                            setReplayPlaying(false);
+                          }}
+                          className="btn-interactive rounded-full bg-[#141b33] text-[#f5d565] px-4 py-1.5 font-mono-meta text-[11px] hover:bg-[#1f2a4d] cursor-pointer"
+                        >
+                          {replayOpen ? "Hide Audit Replay" : `▶ Launch Audit Replay (${replayItems.length} steps)`}
+                        </button>
+                      </div>
+
+                      {replayOpen && stepItem && (
+                        <div className="space-y-4 border-t border-[#e5e8f1] pt-4">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReplayPlaying(false);
+                                  setReplayIndex((prev) => (prev - 1 + replayItems.length) % replayItems.length);
+                                }}
+                                className="rounded-full border border-[#cbd0de] px-3 py-1 font-mono-meta text-[11px] hover:bg-[#eef1f8] cursor-pointer"
+                              >
+                                ← Prev
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setReplayPlaying((p) => !p)}
+                                className="rounded-full bg-[#394982] text-[#faf9f4] px-3.5 py-1 font-mono-meta text-[11px] hover:bg-[#2b3867] cursor-pointer"
+                              >
+                                {replayPlaying ? "❚❚ Pause" : "▶ Play"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReplayPlaying(false);
+                                  setReplayIndex((prev) => (prev + 1) % replayItems.length);
+                                }}
+                                className="rounded-full border border-[#cbd0de] px-3 py-1 font-mono-meta text-[11px] hover:bg-[#eef1f8] cursor-pointer"
+                              >
+                                Next →
+                              </button>
+                              {targetIssueIdx >= 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setReplayPlaying(false);
+                                    setReplayIndex(targetIssueIdx);
+                                  }}
+                                  className="rounded-full border border-[#e6beb7] bg-[#fce8e6] px-3 py-1 font-mono-meta text-[11px] text-[#963c29] hover:bg-[#f9d6d2] cursor-pointer"
+                                >
+                                  Jump to failure #{targetIssueIdx + 1}
+                                </button>
+                              )}
+                            </div>
+                            <span className="font-mono-meta text-[11px] text-[#4a5572]">
+                              Step {safeIdx + 1} of {replayItems.length}
+                            </span>
+                          </div>
+
+                          <div className="grid grid-cols-1 md:grid-cols-[1.2fr_1fr] gap-4 items-start">
+                            <div className="rounded-[12px] border border-[#d4d8e4] bg-[#faf9f4] p-4 space-y-2.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="rounded bg-[#eef1f8] px-2 py-0.5 font-mono-meta text-[10px] uppercase text-[#394982]">
+                                  {stepItem.kind}
+                                </span>
+                                <span
+                                  className={`rounded-full px-2.5 py-0.5 font-mono-meta text-[10px] uppercase ${
+                                    stepItem.responsive && stepItem.outcome !== "error"
+                                      ? "bg-[#e3f2ec] text-[#245c4b]"
+                                      : "bg-[#fce8e6] text-[#963c29]"
+                                  }`}
+                                >
+                                  {stepItem.outcome.replace(/_/g, " ")}
+                                </span>
+                                {typeof stepItem.latencyMs === "number" && (
+                                  <span className="font-mono-meta text-[10px] text-[#4a5572]">
+                                    {stepItem.latencyMs}ms
+                                  </span>
+                                )}
+                                {stepItem.hitboxPx && (
+                                  <span className="font-mono-meta text-[10px] text-[#4a5572]">
+                                    {stepItem.hitboxPx.width}×{stepItem.hitboxPx.height}px
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[16px] font-semibold text-[#141b33]">
+                                {stepItem.label}
+                              </div>
+                              {stepItem.parentApp && (
+                                <div className="font-mono-meta text-[11px] text-[#394982]">
+                                  Inside: {stepItem.parentApp}
+                                </div>
+                              )}
+                              <p className="text-[13px] text-[#4a5572]">{stepItem.detail}</p>
+                              {stepItem.whatChanged && (
+                                <p className="text-[12px] text-[#245c4b] bg-[#eef7f3] border border-[#cce4d8] rounded-[8px] px-3 py-2">
+                                  <strong>State diff:</strong> {stepItem.whatChanged}
+                                </p>
+                              )}
+                              {stepItem.selector && (
+                                <code className="block font-mono-meta text-[10.5px] text-[#394982] bg-[#eef1f8] px-2.5 py-1.5 rounded break-all">
+                                  Selector: {stepItem.selector}
+                                </code>
+                              )}
+                            </div>
+
+                            <div className="rounded-[12px] border border-[#d4d8e4] bg-[#141b33] overflow-hidden">
+                              {stepItem.image ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setLightboxItem(stepItem)}
+                                  className="block w-full text-left cursor-pointer group relative"
+                                >
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img
+                                    src={stepItem.image}
+                                    alt={`Replay step ${safeIdx + 1}: ${stepItem.label}`}
+                                    className="w-full h-48 object-cover object-top"
+                                  />
+                                  <span className="absolute bottom-2 right-2 rounded-full bg-[#141b33]/90 text-[#f5d565] px-2.5 py-1 font-mono-meta text-[10px]">
+                                    Enlarge / Before-After ↗
+                                  </span>
+                                </button>
+                              ) : (
+                                <div className="h-48 flex items-center justify-center px-4 text-center font-mono-meta text-[11px] text-[#cad2e6]">
+                                  No visual screenshot captured for this control ({stepItem.outcome})
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap gap-2">

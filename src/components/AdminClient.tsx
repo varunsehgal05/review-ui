@@ -1814,6 +1814,137 @@ export function AdminClient({
                 ))}
               </div>
 
+              {/* Audit Reliability & Failure Categorization Analytics */}
+              {(() => {
+                const totalReq = requests.length;
+                const completedReq = requests.filter((r) => r.status === "Completed").length;
+                const failedReq = requests.filter((r) => r.status === "Failed");
+                const cancelledReq = requests.filter((r) => r.status === "Declined").length;
+                const finishedCount = completedReq + failedReq.length;
+                const successRate =
+                  finishedCount > 0 ? Math.round((completedReq / finishedCount) * 100) : 100;
+
+                const durationsSec = requests
+                  .filter((r) => r.status === "Completed" && r.createdAt && r.updatedAt)
+                  .map((r) =>
+                    Math.max(
+                      1,
+                      Math.round(
+                        (new Date(r.updatedAt).getTime() - new Date(r.createdAt).getTime()) /
+                          1000
+                      )
+                    )
+                  )
+                  .filter((s) => Number.isFinite(s) && s < 1800);
+                const avgLatencySec =
+                  durationsSec.length > 0
+                    ? Math.round(durationsSec.reduce((a, b) => a + b, 0) / durationsSec.length)
+                    : 0;
+
+                const reasonMap = new Map<string, number>();
+                const hostMap = new Map<string, number>();
+                for (const fr of failedReq) {
+                  const info = explainAuditFailure(fr.errorMessage, fr.url);
+                  reasonMap.set(info.headline, (reasonMap.get(info.headline) ?? 0) + 1);
+                  try {
+                    const host = new URL(fr.url).host;
+                    hostMap.set(host, (hostMap.get(host) ?? 0) + 1);
+                  } catch {
+                    // ignore invalid url
+                  }
+                }
+                const reasonBuckets = [...reasonMap.entries()].sort((a, b) => b[1] - a[1]);
+                const failingHosts = [...hostMap.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4);
+
+                return (
+                  <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-eyebrow text-[#394982]">
+                          AUDIT RELIABILITY &amp; FAILURE ANALYTICS
+                        </div>
+                        <div className="text-[14px] text-[#4a5572]">
+                          Completion health, duration, and root-cause breakdown across {totalReq} recent audits
+                        </div>
+                      </div>
+                      <span
+                        className={`rounded-full px-3 py-1 font-mono-meta text-[11px] font-semibold ${
+                          successRate >= 85
+                            ? "bg-[#e3f2ec] text-[#245c4b]"
+                            : successRate >= 65
+                              ? "bg-[#fef4d6] text-[#8a5612]"
+                              : "bg-[#fce8e6] text-[#963c29]"
+                        }`}
+                      >
+                        {successRate}% Completion Rate · Avg {avgLatencySec}s
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px]">
+                      <div className="rounded-[10px] border border-[#e5e8f1] bg-[#faf9f4] px-3 py-2.5">
+                        <div className="font-mono-meta text-[10px] uppercase text-[#4a5572]">Completed</div>
+                        <div className="font-editorial text-[22px] text-[#245c4b]">{completedReq}</div>
+                      </div>
+                      <div className="rounded-[10px] border border-[#e5e8f1] bg-[#faf9f4] px-3 py-2.5">
+                        <div className="font-mono-meta text-[10px] uppercase text-[#4a5572]">Failed</div>
+                        <div className="font-editorial text-[22px] text-[#963c29]">{failedReq.length}</div>
+                      </div>
+                      <div className="rounded-[10px] border border-[#e5e8f1] bg-[#faf9f4] px-3 py-2.5">
+                        <div className="font-mono-meta text-[10px] uppercase text-[#4a5572]">Cancelled</div>
+                        <div className="font-editorial text-[22px] text-[#4a5572]">{cancelledReq}</div>
+                      </div>
+                      <div className="rounded-[10px] border border-[#e5e8f1] bg-[#faf9f4] px-3 py-2.5">
+                        <div className="font-mono-meta text-[10px] uppercase text-[#4a5572]">Avg Duration</div>
+                        <div className="font-editorial text-[22px] text-[#141b33]">{avgLatencySec}s</div>
+                      </div>
+                    </div>
+
+                    {reasonBuckets.length > 0 && (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+                        <div className="space-y-2">
+                          <div className="font-mono-meta text-[10.5px] uppercase text-[#394982]">
+                            Failure Categories ({failedReq.length})
+                          </div>
+                          {reasonBuckets.map(([label, cnt]) => {
+                            const pct = Math.max(8, Math.round((cnt / failedReq.length) * 100));
+                            return (
+                              <div key={label} className="space-y-1">
+                                <div className="flex justify-between font-mono-meta text-[11px] text-[#141b33]">
+                                  <span className="truncate">{label}</span>
+                                  <span>{cnt}</span>
+                                </div>
+                                <div className="h-1.5 rounded-full bg-[#e5e8f1] overflow-hidden">
+                                  <div className="h-full bg-[#963c29] rounded-full" style={{ width: `${pct}%` }} />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {failingHosts.length > 0 && (
+                          <div className="space-y-2">
+                            <div className="font-mono-meta text-[10.5px] uppercase text-[#394982]">
+                              Top Failing Domains
+                            </div>
+                            <div className="space-y-1.5">
+                              {failingHosts.map(([host, cnt]) => (
+                                <div
+                                  key={host}
+                                  className="rounded-[8px] border border-[#e5e8f1] bg-[#faf9f4] px-3 py-1.5 flex items-center justify-between font-mono-meta text-[11px]"
+                                >
+                                  <span className="truncate text-[#141b33]">{host}</span>
+                                  <span className="text-[#963c29] font-semibold">{cnt} failure(s)</span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
               {/* Pending Outbox Recovery List */}
               {pendingOutbox.length > 0 && (
                 <div className="rounded-[14px] border border-[#ebd28a] bg-[#fdf9ea] p-4 space-y-2">

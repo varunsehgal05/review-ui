@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
+import { notifyMonitorRegressionIfDetected } from "@/lib/monitor-alerts";
 import { runReviewPipeline } from "@/lib/pipeline";
 import { runWeeklyLeaderboardRankDigest } from "@/lib/rank-digest";
 import { timingSafeCompare } from "@/lib/security";
 import {
   generateId,
+  getReportBySlug,
   listAllMonitors,
   saveMonitor,
   saveRequest,
@@ -34,35 +36,64 @@ export async function GET(request: Request) {
     return elapsedMs >= intervalMs;
   });
 
-  const executed: Array<{ id: string; url: string; reportSlug?: string }> = [];
+  const executed: Array<{
+    id: string;
+    url: string;
+    reportSlug?: string;
+    regressionDetected?: boolean;
+    regressionReasons?: string[];
+  }> = [];
 
   // Process up to 3 due monitors per cron run to stay comfortably within serverless timeout
   for (const m of due.slice(0, 3)) {
+    const previousReport = m.lastReportSlug
+      ? await getReportBySlug(m.lastReportSlug).catch(() => null)
+      : null;
+
     const now = new Date().toISOString();
     const record: ReviewRequestRecord = {
       id: generateId(4),
       ownerEmail: m.ownerEmail,
       url: m.url,
       siteCategory: m.siteCategory,
+      reviewLevel: m.reviewLevel,
+      authenticatedVisit: m.authenticatedVisit,
       targetRole: m.targetRole,
       focusQuestion: `Automated ${m.frequency} regression check`,
       status: "New",
       progressStage: "Scheduled monitor running",
-      version: m.lastReportSlug ? 2 : 1,
-      previousReportSlug: m.lastReportSlug,
+      version: previousReport ? 2 : 1,
+      previousReportSlug: previousReport?.slug ?? m.lastReportSlug,
       createdAt: now,
       updatedAt: now,
     };
     await saveRequest(record);
     const report = await runReviewPipeline(record);
     if (report) {
+      const regression = await notifyMonitorRegressionIfDetected({
+        monitor: m,
+        previousReport,
+        currentReport: report,
+      });
       await saveMonitor({
         ...m,
         lastRunAt: new Date().toISOString(),
         lastReportSlug: report.slug,
         lastAxeCount: report.diagnostics.axeDesktopViolations,
+        ...(regression.regressed
+          ? {
+              lastRegressionAt: new Date().toISOString(),
+              lastRegressionSummary: regression.summary,
+            }
+          : {}),
       });
-      executed.push({ id: m.id, url: m.url, reportSlug: report.slug });
+      executed.push({
+        id: m.id,
+        url: m.url,
+        reportSlug: report.slug,
+        regressionDetected: regression.regressed,
+        regressionReasons: regression.reasons,
+      });
     }
   }
 

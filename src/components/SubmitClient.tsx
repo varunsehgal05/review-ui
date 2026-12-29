@@ -285,6 +285,10 @@ export function SubmitClient({
   const [apiKeys, setApiKeys] = useState<ApiKeyRecord[]>(initialApiKeys);
   const [newRawKey, setNewRawKey] = useState<string | null>(null);
   const [keyBusy, setKeyBusy] = useState(false);
+  const [showGithubWizard, setShowGithubWizard] = useState(false);
+  const [ciBranch, setCiBranch] = useState("main");
+  const [ciMinDesktop, setCiMinDesktop] = useState(7);
+  const [ciCopied, setCiCopied] = useState(false);
 
   useEffect(() => {
     setRequests(initialRequests);
@@ -2157,6 +2161,11 @@ export function SubmitClient({
                               {(m.reviewLevel || "intermediate").toUpperCase()} ·{" "}
                               {m.enabled ? "Active" : "Paused"}
                             </div>
+                            {m.lastRegressionSummary && (
+                              <div className="font-mono-meta text-[10.5px] text-[#963c29] bg-[#fce8e6] border border-[#f2c8c2] rounded px-2 py-0.5 mt-1">
+                                Regression alert: {m.lastRegressionSummary}
+                              </div>
+                            )}
                           </div>
                           <div className="flex flex-wrap items-center gap-2 font-mono-meta text-[11px]">
                             <button
@@ -2237,16 +2246,106 @@ export function SubmitClient({
                     <h2 className="font-eyebrow text-[#394982]">
                       CI / API Keys ({apiKeys.length})
                     </h2>
-                    <button
-                      type="button"
-                      disabled={keyBusy}
-                      onClick={() => void handleCreateApiKey()}
-                      className="btn-interactive inline-flex items-center gap-1.5 rounded-full border border-[#141b33] px-3 py-1 font-mono-meta text-[11px] hover:bg-[#eef1f8] cursor-pointer disabled:opacity-60"
-                    >
-                      {keyBusy && <ButtonSpinner className="w-3 h-3" />}
-                      <span>{keyBusy ? "Creating…" : "+ New key"}</span>
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowGithubWizard((v) => !v)}
+                        className="btn-interactive rounded-full border border-[#cbd0de] bg-[#fffefa] px-3 py-1 font-mono-meta text-[11px] text-[#394982] hover:bg-[#eef1f8] cursor-pointer"
+                      >
+                        {showGithubWizard ? "Hide GitHub Wizard" : "GitHub CI Wizard"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={keyBusy}
+                        onClick={() => void handleCreateApiKey()}
+                        className="btn-interactive inline-flex items-center gap-1.5 rounded-full border border-[#141b33] px-3 py-1 font-mono-meta text-[11px] hover:bg-[#eef1f8] cursor-pointer disabled:opacity-60"
+                      >
+                        {keyBusy && <ButtonSpinner className="w-3 h-3" />}
+                        <span>{keyBusy ? "Creating…" : "+ New key"}</span>
+                      </button>
+                    </div>
                   </div>
+
+                  {showGithubWizard && (() => {
+                    const githubWorkflowYaml = `name: SiteScope Automated UX & AI Audit
+on:
+  pull_request:
+    branches: [${ciBranch || "main"}]
+
+jobs:
+  sitescope-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run SiteScope Audit
+        env:
+          SITESCOPE_API_KEY: \${{ secrets.SITESCOPE_API_KEY }}
+          PREVIEW_URL: \${{ github.event.pull_request.head.repo.homepage || 'https://sitescope.runs-on.dev' }}
+        run: |
+          RES=$(curl -sS -X POST "https://sitescope.runs-on.dev/api/v1/audit" \\
+            -H "Authorization: Bearer $SITESCOPE_API_KEY" \\
+            -H "Content-Type: application/json" \\
+            -d "{\\"url\\":\\"$PREVIEW_URL\\",\\"waitForResult\\":true}")
+          echo "$RES" | jq .
+          DESKTOP=$(echo "$RES" | jq -r '.scorecard.desktopScore // 0')
+          if [ "$DESKTOP" -lt ${ciMinDesktop} ]; then
+            echo "Desktop UX score ($DESKTOP/10) is below minimum threshold (${ciMinDesktop}/10)"
+            exit 1
+          fi`;
+                    return (
+                      <div className="rounded-[12px] border border-[#cbd0de] bg-[#fffefa] p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <div className="font-mono-meta text-[10.5px] uppercase text-[#394982] font-semibold">
+                              GitHub Actions Onboarding Wizard
+                            </div>
+                            <p className="text-[12px] text-[#4a5572]">
+                              Add <code className="text-[#141b33]">SITESCOPE_API_KEY</code> to your repo Secrets and save as <code className="text-[#141b33]">.github/workflows/sitescope-audit.yml</code>.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(githubWorkflowYaml);
+                              setCiCopied(true);
+                              setTimeout(() => setCiCopied(false), 2000);
+                            }}
+                            className="rounded-full bg-[#141b33] text-[#f5d565] px-3 py-1 font-mono-meta text-[11px] cursor-pointer"
+                          >
+                            {ciCopied ? "Copied YAML ✓" : "Copy YAML"}
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[12px]">
+                          <label className="space-y-1">
+                            <span className="font-mono-meta text-[10px] uppercase text-[#4a5572] block">
+                              Target branch
+                            </span>
+                            <input
+                              type="text"
+                              value={ciBranch}
+                              onChange={(e) => setCiBranch(e.target.value)}
+                              className="w-full rounded-[8px] border border-[#cbd0de] bg-[#faf9f4] px-2.5 py-1 font-mono-meta text-[12px]"
+                            />
+                          </label>
+                          <label className="space-y-1">
+                            <span className="font-mono-meta text-[10px] uppercase text-[#4a5572] block">
+                              Fail PR if Desktop UX &lt; ({ciMinDesktop}/10)
+                            </span>
+                            <input
+                              type="range"
+                              min={4}
+                              max={9}
+                              value={ciMinDesktop}
+                              onChange={(e) => setCiMinDesktop(Number(e.target.value))}
+                              className="w-full accent-[#141b33]"
+                            />
+                          </label>
+                        </div>
+                        <pre className="whitespace-pre-wrap font-mono-meta text-[11px] text-[#e8ecf5] bg-[#141b33] p-3 rounded-[8px] overflow-x-auto">
+                          {githubWorkflowYaml}
+                        </pre>
+                      </div>
+                    );
+                  })()}
 
                   {newRawKey && (
                     <div className="rounded-[10px] border border-[#394982] bg-[#141b33] text-[#faf9f4] p-3.5 space-y-2">

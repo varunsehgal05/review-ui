@@ -38,6 +38,7 @@ import {
 import { DEFAULT_USER_SETTINGS } from "@/lib/settings-defaults";
 import { signUserWebhookPayload } from "@/lib/user-webhooks";
 import { generateReportFromAudit } from "@/lib/llm-critic";
+import { evaluateMonitorRegression } from "@/lib/monitor-alerts";
 import {
   buildAccessibilityScorecard,
   buildLcpAdvisor,
@@ -1289,5 +1290,28 @@ describe("Point-to-point button, pin & funnel helpers", () => {
     expect(a11y.score).toBeLessThan(85);
     expect(a11y.missingAltImages).toBe(3);
     expect(a11y.coverageNote).toContain("lightweight DOM accessibility checks");
+  });
+
+  it("detects scheduled monitor regressions across UX score, LCP, and Axe counts", () => {
+    const prev = structuredClone(SAMPLE_REPORT);
+    prev.diagnostics.scores = { desktopScore: 8, mobileScore: 8, aiScore: 7, grade: "B" };
+    prev.diagnostics.webVitals = { ttfbMs: 120, fcpMs: 800, lcpMs: 1400, cls: 0.01 };
+    prev.diagnostics.axeDesktopViolations = 1;
+    prev.diagnostics.axeMobileViolations = 0;
+
+    const stable = structuredClone(prev);
+    expect(evaluateMonitorRegression(prev, stable).regressed).toBe(false);
+
+    const degraded = structuredClone(prev);
+    degraded.diagnostics.scores = { desktopScore: 6, mobileScore: 8, aiScore: 7, grade: "C" };
+    degraded.diagnostics.webVitals = { ttfbMs: 180, fcpMs: 1100, lcpMs: 3200, cls: 0.04 };
+    degraded.diagnostics.axeDesktopViolations = 4;
+
+    const res = evaluateMonitorRegression(prev, degraded);
+    expect(res.regressed).toBe(true);
+    expect(res.desktopDelta).toBe(-2);
+    expect(res.lcpDeltaMs).toBe(1800);
+    expect(res.axeDelta).toBe(3);
+    expect(res.reasons.length).toBeGreaterThanOrEqual(3);
   });
 });

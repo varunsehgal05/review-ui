@@ -545,6 +545,8 @@ export interface ScheduledMonitor {
   lastRunAt?: string;
   lastReportSlug?: string;
   lastAxeCount?: number;
+  lastRegressionAt?: string;
+  lastRegressionSummary?: string;
   createdAt: string;
 }
 

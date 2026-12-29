@@ -60,7 +60,10 @@ export function LeaderboardClient({
   const [sortBy, setSortBy] = useState<
     "points" | "followers" | "ai" | "newest"
   >("points");
-  const [onlyThisWeek, setOnlyThisWeek] = useState(false);
+  const [timeframeFilter, setTimeframeFilter] = useState<"all" | "week" | "30d">(
+    "all"
+  );
+  const [gradeFilter, setGradeFilter] = useState<"all" | "A" | "standout">("all");
   const [query, setQuery] = useState("");
   const [followBusyHandle, setFollowBusyHandle] = useState<string | null>(null);
   const [expandedBreakdownId, setExpandedBreakdownId] = useState<string | null>(null);
@@ -78,9 +81,22 @@ export function LeaderboardClient({
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
+    const nowMs = Date.now();
     const list = entries.filter((e) => {
       if (domainFilter !== "all" && e.domain !== domainFilter) return false;
-      if (onlyThisWeek && e.weekKey !== currentWeek) return false;
+      if (timeframeFilter === "week" && e.weekKey !== currentWeek) return false;
+      if (timeframeFilter === "30d") {
+        const ageMs = nowMs - new Date(e.publishedAt).getTime();
+        if (Number.isFinite(ageMs) && ageMs > 30 * 24 * 60 * 60 * 1000) return false;
+      }
+      if (gradeFilter === "A" && e.grade !== "A") return false;
+      if (
+        gradeFilter === "standout" &&
+        e.tier !== "Flagship" &&
+        e.tier !== "Standout"
+      ) {
+        return false;
+      }
       if (!q) return true;
       return (
         e.siteTitle.toLowerCase().includes(q) ||
@@ -113,7 +129,7 @@ export function LeaderboardClient({
         new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime()
       );
     });
-  }, [entries, domainFilter, onlyThisWeek, currentWeek, query, sortBy]);
+  }, [entries, domainFilter, timeframeFilter, gradeFilter, currentWeek, query, sortBy]);
 
   async function handleToggleFollow(targetHandle: string, ownerEmail: string) {
     if (!viewerEmail) {
@@ -289,18 +305,40 @@ export function LeaderboardClient({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={() => setOnlyThisWeek((v) => !v)}
-                className={`rounded-full px-3.5 py-1.5 text-[12px] font-medium border cursor-pointer transition-colors ${
-                  onlyThisWeek
-                    ? "bg-[#394982] text-[#faf9f4] border-[#394982]"
-                    : "bg-[#fffefa] text-[#4a5572] border-[#cbd0de] hover:text-[#141b33]"
-                }`}
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  { id: "all", label: "All time" },
+                  { id: "week", label: "This week" },
+                  { id: "30d", label: "Last 30 days" },
+                ] as const
+              ).map((tf) => (
+                <button
+                  key={tf.id}
+                  type="button"
+                  onClick={() => setTimeframeFilter(tf.id)}
+                  className={`rounded-full px-3 py-1.5 text-[12px] font-medium border cursor-pointer transition-colors ${
+                    timeframeFilter === tf.id
+                      ? "bg-[#394982] text-[#faf9f4] border-[#394982]"
+                      : "bg-[#fffefa] text-[#4a5572] border-[#cbd0de] hover:text-[#141b33]"
+                  }`}
+                >
+                  {tf.label}
+                </button>
+              ))}
+
+              <select
+                aria-label="Filter leaderboard grade tier"
+                value={gradeFilter}
+                onChange={(e) =>
+                  setGradeFilter(e.target.value as "all" | "A" | "standout")
+                }
+                className="rounded-full border border-[#cbd0de] bg-[#fffefa] px-3 py-1.5 text-[12px] text-[#141b33]"
               >
-                {onlyThisWeek ? "Showing this week only ✓" : "Filter: This week's drops"}
-              </button>
+                <option value="all">Tier: All grades</option>
+                <option value="A">Tier: Grade A only</option>
+                <option value="standout">Tier: Flagship &amp; Standout</option>
+              </select>
 
               <select
                 aria-label="Sort leaderboard"
