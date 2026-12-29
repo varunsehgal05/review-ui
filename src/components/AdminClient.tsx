@@ -2608,16 +2608,32 @@ export function AdminClient({
           {/* TAB 4: USER FEEDBACK INBOX */}
           {tab === "feedback" && (
             <div className="space-y-4">
-              {findingRules.length > 0 && (
-                <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-5 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="font-eyebrow text-[#394982]">
-                      DETECTION ACCURACY &amp; FALSE-POSITIVE LEARNING
-                    </div>
+              <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-eyebrow text-[#394982]">
+                    DETECTION ACCURACY &amp; FALSE-POSITIVE LEARNING
+                  </div>
+                  <div className="flex items-center gap-3">
                     <span className="font-mono-meta text-[11px] text-[#4a5572]">
                       Aggregated from user finding ratings ({findingRules.length} rules)
                     </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        fetch("/api/findings-feedback")
+                          .then((r) => (r.ok ? r.json() : null))
+                          .then((d: { ruleSummary?: typeof findingRules } | null) => {
+                            if (d?.ruleSummary) setFindingRules(d.ruleSummary);
+                          })
+                          .catch(() => {});
+                      }}
+                      className="rounded-full border border-[#cbd0de] bg-[#faf9f4] px-2.5 py-0.5 font-mono-meta text-[10px] text-[#394982] hover:bg-[#eef1f8] cursor-pointer"
+                    >
+                      Refresh ↻
+                    </button>
                   </div>
+                </div>
+                {findingRules.length > 0 ? (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[12px]">
                     {findingRules.slice(0, 8).map((fr) => (
                       <div
@@ -2641,8 +2657,13 @@ export function AdminClient({
                       </div>
                     ))}
                   </div>
-                </div>
-              )}
+                ) : (
+                  <p className="text-[12.5px] text-[#4a5572]">
+                    No finding-accuracy votes recorded yet — click <strong>✓ Accurate</strong> or{" "}
+                    <strong>Flag false positive</strong> inside any report note&apos;s Discussion panel to tune rule precision.
+                  </p>
+                )}
+              </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap gap-1.5">

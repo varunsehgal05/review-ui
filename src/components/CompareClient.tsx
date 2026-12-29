@@ -284,24 +284,31 @@ export function CompareClient({
 
             {/* Environment Parity & Change Detector Summary */}
             {(() => {
-              const envDiffs = compareEnvironmentManifests(
-                left.diagnostics.environmentManifest,
-                right.diagnostics.environmentManifest
-              );
+              const leftEnv = left.diagnostics.environmentManifest;
+              const rightEnv = right.diagnostics.environmentManifest;
+              const envDiffs = compareEnvironmentManifests(leftEnv, rightEnv);
               const domChanges = detectWebsiteChangeDelta(
                 left.diagnostics.changeSnapshot,
                 right.diagnostics.changeSnapshot
               );
-              if (envDiffs.length === 0 && !domChanges.hasChanges) return null;
+              const hasManifest = Boolean(leftEnv || rightEnv);
               return (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-4 space-y-2">
                     <div className="font-eyebrow text-[#394982]">
                       AUDIT ENVIRONMENT PARITY CHECK
                     </div>
-                    {envDiffs.length === 0 ? (
+                    {!hasManifest ? (
+                      <p className="text-[13px] text-[#4a5572]">
+                        Environment manifests were not captured on these earlier baseline snapshots. Fresh audits automatically record browser, viewport, locale, and simulation parity.
+                      </p>
+                    ) : !leftEnv || !rightEnv ? (
+                      <p className="text-[13px] text-[#8a5612]">
+                        Only one side ({leftEnv ? left.siteTitle : right.siteTitle}) carries a reproducible Environment Manifest — re-audit the other report for full condition parity.
+                      </p>
+                    ) : envDiffs.length === 0 ? (
                       <p className="text-[13px] text-[#245c4b]">
-                        Both reports ran under matching Chromium, viewport, locale, and simulation conditions.
+                        Both reports ran under matching Chromium ({leftEnv.browserVersion}), viewport, locale ({leftEnv.locale}), and simulation conditions.
                       </p>
                     ) : (
                       <ul className="list-disc pl-4 text-[13px] text-[#8a5612] space-y-1">
