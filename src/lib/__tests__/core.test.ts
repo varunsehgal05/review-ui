@@ -63,6 +63,27 @@ import {
   signWsToken,
   verifyWebhookSignature,
 } from "@/lib/worker-auth";
+import {
+  buildAuditCoverageMap,
+  buildCookiePrivacyAudit,
+  buildLocalizationAudit,
+  buildSmartIssueGroups,
+  buildTechnicalSeoAudit,
+  buildWebsiteChangeSnapshot,
+  compareEnvironmentManifests,
+  detectWebsiteChangeDelta,
+} from "@/lib/intelligence";
+import {
+  buildOwnershipVerificationToken,
+  normalizeDomainHost,
+} from "@/lib/ownership";
+import {
+  buildEvidenceSkillMatrix,
+  buildRecruiterImpressionReview,
+  buildSixDimensionScorecard,
+  diagnoseResumeParsing,
+  extractStructuredJd,
+} from "@/lib/ats-scoring";
 import { reconcileStaleRequest } from "@/lib/storage";
 import { checkSafeFilename, checkSafeText } from "@/lib/moderation";
 import {
@@ -1392,5 +1413,251 @@ describe("Point-to-point button, pin & funnel helpers", () => {
     expect(adminPrimary.maxReviews).toBeNull();
     expect(adminSecondary.allowed).toBe(true);
     expect(adminSecondary.maxReviews).toBeNull();
+  });
+
+  it("builds Audit Coverage Map and groups repeated issues by root cause", () => {
+    const aToZ = {
+      discoveredCount: 10,
+      testedCount: 8,
+      summary: "Tested 8/10 controls",
+      items: [
+        {
+          id: "c1",
+          label: "Nav Link 1",
+          kind: "link",
+          outcome: "navigated",
+          detail: "ok",
+          durationMs: 120,
+          selector: "header nav a",
+          hitboxPx: { width: 32, height: 28 },
+          focusVisible: false,
+          parentApp: "/",
+        },
+        {
+          id: "c2",
+          label: "Nav Link 2",
+          kind: "link",
+          outcome: "navigated",
+          detail: "ok",
+          durationMs: 110,
+          selector: "header nav a",
+          hitboxPx: { width: 34, height: 28 },
+          focusVisible: false,
+          parentApp: "/pricing",
+        },
+        {
+          id: "c3",
+          label: "Dead CTA",
+          kind: "button",
+          outcome: "no_op",
+          detail: "no reaction",
+          durationMs: 250,
+          selector: "button.cta",
+          parentApp: "/",
+        },
+        {
+          id: "c4",
+          label: "Dead Modal",
+          kind: "button",
+          outcome: "error",
+          detail: "timeout",
+          durationMs: 300,
+          selector: "button.modal",
+          parentApp: "/about",
+        },
+      ],
+    } as const;
+
+    const covInteractive = buildAuditCoverageMap({
+      auditMode: "interactive",
+      aToZAudit: aToZ as never,
+      subPagesAuditedCount: 2,
+      discoveredPagesCount: 3,
+      authRequiredBlocked: true,
+    });
+    expect(covInteractive.pagesTested).toBe(2);
+    expect(covInteractive.pagesSkipped).toBe(1);
+    expect(covInteractive.controlsTested).toBe(8);
+    expect(covInteractive.controlsSkipped).toBe(2);
+    expect(covInteractive.coveragePct).toBeGreaterThan(0);
+    expect(covInteractive.skippedItems.some((s) => s.reason === "auth_required")).toBe(true);
+
+    const covReadonly = buildAuditCoverageMap({
+      auditMode: "readonly",
+      aToZAudit: aToZ as never,
+      subPagesAuditedCount: 1,
+      discoveredPagesCount: 1,
+    });
+    expect(covReadonly.controlsTested).toBe(0);
+    expect(covReadonly.skippedItems.some((s) => s.reason === "readonly_mode")).toBe(true);
+
+    const groups = buildSmartIssueGroups({
+      aToZAudit: aToZ as never,
+      axeSummary: [{ id: "color-contrast", impact: "serious", description: "Contrast", nodes: 4 }],
+    });
+    expect(groups.some((g) => g.id === "root-small-tap" && g.affectedCount === 2)).toBe(true);
+    expect(groups.some((g) => g.id === "root-focus-ring" && g.affectedCount === 2)).toBe(true);
+    expect(groups.some((g) => g.id === "root-dead-controls" && g.affectedCount === 2)).toBe(true);
+    expect(groups.some((g) => g.id === "root-axe-color-contrast" && g.affectedCount === 4)).toBe(true);
+  });
+
+  it("detects DOM & content changes and environment parity diffs", () => {
+    const snap1 = buildWebsiteChangeSnapshot({
+      sectionCount: 5,
+      navLabels: ["Home", "Features", "Pricing"],
+      headingSample: "Build faster websites",
+      ctaCount: 4,
+      heroImageSrc: "/hero-v1.png",
+    });
+    const snap2 = buildWebsiteChangeSnapshot({
+      sectionCount: 6,
+      navLabels: ["Home", "Features", "Pricing", "Docs"],
+      headingSample: "Ship safer websites",
+      ctaCount: 7,
+      heroImageSrc: "/hero-v2.png",
+    });
+    const delta = detectWebsiteChangeDelta(snap1, snap2);
+    expect(delta.hasChanges).toBe(true);
+    expect(delta.changes.length).toBeGreaterThanOrEqual(4);
+
+    const envDiffs = compareEnvironmentManifests(
+      {
+        browserName: "Chromium",
+        browserVersion: "130.0",
+        osPlatform: "linux",
+        desktopViewport: "1440x900",
+        mobileViewport: "390x844",
+        networkProfile: "normal",
+        locale: "en-US",
+        timezone: "UTC",
+        engineVersion: "SiteScope 4.0",
+        auditMode: "interactive",
+        simulatedConditions: ["Dark Mode"],
+        cacheState: "fresh",
+        capturedAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        browserName: "Chromium",
+        browserVersion: "131.0",
+        osPlatform: "linux",
+        desktopViewport: "1440x900",
+        mobileViewport: "390x844",
+        networkProfile: "slow_4g",
+        locale: "hi-IN",
+        timezone: "UTC",
+        engineVersion: "SiteScope 4.0",
+        auditMode: "readonly",
+        simulatedConditions: ["Slow 4G"],
+        cacheState: "fresh",
+        capturedAt: "2026-01-02T00:00:00.000Z",
+      }
+    );
+    expect(envDiffs.length).toBe(5);
+  });
+
+  it("audits Localization/RTL, Technical SEO, Cookie Privacy UX, and Ownership Tokens", () => {
+    const loc = buildLocalizationAudit({
+      htmlLang: "",
+      hreflangs: ["en"],
+      rtlCharsCount: 45,
+      dirAttr: "ltr",
+      overflowCount: 2,
+      mixedLanguageSignals: ["Home button in English on /hi"],
+    });
+    expect(loc.detectedScriptDirection).toBe("rtl");
+    expect(loc.directionMismatch).toBe(true);
+    expect(loc.verdict).toBe("fail");
+    expect(loc.overflowIssuesCount).toBe(2);
+
+    const seo = buildTechnicalSeoAudit({
+      probe: {
+        titleLength: 42,
+        metaDescriptionLength: 120,
+        canonicalUrl: "https://example.com/",
+        sitemapLinked: true,
+        structuredDataCount: 2,
+      },
+      hasRobotsTxt: true,
+    });
+    expect(seo.grade).toBe("A");
+    expect(seo.score).toBe(100);
+
+    const privacyWarn = buildCookiePrivacyAudit({
+      consentBannerDetected: true,
+      acceptButtonFound: true,
+      rejectOrManageFound: false,
+      thirdPartyHosts: ["www.googletagmanager.com", "cdn.segment.com"],
+    });
+    expect(privacyWarn.verdict).toBe("review_needed");
+    expect(privacyWarn.preConsentThirdPartyCount).toBe(2);
+
+    expect(normalizeDomainHost("https://WWW.Example.com/path")).toBe("example.com");
+    const t1 = buildOwnershipVerificationToken("User@Example.com", "example.com");
+    const t2 = buildOwnershipVerificationToken("user@example.com", "example.com");
+    expect(t1).toBe(t2);
+    expect(t1.startsWith("sitescope-verify=")).toBe(true);
+  });
+
+  it("powers Résumé Intelligence 2.0 parsing diagnostics, evidence matrix, recruiter scan & scorecard", () => {
+    const resumeText = [
+      "Varun Sehgal | Frontend Engineer",
+      "varun@example.com | +91 9876543210 | github.com/varun",
+      "Experience",
+      "Frontend Engineer - Built React and TypeScript design systems reducing bundle size by 35% and serving 12000 users.",
+      "Worked on dashboard charts and helped with QA reviews.",
+      "Projects",
+      "SiteScope - Architected Next.js and Playwright auditing platform with 99% uptime.",
+      "Education",
+      "B.Tech in Computer Science",
+      "Skills: React, TypeScript, Next.js, Node.js, Learning Docker",
+    ].join("\n");
+
+    const diag = diagnoseResumeParsing(resumeText);
+    expect(diag.contactDetected).toBe(true);
+    expect(diag.educationDetected).toBe(true);
+    expect(diag.experienceDetected).toBe(true);
+    expect(diag.skillsDetected).toBe(true);
+    expect(diag.projectsDetected).toBe(true);
+
+    const jdText = [
+      "Required Skills: React, TypeScript, AWS",
+      "Build responsive web applications",
+      "Collaborate with product designers",
+      "Preferred: Docker",
+      "2+ years experience",
+    ].join("\n");
+
+    const jd = extractStructuredJd(jdText);
+    expect(jd.requiredSkills.some((s) => /react/i.test(s))).toBe(true);
+    expect(jd.requiredSkills.some((s) => /typescript/i.test(s))).toBe(true);
+    expect(jd.preferredSkills.some((s) => /docker/i.test(s))).toBe(true);
+    expect(jd.experienceRequirement).toContain("2+");
+
+    const matrix = buildEvidenceSkillMatrix({
+      resumeText,
+      jdText,
+      portfolioText: "Featured case study built with React and Next.js",
+    });
+    const reactRow = matrix.find((m) => m.skill === "React");
+    const awsRow = matrix.find((m) => /aws/i.test(m.skill));
+    const dockerRow = matrix.find((m) => /docker/i.test(m.skill));
+    expect(reactRow?.status).toBe("demonstrated");
+    expect(awsRow?.status).toBe("not_found");
+    expect(dockerRow?.status).toBe("unclear");
+
+    const recruiter = buildRecruiterImpressionReview(resumeText, "Frontend Engineer");
+    expect(recruiter.weakBulletsCount).toBeGreaterThanOrEqual(1);
+    expect(recruiter.whatWorks.length).toBeGreaterThanOrEqual(1);
+
+    const card = buildSixDimensionScorecard({
+      atsParsabilityPct: 90,
+      jdMatchPct: 80,
+      techSkillsPct: 85,
+      experienceImpactPct: 75,
+      projectsEvidencePct: 82,
+      readabilityPct: 88,
+    });
+    expect(card.overall).toBeGreaterThanOrEqual(80);
+    expect(card.atsParsing).toBe(90);
   });
 });

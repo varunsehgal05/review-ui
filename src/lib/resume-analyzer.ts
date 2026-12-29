@@ -2,9 +2,16 @@ import zlib from "node:zlib";
 import { extractText } from "unpdf";
 import { safeServerFetch, verifyPdfMagicBytes } from "@/lib/security";
 import {
+  buildBenchmarkJobDescription,
+  buildEvidenceSkillMatrix,
+  buildRecruiterImpressionReview,
+  buildSixDimensionScorecard,
   detectCandidateRole,
+  diagnoseResumeParsing,
   evaluateAtsAgainstJobDescription,
+  extractCandidateBullets,
   extractSkillsFromText,
+  extractStructuredJd,
 } from "@/lib/ats-scoring";
 import type {
   ResumeIdentityMismatch,
@@ -664,6 +671,42 @@ export function buildBaselineResumeReview(params: {
     targetUrl,
   });
 
+  const parsingDiagnostics = diagnoseResumeParsing(primaryText);
+  const effectiveJd =
+    jobDescription && jobDescription.trim().length >= 25
+      ? jobDescription
+      : buildBenchmarkJobDescription(roleTrack, reviewLevel).jdText;
+  const jdStructured = extractStructuredJd(effectiveJd);
+  const skillEvidenceMatrix = buildEvidenceSkillMatrix({
+    resumeText: primaryText,
+    jdText: effectiveJd,
+    portfolioText: siteText,
+  });
+  const recruiterReview = buildRecruiterImpressionReview(primaryText, spec.roleLabel);
+  const candidateBullets = extractCandidateBullets(primaryText);
+
+  const demonstratedCount = skillEvidenceMatrix.filter(
+    (s) => s.status === "demonstrated"
+  ).length;
+  const projectsEvidencePct = Math.min(
+    100,
+    35 + demonstratedCount * 14 + (parsingDiagnostics.projectsDetected ? 15 : 0)
+  );
+  const readabilityPct = Math.min(
+    100,
+    60 +
+      (recruiterReview.whatWorks.length * 12) -
+      recruiterReview.weakBulletsCount * 8
+  );
+  const sixDimensions = buildSixDimensionScorecard({
+    atsParsabilityPct: atsReview?.breakdown.atsParsabilityPct ?? 70,
+    jdMatchPct: atsReview?.atsScore ?? resumeScore,
+    techSkillsPct: Math.round((matchedCore / totalCore) * 70 + aiSkillsScore * 0.3),
+    experienceImpactPct: atsReview?.breakdown.impactEvidencePct ?? (hasQuantImpact ? 78 : 48),
+    projectsEvidencePct,
+    readabilityPct: Math.max(30, readabilityPct),
+  });
+
   return {
     found: Boolean(resumeArtifacts?.found),
     source,
@@ -694,5 +737,11 @@ export function buildBaselineResumeReview(params: {
         : ["Keep tailoring bullet points with measurable impact metrics and current 2026 AI workflows."],
     extractedCharCount: primaryText.length,
     ...(atsReview ? { atsReview } : {}),
+    sixDimensions,
+    parsingDiagnostics,
+    recruiterReview,
+    skillEvidenceMatrix,
+    jdStructured,
+    candidateBullets,
   };
 }

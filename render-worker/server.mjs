@@ -1106,12 +1106,21 @@ async function runHeadlessAudit({
   category = "other",
   focusQuestion = "",
   auditDepth = "full",
+  auditMode = "interactive",
+  simulationOptions,
   authConfig,
   resumeInput,
   customScenarios,
   onStage,
 }) {
   const { normalizedUrl } = await assertPublicResolvedHost(url);
+  const simulatedConditions = [];
+  if (simulationOptions?.slow4g) simulatedConditions.push("Slow 4G");
+  if (simulationOptions?.zoom200) simulatedConditions.push("200% Zoom");
+  if (simulationOptions?.darkMode) simulatedConditions.push("Dark Mode");
+  if (simulationOptions?.reducedMotion) simulatedConditions.push("Reduced Motion");
+  if (simulationOptions?.tabletViewport) simulatedConditions.push("Tablet 768×1024");
+  if (simulationOptions?.locale) simulatedConditions.push(`Locale ${simulationOptions.locale}`);
 
   const hasAuthSession = Boolean(
     authConfig &&
@@ -1230,10 +1239,15 @@ async function runHeadlessAudit({
     }
 
     const desktopContext = await browser.newContext({
-      viewport: { width: 1440, height: 900 },
-      reducedMotion: "no-preference",
+      viewport: simulationOptions?.tabletViewport
+        ? { width: 768, height: 1024 }
+        : { width: 1440, height: 900 },
+      reducedMotion: simulationOptions?.reducedMotion ? "reduce" : "no-preference",
+      colorScheme: simulationOptions?.darkMode ? "dark" : "light",
+      ...(simulationOptions?.locale ? { locale: simulationOptions.locale } : {}),
       acceptDownloads: true,
     });
+    const browserVersionStr = browser?.version?.() || "Chromium";
     const shouldBlockHeavyAsset = (reqUrl, rType) => {
       if (rType === "media" || rType === "eventsource" || rType === "websocket") return true;
       if (
@@ -1329,6 +1343,16 @@ async function runHeadlessAudit({
     const page = await desktopContext.newPage();
     activeMainPage = page;
     const desktopCdp = await desktopContext.newCDPSession(page).catch(() => null);
+    if (desktopCdp && simulationOptions?.slow4g) {
+      await desktopCdp
+        .send("Network.emulateNetworkConditions", {
+          offline: false,
+          latency: 160,
+          downloadThroughput: (1.6 * 1024 * 1024) / 8,
+          uploadThroughput: (750 * 1024) / 8,
+        })
+        .catch(() => {});
+    }
     let lastGoodDesktopShot = null;
     const captureViewportJpeg = async (quality = 55, scale = 1) => {
       if (desktopCdp) {
@@ -2226,7 +2250,7 @@ async function runHeadlessAudit({
       })
       .slice(0, isFullAtoZ ? (isRenderEnv ? 4 : 5) : 2);
 
-    const maxItems = isFullAtoZ ? (isRenderEnv ? 48 : 60) : 12;
+    const maxItems = auditMode === "readonly" ? 0 : isFullAtoZ ? (isRenderEnv ? 48 : 60) : 12;
     const orderedQueue = [
       ...dockAppsPrimary.slice(0, 18),
       ...resumeControls.slice(0, 1),
@@ -4220,6 +4244,9 @@ async function runHeadlessAudit({
           }
         : undefined;
 
+    if (simulationOptions?.zoom200) {
+      await page.evaluate(() => { document.documentElement.style.zoom = "2"; }).catch(() => {});
+    }
     const extraAudit = await page.evaluate((baseUrl) => {
       const nav = performance.getEntriesByType("navigation")[0];
       const ttfbMs = nav ? Math.max(0, Math.round(nav.responseStart - nav.requestStart)) : 0;
@@ -4386,6 +4413,39 @@ async function runHeadlessAudit({
         .filter(Boolean)
         .slice(0, 8);
 
+      const htmlLang = document.documentElement.getAttribute("lang")?.trim() || "";
+      const dirAttr = document.documentElement.getAttribute("dir")?.trim() || "";
+      const hreflangs = Array.from(document.querySelectorAll('link[rel="alternate"][hreflang]'))
+        .map((el) => el.getAttribute("hreflang")?.trim() || "")
+        .filter(Boolean)
+        .slice(0, 10);
+      const bodyStr = (document.body?.innerText || "").trim();
+      const rtlCharsCount = (bodyStr.match(/[\u0590-\u05FF\u0600-\u06FF]/g) || []).length;
+      const mixedLanguageSignals = [];
+      if (htmlLang && !/^en/i.test(htmlLang) && /\b(sign in|contact us|get started|read more|home|about)\b/i.test(navLabels.join(" "))) {
+        mixedLanguageSignals.push("English navigation labels appear inside non-English page");
+      }
+      const sectionCount = document.querySelectorAll("main > section, section, article").length;
+      const headingSample = Array.from(document.querySelectorAll("h1, h2, h3"))
+        .slice(0, 8)
+        .map((h) => (h.textContent || "").trim())
+        .join(" | ");
+      const heroImgEl = document.querySelector("main img, section img, img");
+      const heroImageSrc = heroImgEl?.currentSrc || heroImgEl?.getAttribute("src") || "";
+      const sitemapLinked = Boolean(document.querySelector('link[rel="sitemap"]'));
+      const structuredDataCount = document.querySelectorAll('script[type="application/ld+json"]').length;
+      const consentEl = Array.from(
+        document.querySelectorAll('[id*="cookie" i], [class*="cookie" i], [id*="consent" i], [class*="consent" i], [aria-label*="cookie" i]')
+      ).find((el) => (el.innerText || "").trim().length > 20);
+      const bannerTxt = (consentEl?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 120);
+      const consentBtns = Array.from((consentEl || document).querySelectorAll("button, a[role='button']"))
+        .map((b) => (b.innerText || "").trim().toLowerCase());
+      const acceptButtonFound = consentBtns.some((t) => /\b(accept|allow|agree)\b/.test(t));
+      const rejectOrManageFound = consentBtns.some((t) =>
+        /\b(reject|decline|deny|necessary only|manage|preferences|settings|customi[sz]e)\b/.test(t)
+      );
+      const docOverflowCount = document.documentElement.scrollWidth > window.innerWidth + 4 ? 1 : 0;
+
       const vw = window.innerWidth || 1440;
       const vh = window.innerHeight || 900;
       const boxFor = (el, role, label) => {
@@ -4448,6 +4508,30 @@ async function runHeadlessAudit({
         lcpDetail,
         mixedContentUrls,
         thirdPartyHosts,
+        intelligenceProbe: {
+          htmlLang,
+          dirAttr,
+          hreflangs,
+          mixedLanguageSignals,
+          rtlCharsCount,
+          overflowCount: docOverflowCount,
+          sectionCount,
+          navLabels,
+          headingSample,
+          ctaCount: aboveFoldCtaLabels.length,
+          heroImageSrc: heroImageSrc.slice(0, 180),
+          titleLength: (document.title?.trim() || "").length,
+          metaDescriptionLength: seoOg.description.length,
+          canonicalUrl: seoOg.canonicalUrl,
+          metaRobots,
+          sitemapLinked,
+          structuredDataCount,
+          consentBannerDetected: Boolean(consentEl),
+          bannerSample: bannerTxt,
+          acceptButtonFound,
+          rejectOrManageFound,
+          thirdPartyHosts,
+        },
       };
     }, normalizedUrl);
 
@@ -5073,6 +5157,25 @@ async function runHeadlessAudit({
           thirdPartyHosts: extraAudit.thirdPartyHosts || [],
         },
         ...(customScenarioResults ? { customScenarioResults } : {}),
+        intelligenceProbe: {
+          ...extraAudit.intelligenceProbe,
+          sitemapLinked: Boolean(extraAudit.intelligenceProbe?.sitemapLinked || aiDiscovery.hasSitemapXml),
+        },
+        environmentManifest: {
+          browserName: "Chromium",
+          browserVersion: browserVersionStr,
+          osPlatform: process.platform,
+          desktopViewport: simulationOptions?.tabletViewport ? "768×1024" : "1440×900",
+          mobileViewport: "390×844",
+          networkProfile: simulationOptions?.slow4g ? "Simulated Slow 4G (160ms RTT)" : "Standard",
+          locale: simulationOptions?.locale || "en-US",
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+          engineVersion: "sitescope-2.4",
+          auditMode,
+          simulatedConditions,
+          cacheState: "fresh",
+          capturedAt: new Date().toISOString(),
+        },
       },
       imagesBase64,
     };
@@ -5088,7 +5191,7 @@ app.post("/audit", async (req, res) => {
       return res.status(401).json({ error: "Unauthorized worker call." });
     }
   }
-  const { url, category = "other", focusQuestion = "", auditDepth = "full", authConfig, resumeInput, customScenarios } = req.body || {};
+  const { url, category = "other", focusQuestion = "", auditDepth = "full", auditMode = "interactive", simulationOptions, authConfig, resumeInput, customScenarios } = req.body || {};
   try {
     await assertPublicResolvedHost(url);
   } catch (err) {
@@ -5097,7 +5200,7 @@ app.post("/audit", async (req, res) => {
   try {
     const lane = auditDepth === "standard" ? "quick" : "full";
     const result = await enqueueWorkerJob(
-      () => runHeadlessAudit({ url, category, focusQuestion, auditDepth, authConfig, resumeInput, customScenarios }),
+      () => runHeadlessAudit({ url, category, focusQuestion, auditDepth, auditMode, simulationOptions, authConfig, resumeInput, customScenarios }),
       lane
     );
     res.json(result);
@@ -5169,6 +5272,8 @@ async function executeAndDeliverWebhookAudit({
   category = "other",
   focusQuestion = "",
   auditDepth = "full",
+  auditMode = "interactive",
+  simulationOptions,
   authConfig,
   resumeInput,
   customScenarios,
@@ -5223,6 +5328,8 @@ async function executeAndDeliverWebhookAudit({
         category,
         focusQuestion,
         auditDepth,
+        auditMode,
+        simulationOptions,
         authConfig,
         resumeInput,
         customScenarios,
@@ -5339,6 +5446,8 @@ app.post("/audit-async", async (req, res) => {
     category = "other",
     focusQuestion = "",
     auditDepth = "full",
+    auditMode = "interactive",
+    simulationOptions,
     authConfig,
     resumeInput,
     customScenarios,
@@ -5385,6 +5494,8 @@ app.post("/audit-async", async (req, res) => {
         category,
         focusQuestion,
         auditDepth,
+        auditMode,
+        simulationOptions,
         authConfig,
         resumeInput,
         customScenarios,

@@ -13,6 +13,7 @@ import {
 } from "@/lib/mailer";
 import { isMongoConfigured } from "@/lib/mongo";
 import { computeCategoryBenchmark } from "@/lib/benchmarking";
+import { detectWebsiteChangeDelta } from "@/lib/intelligence";
 import { verifyIssuesAcrossVersions } from "@/lib/point-to-point";
 import {
   getReportBySlug,
@@ -49,6 +50,8 @@ async function tryRenderWorkerAudit(
         category: record.siteCategory,
         focusQuestion: record.focusQuestion,
         auditDepth: record.auditDepth ?? "full",
+        ...(record.auditMode ? { auditMode: record.auditMode } : {}),
+        ...(record.simulationOptions ? { simulationOptions: record.simulationOptions } : {}),
         ...(authConfig ? { authConfig } : {}),
         ...(record.customScenarios && record.customScenarios.length > 0
           ? { customScenarios: record.customScenarios }
@@ -157,6 +160,8 @@ export async function dispatchAsyncWorkerAudit(
     category: record.siteCategory,
     focusQuestion: record.focusQuestion,
     auditDepth: record.auditDepth ?? "full",
+    ...(record.auditMode ? { auditMode: record.auditMode } : {}),
+    ...(record.simulationOptions ? { simulationOptions: record.simulationOptions } : {}),
     webhookUrl,
     callbackMeta: {
       startedAt: new Date(record.createdAt).getTime() || Date.now(),
@@ -458,6 +463,16 @@ export async function finalizeReportFromArtifacts(params: {
     }).catch(() => undefined);
   }
 
+  if (record.previousReportSlug && report.diagnostics.changeSnapshot) {
+    const prevRep = await getReportBySlug(record.previousReportSlug).catch(() => null);
+    if (prevRep?.diagnostics.changeSnapshot) {
+      report.diagnostics.changeDelta = detectWebsiteChangeDelta(
+        prevRep.diagnostics.changeSnapshot,
+        report.diagnostics.changeSnapshot
+      );
+    }
+  }
+
   const latestBeforeSave = await getRequest(record.id).catch(() => null);
   if (latestBeforeSave?.status === "Declined" || latestBeforeSave?.cancelledAt) {
     return { report: undefined as unknown as ReportData, updatedRequest: latestBeforeSave };
@@ -609,7 +624,9 @@ export async function runReviewPipeline(
         authConfig,
         record.auditDepth ?? "full",
         resumeInput,
-        record.customScenarios
+        record.customScenarios,
+        record.auditMode,
+        record.simulationOptions
       );
     }
 

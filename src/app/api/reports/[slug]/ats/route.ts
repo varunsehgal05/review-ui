@@ -2,6 +2,11 @@ import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { isAdminEmail } from "@/lib/admin";
 import {
+  buildEvidenceSkillMatrix,
+  buildSixDimensionScorecard,
+  extractStructuredJd,
+} from "@/lib/ats-scoring";
+import {
   evaluateAtsAgainstJobDescription,
   fetchResumeTextFromUrl,
 } from "@/lib/resume-analyzer";
@@ -126,6 +131,31 @@ export async function POST(
     );
   }
 
+  const jdStructured = extractStructuredJd(jobDescription);
+  const portfolioTxt = [
+    report.hero.intro,
+    report.hero.lead,
+    report.hero.reviewerNote,
+    ...(report.agents?.modes?.rendered?.facts?.map((f) => `${f.label} ${f.evidence || ""}`) || []),
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const skillEvidenceMatrix = buildEvidenceSkillMatrix({
+    resumeText,
+    jdText: jobDescription,
+    portfolioText: portfolioTxt,
+  });
+  const updatedSix = existingResume?.sixDimensions
+    ? buildSixDimensionScorecard({
+        atsParsabilityPct: atsReview.breakdown.atsParsabilityPct,
+        jdMatchPct: atsReview.atsScore,
+        techSkillsPct: existingResume.sixDimensions.technicalSkills,
+        experienceImpactPct: atsReview.breakdown.impactEvidencePct,
+        projectsEvidencePct: existingResume.sixDimensions.projectsEvidence,
+        readabilityPct: existingResume.sixDimensions.presentationReadability,
+      })
+    : undefined;
+
   const canPersist = isOwnerOrAdmin || isShared;
   if (canPersist && existingResume) {
     await saveReport({
@@ -136,10 +166,19 @@ export async function POST(
           ...existingResume,
           extractedResumeText: resumeText,
           atsReview,
+          jdStructured,
+          skillEvidenceMatrix,
+          ...(updatedSix ? { sixDimensions: updatedSix } : {}),
         },
       },
     });
   }
 
-  return NextResponse.json({ atsReview, persisted: canPersist });
+  return NextResponse.json({
+    atsReview,
+    jdStructured,
+    skillEvidenceMatrix,
+    ...(updatedSix ? { sixDimensions: updatedSix } : {}),
+    persisted: canPersist,
+  });
 }

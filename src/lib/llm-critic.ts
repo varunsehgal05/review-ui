@@ -9,6 +9,14 @@ import {
   buildLcpAdvisor,
   buildSecurityAudit,
 } from "@/lib/technical-audits";
+import {
+  buildAuditCoverageMap,
+  buildCookiePrivacyAudit,
+  buildLocalizationAudit,
+  buildSmartIssueGroups,
+  buildTechnicalSeoAudit,
+  buildWebsiteChangeSnapshot,
+} from "@/lib/intelligence";
 import type {
   DesignNote,
   GradeLevel,
@@ -1358,6 +1366,30 @@ export async function generateReportFromAudit(params: {
             })),
           }
         : {}),
+      environmentManifest: artifacts.environmentManifest,
+      auditCoverage: buildAuditCoverageMap({
+        auditMode: artifacts.environmentManifest?.auditMode,
+        aToZAudit: enrichedAtoZAudit,
+        subPagesAuditedCount: enrichedAtoZAudit?.subPagesAudited?.length ?? 1,
+        discoveredPagesCount: artifacts.journeyPages?.length ?? 1,
+        linkHealth: artifacts.linkHealth,
+        authRequiredBlocked:
+          artifacts.authenticatedVisit === false &&
+          (artifacts.runtimeHealth?.failedRequests.some((r) => r.status === 401 || r.status === 403) ?? false),
+      }),
+      groupedRootCauses: buildSmartIssueGroups({
+        aToZAudit: enrichedAtoZAudit,
+        axeSummary: artifacts.axeSummary,
+        linkHealth: artifacts.linkHealth,
+      }),
+      changeSnapshot: buildWebsiteChangeSnapshot(artifacts.intelligenceProbe),
+      localizationAudit: buildLocalizationAudit(artifacts.intelligenceProbe),
+      technicalSeoAudit: buildTechnicalSeoAudit({
+        probe: artifacts.intelligenceProbe,
+        linkHealth: artifacts.linkHealth,
+        hasRobotsTxt: artifacts.aiDiscovery.hasRobotsTxt,
+      }),
+      cookiePrivacyAudit: buildCookiePrivacyAudit(artifacts.intelligenceProbe),
       a11yScorecard: buildAccessibilityScorecard({
         axeDesktop: artifacts.axeSummary,
         axeMobile: artifacts.mobileAxeSummary ?? [],

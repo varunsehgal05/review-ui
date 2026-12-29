@@ -18,7 +18,9 @@ import {
 import type {
   ApiKeyRecord,
   AuditAuthConfig,
+  AuditMode,
   AuditProjectRecord,
+  AuditSimulationOptions,
   BatchAuditRecord,
   CustomTestStepInput,
   ReportData,
@@ -27,6 +29,7 @@ import type {
   ScheduledMonitor,
   SiteCategory,
   UserWebhookRecord,
+  VerifiedDomainRecord,
   WebhookEventType,
 } from "@/types/review";
 
@@ -210,6 +213,71 @@ export function SubmitClient({
     { action: "click", target: "a, button" },
     { action: "verify_text", target: "" },
   ]);
+
+  // Safe Audit Modes, Domain Ownership Verification & Environment Simulator
+  const [auditMode, setAuditMode] = useState<AuditMode>("interactive");
+  const [verifiedDomains, setVerifiedDomains] = useState<VerifiedDomainRecord[]>([]);
+  const [verifyMethod, setVerifyMethod] = useState<"dns_txt" | "well_known">("dns_txt");
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [verifyStatus, setVerifyStatus] = useState<{
+    token?: string;
+    host?: string;
+    detail?: string;
+    verified?: boolean;
+  } | null>(null);
+  const [useEnvSimulator, setUseEnvSimulator] = useState(false);
+  const [simOptions, setSimOptions] = useState<AuditSimulationOptions>({});
+  const [showRumEmbed, setShowRumEmbed] = useState(false);
+  const [rumSnippetCopied, setRumSnippetCopied] = useState(false);
+
+  useEffect(() => {
+    if (!userEmail) return;
+    fetch("/api/ownership/verify")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { domains?: VerifiedDomainRecord[] } | null) => {
+        if (d?.domains) setVerifiedDomains(d.domains);
+      })
+      .catch(() => {});
+  }, [userEmail]);
+
+  async function handleVerifyDomainOwnership() {
+    if (!url.trim()) {
+      setVerifyStatus({ detail: "Enter a Website URL above first before verifying ownership." });
+      return;
+    }
+    setVerifyBusy(true);
+    try {
+      const res = await fetch("/api/ownership/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ host: url.trim(), method: verifyMethod }),
+      });
+      const data = (await res.json()) as {
+        verified?: boolean;
+        host?: string;
+        token?: string;
+        detail?: string;
+        domain?: VerifiedDomainRecord;
+        error?: string;
+      };
+      if (data.verified && data.domain) {
+        setVerifiedDomains((prev) => [
+          data.domain!,
+          ...prev.filter((x) => x.host !== data.domain!.host),
+        ]);
+      }
+      setVerifyStatus({
+        verified: Boolean(data.verified),
+        host: data.host,
+        token: data.token,
+        detail: data.detail || data.error,
+      });
+    } catch {
+      setVerifyStatus({ detail: "Network error checking ownership verification." });
+    } finally {
+      setVerifyBusy(false);
+    }
+  }
 
   const { settings: savedSettings } = useSitePreferences();
   const [appliedSavedDefaults, setAppliedSavedDefaults] = useState(false);
@@ -852,6 +920,8 @@ export function SubmitClient({
           ...(useResumeBenchmark && resumeTextInput.trim() ? { resumeText: resumeTextInput.trim() } : {}),
           ...(jobDescriptionInput.trim() ? { jobDescription: jobDescriptionInput.trim() } : {}),
           ...(authConfig ? { authConfig } : {}),
+          auditMode,
+          ...(useEnvSimulator ? { simulationOptions: simOptions } : {}),
           ...(useCustomScenarios
             ? {
                 customScenarios: [
@@ -1429,12 +1499,20 @@ export function SubmitClient({
             </Link>
           )}
           {userEmail && (
-            <Link
-              href="/usage"
-              className="px-1.5 py-1 hover:underline underline-offset-4 whitespace-nowrap"
-            >
-              Usage
-            </Link>
+            <>
+              <Link
+                href="/dashboard"
+                className="px-1.5 py-1 hover:underline underline-offset-4 whitespace-nowrap"
+              >
+                Dashboard
+              </Link>
+              <Link
+                href="/usage"
+                className="px-1.5 py-1 hover:underline underline-offset-4 whitespace-nowrap"
+              >
+                Usage
+              </Link>
+            </>
           )}
           {userEmail && (
             <Link
@@ -2403,6 +2481,58 @@ jobs:
                       </button>
                     </div>
                   ))}
+                </div>
+
+                {/* Real User Monitoring (RUM) Opt-In Embed */}
+                <div className="space-y-3 pt-2 border-t border-[#d4d8e4]">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="font-eyebrow text-[#394982]">
+                      Real User Monitoring (RUM)
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => setShowRumEmbed((v) => !v)}
+                      className="btn-interactive rounded-full border border-[#141b33] px-3 py-1 font-mono-meta text-[11px] hover:bg-[#eef1f8] cursor-pointer"
+                    >
+                      {showRumEmbed ? "Hide Snippet" : "Get RUM Script"}
+                    </button>
+                  </div>
+                  <p className="text-[12.5px] text-[#4a5572]">
+                    Optional zero-cookie Web Vitals beacon (LCP, CLS, INP) to compare lab Chromium vs. real visitors.
+                  </p>
+                  {showRumEmbed && (() => {
+                    const rumSnippet = `<script>
+(function(){if(!window.PerformanceObserver)return;
+var m={host:location.hostname,path:location.pathname,deviceCategory:innerWidth<768?'mobile':innerWidth<1024?'tablet':'desktop'};
+try{new PerformanceObserver(function(l){var e=l.getEntries().pop();if(e)m.lcpMs=Math.round(e.startTime)}).observe({type:'largest-contentful-paint',buffered:true});}catch(e){}
+try{var c=0;new PerformanceObserver(function(l){l.getEntries().forEach(function(e){if(!e.hadRecentInput)c+=e.value});m.cls=Number(c.toFixed(3))}).observe({type:'layout-shift',buffered:true});}catch(e){}
+addEventListener('pagehide',function(){if(m.lcpMs||m.cls!==undefined)navigator.sendBeacon('https://sitescope.runs-on.dev/api/rum',JSON.stringify(m))});
+})();
+</script>`;
+                    return (
+                      <div className="rounded-[10px] border border-[#cbd0de] bg-[#141b33] text-[#faf9f4] p-3.5 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono-meta text-[10.5px] text-[#f5d565]">
+                            Privacy-first · No PII or cookies collected
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(rumSnippet);
+                              setRumSnippetCopied(true);
+                              setTimeout(() => setRumSnippetCopied(false), 2000);
+                            }}
+                            className="rounded-full border border-[#3a4773] px-2.5 py-0.5 font-mono-meta text-[10px] text-[#f5d565] cursor-pointer"
+                          >
+                            {rumSnippetCopied ? "Copied ✓" : "Copy <script>"}
+                          </button>
+                        </div>
+                        <pre className="whitespace-pre-wrap font-mono-meta text-[10.5px] text-[#dce3f5] overflow-x-auto">
+                          {rumSnippet}
+                        </pre>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Custom Webhooks (CI / Slack / Automated Regression Alerts) */}
@@ -3374,6 +3504,184 @@ jobs:
                             + Add another step ({scenarioSteps.length}/5)
                           </button>
                         )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Safe Audit Mode & Domain Ownership Verification */}
+                  <div className="rounded-[12px] border border-[#cbd0de] bg-[#faf9f4] p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-eyebrow text-[#394982]">
+                          AUDIT PERMISSIONS &amp; SAFE MODES
+                        </span>
+                        <p className="text-[12px] text-[#4a5572]">
+                          Control whether Chromium stays read-only, runs safe clicks, or uses Verified Owner privileges.
+                        </p>
+                      </div>
+                      {verifiedDomains.length > 0 && (
+                        <span className="rounded-full bg-[#e3f2ec] px-2.5 py-0.5 font-mono-meta text-[10.5px] text-[#245c4b]">
+                          {verifiedDomains.length} verified domain(s)
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: "readonly", label: "Public Read-Only", desc: "Layout & links only · zero clicks" },
+                          { id: "interactive", label: "Interactive (Default)", desc: "Controlled clicks · blocks destructive forms" },
+                          { id: "verified_owner", label: "Verified Owner", desc: "DNS / .well-known proven staging" },
+                        ] as const
+                      ).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => setAuditMode(m.id)}
+                          className={`rounded-[10px] border p-2.5 text-left cursor-pointer transition-colors ${
+                            auditMode === m.id
+                              ? "border-[#141b33] bg-[#141b33] text-[#faf9f4]"
+                              : "border-[#cbd0de] bg-[#fffefa] text-[#141b33] hover:bg-[#eef1f8]"
+                          }`}
+                        >
+                          <div className="text-[12.5px] font-semibold">{m.label}</div>
+                          <div
+                            className={`text-[11px] ${
+                              auditMode === m.id ? "text-[#cad2e6]" : "text-[#4a5572]"
+                            }`}
+                          >
+                            {m.desc}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+
+                    {auditMode === "verified_owner" && (
+                      <div className="rounded-[10px] border border-[#dce1ee] bg-[#fffefa] p-3 space-y-2.5 text-[12px]">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-mono-meta text-[10.5px] uppercase text-[#394982] font-semibold">
+                            Domain Ownership Verification
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <select
+                              aria-label="Ownership verification method"
+                              value={verifyMethod}
+                              onChange={(e) =>
+                                setVerifyMethod(e.target.value as "dns_txt" | "well_known")
+                              }
+                              className="rounded-[6px] border border-[#cbd0de] bg-[#faf9f4] px-2 py-1 text-[11px]"
+                            >
+                              <option value="dns_txt">DNS TXT record</option>
+                              <option value="well_known">.well-known file</option>
+                            </select>
+                            <button
+                              type="button"
+                              disabled={verifyBusy}
+                              onClick={() => void handleVerifyDomainOwnership()}
+                              className="rounded-full bg-[#394982] text-[#faf9f4] px-3 py-1 font-mono-meta text-[11px] cursor-pointer disabled:opacity-60"
+                            >
+                              {verifyBusy ? "Checking..." : "Verify Domain"}
+                            </button>
+                          </div>
+                        </div>
+                        {verifyStatus && (
+                          <div
+                            className={`rounded-[8px] px-3 py-2 text-[11.5px] space-y-1 ${
+                              verifyStatus.verified
+                                ? "bg-[#e3f2ec] text-[#245c4b]"
+                                : "bg-[#fef4d6] text-[#8a5612]"
+                            }`}
+                          >
+                            <p>{verifyStatus.detail}</p>
+                            {verifyStatus.token && !verifyStatus.verified && (
+                              <code className="block font-mono-meta text-[11px] text-[#141b33] break-all">
+                                {verifyMethod === "dns_txt"
+                                  ? `Add TXT record on ${verifyStatus.host}: ${verifyStatus.token}`
+                                  : `Serve plain text at https://${verifyStatus.host}/.well-known/sitescope-verify.txt containing: ${verifyStatus.token}`}
+                              </code>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Website Environment Simulator */}
+                  <div className="rounded-[12px] border border-[#cbd0de] bg-[#faf9f4] p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-eyebrow text-[#394982]">
+                          ENVIRONMENT SIMULATOR (200% ZOOM · SLOW 4G · DARK · LOCALE)
+                        </span>
+                        <p className="text-[12px] text-[#4a5572]">
+                          Emulate real-world device, network, zoom, or regional conditions in Chromium.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        aria-expanded={useEnvSimulator}
+                        onClick={() => setUseEnvSimulator((v) => !v)}
+                        className={`rounded-full px-3.5 py-1.5 text-[12px] font-medium border cursor-pointer transition-colors ${
+                          useEnvSimulator
+                            ? "bg-[#141b33] text-[#f5d565] border-[#141b33]"
+                            : "bg-[#fffefa] text-[#141b33] border-[#cbd0de] hover:bg-[#eef1f8]"
+                        }`}
+                      >
+                        {useEnvSimulator ? "Simulator active ✓" : "+ Configure conditions"}
+                      </button>
+                    </div>
+
+                    {useEnvSimulator && (
+                      <div className="space-y-3 pt-2 border-t border-[#e5e8f1]">
+                        <div className="flex flex-wrap gap-2">
+                          {(
+                            [
+                              { key: "slow4g", label: "Slow 4G (160ms)" },
+                              { key: "zoom200", label: "200% Browser Zoom" },
+                              { key: "darkMode", label: "Dark Mode" },
+                              { key: "reducedMotion", label: "Reduced Motion" },
+                              { key: "tabletViewport", label: "Tablet (768×1024)" },
+                            ] as const
+                          ).map((opt) => {
+                            const active = Boolean(simOptions[opt.key]);
+                            return (
+                              <button
+                                key={opt.key}
+                                type="button"
+                                onClick={() =>
+                                  setSimOptions((prev) => ({ ...prev, [opt.key]: !prev[opt.key] }))
+                                }
+                                className={`rounded-full px-3 py-1 text-[12px] border cursor-pointer ${
+                                  active
+                                    ? "bg-[#141b33] text-[#f5d565] border-[#141b33]"
+                                    : "bg-[#fffefa] text-[#141b33] border-[#cbd0de]"
+                                }`}
+                              >
+                                {active ? "✓ " : ""}{opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="flex items-center gap-2 text-[12px]">
+                          <label htmlFor="sim-locale" className="font-mono-meta text-[11px] uppercase text-[#4a5572]">
+                            Browser Locale:
+                          </label>
+                          <select
+                            id="sim-locale"
+                            value={simOptions.locale || "en-US"}
+                            onChange={(e) =>
+                              setSimOptions((prev) => ({ ...prev, locale: e.target.value }))
+                            }
+                            className="rounded-[8px] border border-[#cbd0de] bg-[#fffefa] px-2.5 py-1 text-[12px]"
+                          >
+                            <option value="en-US">en-US (English US)</option>
+                            <option value="hi-IN">hi-IN (Hindi)</option>
+                            <option value="ar-SA">ar-SA (Arabic RTL)</option>
+                            <option value="es-ES">es-ES (Spanish)</option>
+                            <option value="fr-FR">fr-FR (French)</option>
+                            <option value="de-DE">de-DE (German)</option>
+                            <option value="ja-JP">ja-JP (Japanese)</option>
+                          </select>
+                        </div>
                       </div>
                     )}
                   </div>

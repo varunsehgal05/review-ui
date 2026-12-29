@@ -1,5 +1,7 @@
 import type {
   AuditAuthConfig,
+  AuditMode,
+  AuditSimulationOptions,
   BullMqControlCenterSnapshot,
   BullMqJobItem,
   CustomTestScenarioInput,
@@ -31,6 +33,8 @@ export interface AuditJobPayload {
     resumeText?: string;
   };
   customScenarios?: CustomTestScenarioInput[];
+  auditMode?: AuditMode;
+  simulationOptions?: AuditSimulationOptions;
 }
 
 export interface DistributedQueueStats {

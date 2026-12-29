@@ -128,9 +128,18 @@ export interface DesignNote {
   image: string;
   pins: PinPoint[];
   resolved?: boolean;
+  issueMeta?: IssueManagementMeta;
   rewriteBefore?: string;
   rewriteAfter?: string;
   codeFix?: string;
+}
+
+export interface IssueManagementMeta {
+  status: "open" | "in_progress" | "resolved";
+  priority: "critical" | "high" | "medium" | "low";
+  assignee?: string;
+  dueDate?: string;
+  updatedAt?: string;
 }
 
 export interface AgentFact {
@@ -463,6 +472,49 @@ export interface ResumeReviewData {
   improvements: string[];
   extractedCharCount: number;
   atsReview?: AtsMatchResult;
+  sixDimensions?: {
+    overall: number;
+    atsParsing: number;
+    jobMatch: number;
+    technicalSkills: number;
+    experienceImpact: number;
+    projectsEvidence: number;
+    presentationReadability: number;
+    disclaimer: string;
+  };
+  parsingDiagnostics?: {
+    status: "successful" | "partial" | "needs_review";
+    extractableText: boolean;
+    contactDetected: boolean;
+    educationDetected: boolean;
+    experienceDetected: boolean;
+    skillsDetected: boolean;
+    projectsDetected: boolean;
+    warnings: string[];
+    extractedPreview: string;
+  };
+  recruiterReview?: {
+    verdict: string;
+    roleClarity: string;
+    whatWorks: string[];
+    whatNeedsImprovement: string[];
+    suggestedPriority: string;
+    weakBulletsCount: number;
+  };
+  skillEvidenceMatrix?: Array<{
+    skill: string;
+    status: "demonstrated" | "mentioned" | "unclear" | "not_found";
+    resumeEvidence: string;
+    portfolioEvidence: string;
+    statusNote: string;
+  }>;
+  jdStructured?: {
+    requiredSkills: string[];
+    preferredSkills: string[];
+    responsibilities: string[];
+    experienceRequirement?: string;
+  };
+  candidateBullets?: string[];
 }
 
 export interface MobileUxMetrics {
@@ -750,6 +802,14 @@ export interface ReportData {
     a11yScorecard?: AccessibilityScorecard;
     benchmarking?: CategoryBenchmarkSummary;
     customScenarioResults?: CustomScenarioResult[];
+    environmentManifest?: AuditEnvironmentManifest;
+    auditCoverage?: AuditCoverageSummary;
+    groupedRootCauses?: GroupedRootCause[];
+    changeSnapshot?: WebsiteChangeSnapshot;
+    changeDelta?: ChangeDeltaSummary;
+    localizationAudit?: LocalizationAuditResult;
+    technicalSeoAudit?: TechnicalSeoAuditResult;
+    cookiePrivacyAudit?: CookiePrivacyAuditResult;
     iframeBlocked?: boolean;
     iframeBlockReason?: string;
     authenticatedVisit?: boolean;
@@ -836,6 +896,8 @@ export interface ReviewRequestRecord {
   completionEmailSentAt?: string;
   resumeUrl?: string;
   authenticatedVisit?: boolean;
+  auditMode?: AuditMode;
+  simulationOptions?: AuditSimulationOptions;
   customScenarios?: CustomTestScenarioInput[];
   targetRole: string;
   focusQuestion: string;
@@ -1053,4 +1115,167 @@ export interface CategoryBenchmarkSummary {
     lcpMs: number;
   };
   headline: string;
+}
+
+export type AuditMode = "interactive" | "readonly" | "verified_owner";
+
+export interface AuditSimulationOptions {
+  slow4g?: boolean;
+  zoom200?: boolean;
+  darkMode?: boolean;
+  reducedMotion?: boolean;
+  tabletViewport?: boolean;
+  locale?: string;
+}
+
+export interface AuditEnvironmentManifest {
+  browserName: string;
+  browserVersion: string;
+  osPlatform: string;
+  desktopViewport: string;
+  mobileViewport: string;
+  networkProfile: string;
+  locale: string;
+  timezone: string;
+  engineVersion: string;
+  auditMode: AuditMode;
+  simulatedConditions: string[];
+  cacheState: "fresh";
+  capturedAt: string;
+}
+
+export interface AuditSkippedTarget {
+  target: string;
+  reason:
+    | "auth_required"
+    | "timeout"
+    | "external_blocked"
+    | "duplicate_route"
+    | "readonly_mode"
+    | "safety_limit";
+  detail: string;
+}
+
+export interface AuditCoverageSummary {
+  coveragePct: number;
+  pagesDiscovered: number;
+  pagesTested: number;
+  pagesSkipped: number;
+  controlsDiscovered: number;
+  controlsTested: number;
+  controlsSkipped: number;
+  skippedItems: AuditSkippedTarget[];
+  summary: string;
+}
+
+export interface GroupedRootCause {
+  id: string;
+  title: string;
+  category: "mobile_tap" | "focus_a11y" | "dead_control" | "axe_rule" | "broken_link";
+  severity: "high" | "medium" | "low";
+  sharedSelector: string;
+  affectedCount: number;
+  affectedLabels: string[];
+  affectedRoutes: string[];
+  fixSummary: string;
+  suggestedCode?: string;
+}
+
+export interface WebsiteChangeSnapshot {
+  sectionCount: number;
+  navLabels: string[];
+  navHash: string;
+  headingHash: string;
+  ctaCount: number;
+  heroImageSrc?: string;
+  capturedAt: string;
+}
+
+export interface ChangeDeltaSummary {
+  hasChanges: boolean;
+  changes: string[];
+  summary: string;
+}
+
+export interface LocalizationAuditResult {
+  htmlLang?: string;
+  dirAttr?: string;
+  detectedScriptDirection: "ltr" | "rtl";
+  directionMismatch: boolean;
+  hreflangCount: number;
+  hreflangs: string[];
+  mixedLanguageSignals: string[];
+  overflowIssuesCount: number;
+  verdict: "pass" | "warn" | "fail";
+  summary: string;
+}
+
+export interface TechnicalSeoAuditResult {
+  titleLength: number;
+  metaDescriptionPresent: boolean;
+  metaDescriptionLength: number;
+  canonicalUrl?: string;
+  metaRobots?: string;
+  noindexDetected: boolean;
+  sitemapLinked: boolean;
+  structuredDataCount: number;
+  brokenInternalCount: number;
+  score: number;
+  grade: "A" | "B" | "C" | "D";
+  checks: Array<{ label: string; status: "pass" | "warn" | "fail"; detail: string }>;
+}
+
+export interface CookiePrivacyAuditResult {
+  consentBannerDetected: boolean;
+  bannerSample?: string;
+  acceptButtonFound: boolean;
+  rejectOrManageFound: boolean;
+  preConsentThirdPartyCount: number;
+  thirdPartyHostsSample: string[];
+  verdict: "good" | "review_needed";
+  summary: string;
+  disclaimer: string;
+}
+
+export interface VerifiedDomainRecord {
+  id: string;
+  ownerEmail: string;
+  host: string;
+  token: string;
+  method: "dns_txt" | "well_known";
+  verified: boolean;
+  verifiedAt?: string;
+  createdAt: string;
+}
+
+export interface FindingFeedbackRecord {
+  id: string;
+  reportSlug: string;
+  userEmail: string;
+  ruleId: string;
+  findingTitle: string;
+  accurate: boolean;
+  reason?: string;
+  engineVersion: string;
+  createdAt: string;
+}
+
+export interface RumMetricSample {
+  id: string;
+  host: string;
+  path: string;
+  lcpMs?: number;
+  cls?: number;
+  inpMs?: number;
+  deviceCategory: "desktop" | "mobile" | "tablet";
+  createdAt: string;
+}
+
+export interface RumSummary {
+  host: string;
+  sampleCount: number;
+  p75LcpMs?: number;
+  p75Cls?: number;
+  p75InpMs?: number;
+  lastSampleAt?: string;
 }

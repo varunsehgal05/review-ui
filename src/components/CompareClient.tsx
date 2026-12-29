@@ -3,6 +3,10 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { BrandMark } from "@/components/BrandMark";
+import {
+  compareEnvironmentManifests,
+  detectWebsiteChangeDelta,
+} from "@/lib/intelligence";
 import type { ReportData } from "@/types/review";
 
 interface CompareClientProps {
@@ -277,6 +281,52 @@ export function CompareClient({
                 </div>
               ))}
             </div>
+
+            {/* Environment Parity & Change Detector Summary */}
+            {(() => {
+              const envDiffs = compareEnvironmentManifests(
+                left.diagnostics.environmentManifest,
+                right.diagnostics.environmentManifest
+              );
+              const domChanges = detectWebsiteChangeDelta(
+                left.diagnostics.changeSnapshot,
+                right.diagnostics.changeSnapshot
+              );
+              if (envDiffs.length === 0 && !domChanges.hasChanges) return null;
+              return (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-4 space-y-2">
+                    <div className="font-eyebrow text-[#394982]">
+                      AUDIT ENVIRONMENT PARITY CHECK
+                    </div>
+                    {envDiffs.length === 0 ? (
+                      <p className="text-[13px] text-[#245c4b]">
+                        Both reports ran under matching Chromium, viewport, locale, and simulation conditions.
+                      </p>
+                    ) : (
+                      <ul className="list-disc pl-4 text-[13px] text-[#8a5612] space-y-1">
+                        {envDiffs.map((d) => (
+                          <li key={d}>{d}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                  <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-4 space-y-2">
+                    <div className="font-eyebrow text-[#394982]">
+                      DOM &amp; CONTENT CHANGE DETECTOR
+                    </div>
+                    <p className="text-[13px] text-[#141b33]">{domChanges.summary}</p>
+                    {domChanges.changes.length > 0 && (
+                      <ul className="list-disc pl-4 text-[12.5px] text-[#4a5572] space-y-0.5">
+                        {domChanges.changes.map((c) => (
+                          <li key={c}>{c}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Metric Comparison Table */}
             <div className="overflow-x-auto border border-[#d4d8e4] rounded-[14px] bg-[#fffefa]">

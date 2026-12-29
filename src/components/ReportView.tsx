@@ -10,12 +10,14 @@ import type {
   AtsMatchResult,
   DesignNote,
   GradeLevel,
+  IssueManagementMeta,
   LeaderboardEntry,
   NoteComment,
   PinPoint,
   ReportData,
   ReportViewMode,
   ReportVisibility,
+  RumSummary,
 } from "@/types/review";
 import { evaluateAtsAgainstJobDescription } from "@/lib/ats-scoring";
 import { checkSafeText } from "@/lib/moderation";
@@ -732,6 +734,150 @@ export function ReportView({
     });
   });
   const [showAtsRecheckForm, setShowAtsRecheckForm] = useState(false);
+  const [rumSummary, setRumSummary] = useState<RumSummary | null>(null);
+  const [findingFeedbackSent, setFindingFeedbackSent] = useState<Record<string, string>>({});
+  const [issueSaveBusyIdx, setIssueSaveBusyIdx] = useState<string | null>(null);
+  const [bulletDraft, setBulletDraft] = useState<string>(
+    () => report.diagnostics.resumeReview?.candidateBullets?.[0] || ""
+  );
+  const [bulletBusy, setBulletBusy] = useState(false);
+  const [bulletErr, setBulletErr] = useState<string | null>(null);
+  const [bulletImproved, setBulletImproved] = useState<{
+    original: string;
+    identifiedProblem: string;
+    improvedVersion: string;
+    explanation: string;
+    questionToConfirm: string;
+    engine?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    fetch(`/api/rum?host=${encodeURIComponent(report.siteHost)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: RumSummary | null) => {
+        if (d && d.sampleCount > 0) setRumSummary(d);
+      })
+      .catch(() => {});
+  }, [report.siteHost]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const targetTag = (e.target as HTMLElement | null)?.tagName;
+      if (targetTag === "INPUT" || targetTag === "TEXTAREA" || targetTag === "SELECT") return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "j") {
+        setActiveNoteIndex((i) => Math.min(notesState.length - 1, i + 1));
+      } else if (e.key === "k") {
+        setActiveNoteIndex((i) => Math.max(0, i - 1));
+      } else if (e.key === "1") {
+        setViewMode("simple");
+      } else if (e.key === "2") {
+        setViewMode("developer");
+      } else if (e.key === "3") {
+        setViewMode("expert");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [notesState.length]);
+
+  async function handleUpdateIssueMeta(noteIndex: string, meta: IssueManagementMeta) {
+    if (!userEmail || report.isPublicSample) return;
+    setIssueSaveBusyIdx(noteIndex);
+    setNotesState((prev) =>
+      prev.map((n) =>
+        n.index === noteIndex
+          ? { ...n, resolved: meta.status === "resolved", issueMeta: meta }
+          : n
+      )
+    );
+    try {
+      await fetch(`/api/reports/${encodeURIComponent(report.slug)}/issues`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ noteIndex, ...meta }),
+      });
+    } finally {
+      setIssueSaveBusyIdx(null);
+    }
+  }
+
+  async function handleSubmitFindingFeedback(
+    ruleId: string,
+    findingTitle: string,
+    accurate: boolean,
+    reason?: string
+  ) {
+    if (!userEmail) {
+      setFindingFeedbackSent((p) => ({ ...p, [ruleId]: "Sign in to submit feedback" }));
+      return;
+    }
+    setFindingFeedbackSent((p) => ({
+      ...p,
+      [ruleId]: accurate ? "Marked accurate ✓" : "Reported false positive ✓",
+    }));
+    await fetch("/api/findings-feedback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        reportSlug: report.slug,
+        ruleId,
+        findingTitle,
+        accurate,
+        reason,
+        engineVersion: report.diagnostics.environmentManifest?.engineVersion || "sitescope-2.4",
+      }),
+    }).catch(() => {});
+  }
+
+  async function handleImproveBullet(mode: "wording" | "technical" | "impact") {
+    const clean = bulletDraft.trim();
+    if (clean.length < 10) {
+      setBulletErr("Enter at least 10 characters of a résumé bullet to improve.");
+      return;
+    }
+    setBulletBusy(true);
+    setBulletErr(null);
+    try {
+      const res = await fetch(
+        `/api/reports/${encodeURIComponent(report.slug)}/resume-improve`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            bullet: clean,
+            mode,
+            jobDescription: jdText.trim() || undefined,
+          }),
+        }
+      );
+      const data = (await res.json()) as {
+        error?: string;
+        original?: string;
+        identifiedProblem?: string;
+        improvedVersion?: string;
+        explanation?: string;
+        questionToConfirm?: string;
+        engine?: string;
+      };
+      if (!res.ok || !data.improvedVersion) {
+        setBulletErr(data.error || "Could not rewrite bullet.");
+        return;
+      }
+      setBulletImproved({
+        original: data.original || clean,
+        identifiedProblem: data.identifiedProblem || "",
+        improvedVersion: data.improvedVersion,
+        explanation: data.explanation || "",
+        questionToConfirm: data.questionToConfirm || "",
+        engine: data.engine,
+      });
+    } catch {
+      setBulletErr("Network error improving résumé bullet.");
+    } finally {
+      setBulletBusy(false);
+    }
+  }
   const [projectLightbox, setProjectLightbox] = useState<{
     title: string;
     image: string;
@@ -1067,6 +1213,13 @@ export function ReportView({
   const lcpAnalysis = report.diagnostics.lcpAnalysis;
   const a11yScorecard = report.diagnostics.a11yScorecard;
   const benchmarking = report.diagnostics.benchmarking;
+  const auditCoverage = report.diagnostics.auditCoverage;
+  const envManifest = report.diagnostics.environmentManifest;
+  const groupedRootCauses = report.diagnostics.groupedRootCauses;
+  const changeDelta = report.diagnostics.changeDelta;
+  const localizationAudit = report.diagnostics.localizationAudit;
+  const technicalSeoAudit = report.diagnostics.technicalSeoAudit;
+  const cookiePrivacyAudit = report.diagnostics.cookiePrivacyAudit;
   const showResumeSection =
     Boolean(resumeReview) &&
     (report.siteCategory === "portfolio" || Boolean(resumeReview?.found));
@@ -1590,6 +1743,27 @@ export function ReportView({
                 {benchmarking && (
                   <span className="rounded-full bg-[#fef7e2] border border-[#e7cf85] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#78530b]">
                     Top {Math.max(1, 100 - benchmarking.desktopPercentile)}% in {benchmarking.category}
+                  </span>
+                )}
+                {auditCoverage && (
+                  <a
+                    href="#security"
+                    className="rounded-full bg-[#eef7f3] border border-[#b9decb] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#245c4b] no-underline"
+                  >
+                    Coverage {auditCoverage.coveragePct}%
+                  </a>
+                )}
+                {technicalSeoAudit && (
+                  <a
+                    href="#security"
+                    className="rounded-full bg-[#eef1f8] border border-[#cbd0de] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#394982] no-underline"
+                  >
+                    SEO {technicalSeoAudit.grade} ({technicalSeoAudit.score}/100)
+                  </a>
+                )}
+                {envManifest && envManifest.simulatedConditions.length > 0 && (
+                  <span className="rounded-full bg-[#fce8e6] border border-[#e6beb7] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#963c29]">
+                    Sim: {envManifest.simulatedConditions.join(", ")}
                   </span>
                 )}
                 {typeof report.diagnostics.auditDurationMs === "number" && report.diagnostics.auditDurationMs > 0 && (
@@ -2479,7 +2653,7 @@ export function ReportView({
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-2">
                 <p className="font-eyebrow text-[#394982]">
-                  {report.review.eyebrow}
+                  {report.review.eyebrow} · Keys: J/K notes · 1/2/3 view mode
                 </p>
                 <InfoHintButton
                   term="UX vs UI Explained"
@@ -2501,6 +2675,47 @@ export function ReportView({
                 <strong>UI</strong> = how clear the colors, typography, spacing &amp; buttons look.
               </div>
             </div>
+
+            {groupedRootCauses && groupedRootCauses.length > 0 && (
+              <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-eyebrow text-[#394982]">
+                      SMART ISSUE GROUPING · SHARED ROOT CAUSES ({groupedRootCauses.length})
+                    </div>
+                    <div className="text-[13.5px] text-[#4a5572]">
+                      Deduplicated repeated defects so you can fix shared components once instead of chasing dozens of duplicates
+                    </div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {groupedRootCauses.map((grp) => (
+                    <div
+                      key={grp.id}
+                      className="rounded-[10px] border border-[#dce1ee] bg-[#faf9f4] p-3.5 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[13.5px] font-semibold text-[#141b33]">
+                          {grp.title}
+                        </span>
+                        <span className="rounded-full bg-[#fce8e6] text-[#963c29] px-2 py-0.5 font-mono-meta text-[10px] font-semibold shrink-0">
+                          {grp.affectedCount} affected
+                        </span>
+                      </div>
+                      <div className="font-mono-meta text-[10.5px] text-[#394982]">
+                        Shared selector: {grp.sharedSelector} · Routes: {grp.affectedRoutes.join(", ")}
+                      </div>
+                      <p className="text-[12px] text-[#4a5572]">{grp.fixSummary}</p>
+                      {grp.suggestedCode && (
+                        <code className="block rounded bg-[#141b33] text-[#dce3f5] px-2.5 py-1.5 font-mono-meta text-[10.5px] break-all">
+                          {grp.suggestedCode}
+                        </code>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="overflow-x-auto border border-[#d4d8e4] rounded-[12px] bg-[#fffefa]">
               <table className="w-full min-w-[520px] border-collapse text-left text-[13px] sm:text-[14px]">
@@ -3271,6 +3486,118 @@ export function ReportView({
                                     ))}
                                   </div>
                                 )}
+
+                                {/* Issue Management Tracker & False-Positive Feedback */}
+                                {!report.isPublicSample && (isOwner || isAdmin) && (
+                                  <div className="rounded-[10px] border border-[#dce1ee] bg-[#faf9f4] p-3 space-y-2 text-[12px]">
+                                    <div className="font-mono-meta text-[10px] uppercase text-[#394982] font-semibold">
+                                      Issue Management Board {issueSaveBusyIdx === note.index ? "(Saving…)" : ""}
+                                    </div>
+                                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                                      <select
+                                        aria-label="Issue status"
+                                        value={note.issueMeta?.status ?? (note.resolved ? "resolved" : "open")}
+                                        onChange={(e) =>
+                                          void handleUpdateIssueMeta(note.index, {
+                                            priority: note.issueMeta?.priority ?? "medium",
+                                            assignee: note.issueMeta?.assignee,
+                                            dueDate: note.issueMeta?.dueDate,
+                                            status: e.target.value as IssueManagementMeta["status"],
+                                          })
+                                        }
+                                        className="rounded-[6px] border border-[#cbd0de] bg-[#fffefa] px-2 py-1 text-[11.5px]"
+                                      >
+                                        <option value="open">Open</option>
+                                        <option value="in_progress">In Progress</option>
+                                        <option value="resolved">Resolved</option>
+                                      </select>
+                                      <select
+                                        aria-label="Issue priority"
+                                        value={note.issueMeta?.priority ?? "medium"}
+                                        onChange={(e) =>
+                                          void handleUpdateIssueMeta(note.index, {
+                                            status: note.issueMeta?.status ?? (note.resolved ? "resolved" : "open"),
+                                            assignee: note.issueMeta?.assignee,
+                                            dueDate: note.issueMeta?.dueDate,
+                                            priority: e.target.value as IssueManagementMeta["priority"],
+                                          })
+                                        }
+                                        className="rounded-[6px] border border-[#cbd0de] bg-[#fffefa] px-2 py-1 text-[11.5px]"
+                                      >
+                                        <option value="critical">Critical</option>
+                                        <option value="high">High</option>
+                                        <option value="medium">Medium</option>
+                                        <option value="low">Low</option>
+                                      </select>
+                                      <input
+                                        type="text"
+                                        defaultValue={note.issueMeta?.assignee || ""}
+                                        placeholder="Assignee..."
+                                        onBlur={(e) =>
+                                          void handleUpdateIssueMeta(note.index, {
+                                            status: note.issueMeta?.status ?? (note.resolved ? "resolved" : "open"),
+                                            priority: note.issueMeta?.priority ?? "medium",
+                                            dueDate: note.issueMeta?.dueDate,
+                                            assignee: e.target.value,
+                                          })
+                                        }
+                                        className="rounded-[6px] border border-[#cbd0de] bg-[#fffefa] px-2 py-1 text-[11.5px]"
+                                      />
+                                      <input
+                                        type="date"
+                                        defaultValue={note.issueMeta?.dueDate || ""}
+                                        onChange={(e) =>
+                                          void handleUpdateIssueMeta(note.index, {
+                                            status: note.issueMeta?.status ?? (note.resolved ? "resolved" : "open"),
+                                            priority: note.issueMeta?.priority ?? "medium",
+                                            assignee: note.issueMeta?.assignee,
+                                            dueDate: e.target.value,
+                                          })
+                                        }
+                                        className="rounded-[6px] border border-[#cbd0de] bg-[#fffefa] px-2 py-1 text-[11.5px]"
+                                      />
+                                    </div>
+                                  </div>
+                                )}
+
+                                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] font-mono-meta text-[#4a5572]">
+                                  <span>Was finding #{note.index} accurate?</span>
+                                  {findingFeedbackSent[`note-${note.index}`] ? (
+                                    <span className="text-[#245c4b]">
+                                      {findingFeedbackSent[`note-${note.index}`]}
+                                    </span>
+                                  ) : (
+                                    <div className="flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleSubmitFindingFeedback(
+                                            `note-${note.index}`,
+                                            note.title,
+                                            true
+                                          )
+                                        }
+                                        className="rounded-full border border-[#b9decb] bg-[#eef7f3] px-2.5 py-0.5 text-[#245c4b] cursor-pointer"
+                                      >
+                                        ✓ Accurate
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleSubmitFindingFeedback(
+                                            `note-${note.index}`,
+                                            note.title,
+                                            false,
+                                            "Intentional design or false positive"
+                                          )
+                                        }
+                                        className="rounded-full border border-[#e6beb7] bg-[#fce8e6] px-2.5 py-0.5 text-[#963c29] cursor-pointer"
+                                      >
+                                        ✕ False positive
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
 
                                 {userEmail ? (
                                   <div className="flex flex-col sm:flex-row gap-2">
@@ -4330,6 +4657,227 @@ export function ReportView({
                   </details>
 
                   <p className="text-[11.5px] text-[#4a5572]">{securityAudit.disclaimer}</p>
+                </div>
+              )}
+
+              {/* Audit Coverage Map & Reproducible Environment Manifest */}
+              {(auditCoverage || envManifest || changeDelta) && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  {auditCoverage && (
+                    <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-6 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="font-eyebrow text-[#394982]">
+                          AUDIT COVERAGE MAP
+                        </div>
+                        <span className="rounded-full bg-[#141b33] text-[#f5d565] px-3 py-0.5 font-mono-meta text-[12px] font-semibold">
+                          {auditCoverage.coveragePct}% Verified
+                        </span>
+                      </div>
+                      <p className="text-[13px] text-[#4a5572]">{auditCoverage.summary}</p>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono-meta">
+                        <div className="rounded-[8px] border border-[#dce1ee] bg-[#faf9f4] p-2">
+                          <div className="text-[#4a5572]">PAGES TESTED</div>
+                          <div className="font-semibold text-[#141b33]">
+                            {auditCoverage.pagesTested}/{auditCoverage.pagesDiscovered}
+                          </div>
+                        </div>
+                        <div className="rounded-[8px] border border-[#dce1ee] bg-[#faf9f4] p-2">
+                          <div className="text-[#4a5572]">CONTROLS</div>
+                          <div className="font-semibold text-[#141b33]">
+                            {auditCoverage.controlsTested}/{auditCoverage.controlsDiscovered}
+                          </div>
+                        </div>
+                        <div className="rounded-[8px] border border-[#dce1ee] bg-[#faf9f4] p-2">
+                          <div className="text-[#4a5572]">SKIPPED PAGES</div>
+                          <div className="font-semibold text-[#8a5612]">
+                            {auditCoverage.pagesSkipped}
+                          </div>
+                        </div>
+                        <div className="rounded-[8px] border border-[#dce1ee] bg-[#faf9f4] p-2">
+                          <div className="text-[#4a5572]">SKIPPED CTRL</div>
+                          <div className="font-semibold text-[#8a5612]">
+                            {auditCoverage.controlsSkipped}
+                          </div>
+                        </div>
+                      </div>
+                      {auditCoverage.skippedItems.length > 0 && (
+                        <div className="space-y-1 text-[12px]">
+                          <div className="font-mono-meta text-[10px] uppercase text-[#4a5572]">
+                            Why some items were skipped
+                          </div>
+                          {auditCoverage.skippedItems.map((sk, idx) => (
+                            <div key={idx} className="text-[#4a5572]">
+                              • <strong className="text-[#141b33]">{sk.target}</strong> ({sk.reason}): {sk.detail}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {envManifest && (
+                    <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-6 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="font-eyebrow text-[#394982]">
+                          REPRODUCIBLE ENVIRONMENT MANIFEST
+                        </div>
+                        <span className="font-mono-meta text-[11px] text-[#4a5572]">
+                          {envManifest.engineVersion}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px] font-mono-meta">
+                        <div className="rounded-[8px] border border-[#dce1ee] bg-[#faf9f4] p-2">
+                          <div className="text-[#4a5572]">BROWSER</div>
+                          <div className="font-semibold text-[#141b33] truncate">
+                            {envManifest.browserName} {envManifest.browserVersion}
+                          </div>
+                        </div>
+                        <div className="rounded-[8px] border border-[#dce1ee] bg-[#faf9f4] p-2">
+                          <div className="text-[#4a5572]">VIEWPORTS</div>
+                          <div className="font-semibold text-[#141b33]">
+                            {envManifest.desktopViewport} / {envManifest.mobileViewport}
+                          </div>
+                        </div>
+                        <div className="rounded-[8px] border border-[#dce1ee] bg-[#faf9f4] p-2">
+                          <div className="text-[#4a5572]">NETWORK &amp; MODE</div>
+                          <div className="font-semibold text-[#141b33] truncate">
+                            {envManifest.auditMode} · {envManifest.networkProfile}
+                          </div>
+                        </div>
+                        <div className="rounded-[8px] border border-[#dce1ee] bg-[#faf9f4] p-2">
+                          <div className="text-[#4a5572]">LOCALE / OS</div>
+                          <div className="font-semibold text-[#141b33] truncate">
+                            {envManifest.locale} · {envManifest.osPlatform}
+                          </div>
+                        </div>
+                        <div className="rounded-[8px] border border-[#dce1ee] bg-[#faf9f4] p-2 col-span-2">
+                          <div className="text-[#4a5572]">SIMULATIONS</div>
+                          <div className="font-semibold text-[#141b33] truncate">
+                            {envManifest.simulatedConditions.length > 0
+                              ? envManifest.simulatedConditions.join(", ")
+                              : "Standard (100% zoom, Light, Standard 4G+)"}
+                          </div>
+                        </div>
+                      </div>
+                      {changeDelta && (
+                        <div className="rounded-[8px] border border-[#dce1ee] bg-[#eef1f8] px-3 py-2 text-[12px] text-[#141b33]">
+                          <strong>Change Detector:</strong> {changeDelta.summary}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Technical SEO, Localization/RTL, Cookie Privacy & Real User RUM */}
+              {(technicalSeoAudit || localizationAudit || cookiePrivacyAudit || rumSummary) && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  {technicalSeoAudit && (
+                    <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-6 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="font-eyebrow text-[#394982]">
+                          TECHNICAL SEO &amp; DISCOVERABILITY
+                        </div>
+                        <span className="rounded-full bg-[#eef1f8] px-3 py-0.5 font-mono-meta text-[11px] font-semibold text-[#394982]">
+                          {technicalSeoAudit.score}/100 · Grade {technicalSeoAudit.grade}
+                        </span>
+                      </div>
+                      <div className="space-y-1.5 text-[12px]">
+                        {technicalSeoAudit.checks.map((chk, i) => (
+                          <div
+                            key={i}
+                            className="flex items-center justify-between gap-2 rounded-[8px] border border-[#e5e8f1] bg-[#faf9f4] px-3 py-1.5"
+                          >
+                            <span className="font-medium text-[#141b33]">{chk.label}</span>
+                            <span
+                              className={`font-mono-meta text-[10.5px] uppercase ${
+                                chk.status === "pass"
+                                  ? "text-[#245c4b]"
+                                  : chk.status === "warn"
+                                    ? "text-[#8a5612]"
+                                    : "text-[#963c29]"
+                              }`}
+                            >
+                              {chk.status} · {chk.detail}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {(localizationAudit || cookiePrivacyAudit || rumSummary) && (
+                    <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-6 space-y-4">
+                      {localizationAudit && (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-eyebrow text-[#394982]">
+                              LOCALIZATION &amp; RTL AUDITOR
+                            </span>
+                            <span className="font-mono-meta text-[11px] uppercase text-[#141b33]">
+                              {localizationAudit.verdict} · lang={localizationAudit.htmlLang || "missing"} ·{" "}
+                              {localizationAudit.detectedScriptDirection.toUpperCase()}
+                            </span>
+                          </div>
+                          <p className="text-[12.5px] text-[#4a5572]">{localizationAudit.summary}</p>
+                        </div>
+                      )}
+
+                      {cookiePrivacyAudit && (
+                        <div className="space-y-1.5 pt-3 border-t border-[#eceef5]">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-eyebrow text-[#394982]">
+                              COOKIE CONSENT &amp; PRIVACY UX
+                            </span>
+                            <span
+                              className={`font-mono-meta text-[10.5px] uppercase font-semibold ${
+                                cookiePrivacyAudit.verdict === "good"
+                                  ? "text-[#245c4b]"
+                                  : "text-[#8a5612]"
+                              }`}
+                            >
+                              {cookiePrivacyAudit.verdict === "good" ? "PASS" : "REVIEW NEEDED"}
+                            </span>
+                          </div>
+                          <p className="text-[12.5px] text-[#4a5572]">{cookiePrivacyAudit.summary}</p>
+                          <p className="text-[11px] text-[#6d7894]">{cookiePrivacyAudit.disclaimer}</p>
+                        </div>
+                      )}
+
+                      {rumSummary && (
+                        <div className="space-y-1.5 pt-3 border-t border-[#eceef5]">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-eyebrow text-[#394982]">
+                              LAB CHROMIUM VS REAL VISITORS (RUM)
+                            </span>
+                            <span className="font-mono-meta text-[11px] text-[#245c4b]">
+                              {rumSummary.sampleCount} real visit(s)
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-3 gap-2 text-[11px] font-mono-meta">
+                            <div className="rounded bg-[#faf9f4] border border-[#dce1ee] p-2">
+                              <div>LCP (Lab vs p75)</div>
+                              <div className="font-semibold text-[#141b33]">
+                                {vitals?.lcpMs ?? "—"}ms / {rumSummary.p75LcpMs ?? "—"}ms
+                              </div>
+                            </div>
+                            <div className="rounded bg-[#faf9f4] border border-[#dce1ee] p-2">
+                              <div>CLS (Lab vs p75)</div>
+                              <div className="font-semibold text-[#141b33]">
+                                {vitals?.cls ?? "—"} / {rumSummary.p75Cls ?? "—"}
+                              </div>
+                            </div>
+                            <div className="rounded bg-[#faf9f4] border border-[#dce1ee] p-2">
+                              <div>Real p75 INP</div>
+                              <div className="font-semibold text-[#141b33]">
+                                {rumSummary.p75InpMs ?? "—"}ms
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -5899,6 +6447,243 @@ export function ReportView({
                     </div>
                   </div>
                 </div>
+
+                {/* SiteScope Résumé Intelligence 2.0: 6-Category Scorecard, Parsing Diagnostics, Recruiter Review, Skill Matrix & Bullet Improver */}
+                {resumeReview.sixDimensions && (
+                  <div className="rounded-[16px] border border-[#cbd0de] bg-[#fffefa] p-6 space-y-5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-eyebrow text-[#394982]">
+                          SITESCOPE RÉSUMÉ INTELLIGENCE · 6-CATEGORY EVALUATION
+                        </div>
+                        <p className="text-[12px] text-[#4a5572]">
+                          {resumeReview.sixDimensions.disclaimer}
+                        </p>
+                      </div>
+                      <span className="rounded-full bg-[#141b33] text-[#f5d565] px-3.5 py-1 font-mono-meta text-[12px] font-semibold">
+                        Estimated Overall: {resumeReview.sixDimensions.overall}/100
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-[12px]">
+                      {[
+                        { label: "ATS Parsing", val: resumeReview.sixDimensions.atsParsing },
+                        { label: "JD Match", val: resumeReview.sixDimensions.jobMatch },
+                        { label: "Technical Skills", val: resumeReview.sixDimensions.technicalSkills },
+                        { label: "Experience & Impact", val: resumeReview.sixDimensions.experienceImpact },
+                        { label: "Projects & Evidence", val: resumeReview.sixDimensions.projectsEvidence },
+                        { label: "Readability", val: resumeReview.sixDimensions.presentationReadability },
+                      ].map((dim) => (
+                        <div key={dim.label} className="rounded-[10px] border border-[#dce1ee] bg-[#faf9f4] p-3 space-y-1">
+                          <div className="font-mono-meta text-[10px] uppercase text-[#4a5572]">
+                            {dim.label}
+                          </div>
+                          <div className="font-editorial text-[24px] text-[#141b33]">
+                            {dim.val}/100
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                      {resumeReview.parsingDiagnostics && (
+                        <div className="rounded-[12px] border border-[#dce1ee] bg-[#faf9f4] p-4 space-y-2.5 text-[12.5px]">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono-meta text-[10.5px] uppercase text-[#394982] font-semibold">
+                              ATS Parsing Health Check
+                            </span>
+                            <span className="font-mono-meta text-[10.5px] uppercase font-semibold text-[#245c4b]">
+                              {resumeReview.parsingDiagnostics.status.replace("_", " ")}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5 text-[11px] font-mono-meta">
+                            {[
+                              { k: "Text Layer", ok: resumeReview.parsingDiagnostics.extractableText },
+                              { k: "Contact", ok: resumeReview.parsingDiagnostics.contactDetected },
+                              { k: "Experience", ok: resumeReview.parsingDiagnostics.experienceDetected },
+                              { k: "Skills", ok: resumeReview.parsingDiagnostics.skillsDetected },
+                              { k: "Projects", ok: resumeReview.parsingDiagnostics.projectsDetected },
+                              { k: "Education", ok: resumeReview.parsingDiagnostics.educationDetected },
+                            ].map((f) => (
+                              <span
+                                key={f.k}
+                                className={`rounded-full px-2.5 py-0.5 border ${
+                                  f.ok
+                                    ? "bg-[#e3f2ec] text-[#245c4b] border-[#b9decb]"
+                                    : "bg-[#fce8e6] text-[#963c29] border-[#e6beb7]"
+                                }`}
+                              >
+                                {f.ok ? "✓" : "✕"} {f.k}
+                              </span>
+                            ))}
+                          </div>
+                          {resumeReview.parsingDiagnostics.warnings.length > 0 && (
+                            <ul className="list-disc pl-4 text-[#8a5612] space-y-0.5">
+                              {resumeReview.parsingDiagnostics.warnings.map((w, i) => (
+                                <li key={i}>{w}</li>
+                              ))}
+                            </ul>
+                          )}
+                          <details className="pt-1">
+                            <summary className="cursor-pointer font-mono-meta text-[11px] text-[#394982]">
+                              Inspect raw text SiteScope extracted from your file ▾
+                            </summary>
+                            <pre className="mt-2 max-h-40 overflow-auto rounded bg-[#fffefa] border border-[#cbd0de] p-2.5 font-mono-meta text-[10.5px] whitespace-pre-wrap text-[#141b33]">
+                              {resumeReview.parsingDiagnostics.extractedPreview}
+                            </pre>
+                          </details>
+                        </div>
+                      )}
+
+                      {resumeReview.recruiterReview && (
+                        <div className="rounded-[12px] border border-[#dce1ee] bg-[#faf9f4] p-4 space-y-2 text-[12.5px]">
+                          <div className="font-mono-meta text-[10.5px] uppercase text-[#394982] font-semibold">
+                            Recruiter 6-Second First-Impression Review
+                          </div>
+                          <p className="font-medium text-[#141b33]">
+                            {resumeReview.recruiterReview.verdict} — {resumeReview.recruiterReview.roleClarity}
+                          </p>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[12px]">
+                            <div>
+                              <div className="font-mono-meta text-[10px] uppercase text-[#245c4b]">What Works</div>
+                              <ul className="list-disc pl-4 text-[#4a5572] space-y-0.5">
+                                {resumeReview.recruiterReview.whatWorks.map((w, i) => (
+                                  <li key={i}>{w}</li>
+                                ))}
+                              </ul>
+                            </div>
+                            <div>
+                              <div className="font-mono-meta text-[10px] uppercase text-[#963c29]">Improve Next</div>
+                              <ul className="list-disc pl-4 text-[#4a5572] space-y-0.5">
+                                {resumeReview.recruiterReview.whatNeedsImprovement.map((w, i) => (
+                                  <li key={i}>{w}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          </div>
+                          <p className="text-[11.5px] text-[#394982]">
+                            <strong>Suggested Priority:</strong> {resumeReview.recruiterReview.suggestedPriority}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+
+                    {resumeReview.skillEvidenceMatrix && resumeReview.skillEvidenceMatrix.length > 0 && (
+                      <div className="space-y-2">
+                        <div className="font-mono-meta text-[10.5px] uppercase text-[#394982] font-semibold">
+                          Evidence-Based Skill Gap &amp; Portfolio Cross-Check
+                        </div>
+                        <div className="overflow-x-auto rounded-[10px] border border-[#dce1ee]">
+                          <table className="w-full min-w-[540px] border-collapse text-left text-[12px]">
+                            <thead className="bg-[#f4f5fa] font-mono-meta text-[10px] uppercase text-[#4a5572]">
+                              <tr>
+                                <th className="py-2 px-3">Skill</th>
+                                <th className="py-2 px-3">Status</th>
+                                <th className="py-2 px-3">Résumé Evidence</th>
+                                <th className="py-2 px-3">Portfolio Check</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-[#e5e8f1]">
+                              {resumeReview.skillEvidenceMatrix.map((row) => (
+                                <tr key={row.skill}>
+                                  <td className="py-2 px-3 font-medium text-[#141b33]">{row.skill}</td>
+                                  <td className="py-2 px-3">
+                                    <span
+                                      className={`rounded-full px-2 py-0.5 font-mono-meta text-[10px] uppercase ${
+                                        row.status === "demonstrated"
+                                          ? "bg-[#e3f2ec] text-[#245c4b]"
+                                          : row.status === "mentioned" || row.status === "unclear"
+                                            ? "bg-[#fef4d6] text-[#8a5612]"
+                                            : "bg-[#fce8e6] text-[#963c29]"
+                                      }`}
+                                    >
+                                      {row.status.replace("_", " ")}
+                                    </span>
+                                  </td>
+                                  <td className="py-2 px-3 text-[#4a5572]">{row.resumeEvidence}</td>
+                                  <td className="py-2 px-3 text-[#4a5572]">{row.portfolioEvidence}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Interactive AI Bullet & Achievement Improver */}
+                    <div className="rounded-[12px] border border-[#cbd0de] bg-[#eef1f8]/60 p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-mono-meta text-[10.5px] uppercase text-[#394982] font-semibold">
+                          AI Achievement &amp; Bullet Improver (Never fabricates metrics)
+                        </span>
+                        {resumeReview.candidateBullets && resumeReview.candidateBullets.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {resumeReview.candidateBullets.slice(0, 3).map((b, bIdx) => (
+                              <button
+                                key={bIdx}
+                                type="button"
+                                onClick={() => setBulletDraft(b)}
+                                className="rounded-full border border-[#cbd0de] bg-[#fffefa] px-2.5 py-0.5 font-mono-meta text-[10px] text-[#394982] hover:bg-[#eef1f8] cursor-pointer"
+                              >
+                                Use bullet #{bIdx + 1}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={bulletDraft}
+                        onChange={(e) => setBulletDraft(e.target.value)}
+                        placeholder="Paste any résumé bullet (e.g. Worked on a website using React) to tighten wording, technical depth, or measurable impact..."
+                        className="w-full rounded-[8px] border border-[#cbd0de] bg-[#fffefa] px-3 py-2 text-[13px]"
+                      />
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={bulletBusy}
+                          onClick={() => void handleImproveBullet("wording")}
+                          className="rounded-full bg-[#141b33] text-[#f5d565] px-3.5 py-1.5 font-mono-meta text-[11px] cursor-pointer disabled:opacity-60"
+                        >
+                          Improve wording
+                        </button>
+                        <button
+                          type="button"
+                          disabled={bulletBusy}
+                          onClick={() => void handleImproveBullet("technical")}
+                          className="rounded-full border border-[#141b33] bg-[#fffefa] text-[#141b33] px-3.5 py-1.5 font-mono-meta text-[11px] hover:bg-[#eef1f8] cursor-pointer disabled:opacity-60"
+                        >
+                          Make it more technical
+                        </button>
+                        <button
+                          type="button"
+                          disabled={bulletBusy}
+                          onClick={() => void handleImproveBullet("impact")}
+                          className="rounded-full border border-[#394982] bg-[#fffefa] text-[#394982] px-3.5 py-1.5 font-mono-meta text-[11px] hover:bg-[#eef1f8] cursor-pointer disabled:opacity-60"
+                        >
+                          Highlight measurable impact
+                        </button>
+                      </div>
+                      {bulletErr && <p className="text-[12px] text-[#963c29]">{bulletErr}</p>}
+                      {bulletImproved && (
+                        <div className="rounded-[10px] border border-[#cbd0de] bg-[#fffefa] p-3.5 space-y-2 text-[12.5px]">
+                          <div className="text-[#963c29] line-through">
+                            Original: {bulletImproved.original}
+                          </div>
+                          <div className="font-semibold text-[#245c4b]">
+                            Improved: {bulletImproved.improvedVersion}
+                          </div>
+                          <p className="text-[#4a5572]">
+                            <strong>Why:</strong> {bulletImproved.identifiedProblem} {bulletImproved.explanation}
+                          </p>
+                          <p className="text-[#8a5612] bg-[#fef4d6] rounded px-2.5 py-1.5">
+                            <strong>Confirm before using:</strong> {bulletImproved.questionToConfirm}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="rounded-[12px] border border-[#cbd0de] bg-[#fffefa] p-6 text-[14px] text-[#4a5572]">

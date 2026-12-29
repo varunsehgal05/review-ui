@@ -200,6 +200,19 @@ export function AdminClient({
   );
   const [queueCenterBusy, setQueueCenterBusy] = useState(false);
   const [queueCenterMsg, setQueueCenterMsg] = useState<string | null>(null);
+  const [findingRules, setFindingRules] = useState<
+    Array<{ ruleId: string; accurateCount: number; falsePositiveCount: number; reasons: string[] }>
+  >([]);
+
+  useEffect(() => {
+    if (tab !== "feedback") return;
+    fetch("/api/findings-feedback")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { ruleSummary?: typeof findingRules } | null) => {
+        if (d?.ruleSummary) setFindingRules(d.ruleSummary);
+      })
+      .catch(() => {});
+  }, [tab]);
 
   async function refreshQueueControlCenter() {
     setQueueCenterBusy(true);
@@ -2595,6 +2608,42 @@ export function AdminClient({
           {/* TAB 4: USER FEEDBACK INBOX */}
           {tab === "feedback" && (
             <div className="space-y-4">
+              {findingRules.length > 0 && (
+                <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-eyebrow text-[#394982]">
+                      DETECTION ACCURACY &amp; FALSE-POSITIVE LEARNING
+                    </div>
+                    <span className="font-mono-meta text-[11px] text-[#4a5572]">
+                      Aggregated from user finding ratings ({findingRules.length} rules)
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[12px]">
+                    {findingRules.slice(0, 8).map((fr) => (
+                      <div
+                        key={fr.ruleId}
+                        className="rounded-[10px] border border-[#e5e8f1] bg-[#faf9f4] p-3 space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono-meta font-semibold text-[#141b33] truncate">
+                            {fr.ruleId}
+                          </span>
+                          <span className="font-mono-meta text-[11px]">
+                            <span className="text-[#245c4b]">{fr.accurateCount} accurate</span> ·{" "}
+                            <span className="text-[#963c29]">{fr.falsePositiveCount} FP</span>
+                          </span>
+                        </div>
+                        {fr.reasons.length > 0 && (
+                          <p className="text-[#4a5572] text-[11.5px]">
+                            Notes: {fr.reasons.join(" · ")}
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap gap-1.5">
                   {(["all", "new", "reviewed", "resolved"] as const).map((st) => (

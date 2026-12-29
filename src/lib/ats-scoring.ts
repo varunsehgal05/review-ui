@@ -443,3 +443,321 @@ export function evaluateAtsAgainstJobDescription(params: {
     analyzedAt: new Date().toISOString(),
   };
 }
+
+export function extractStructuredJd(jdText: string): {
+  requiredSkills: string[];
+  preferredSkills: string[];
+  responsibilities: string[];
+  experienceRequirement?: string;
+} {
+  const clean = jdText.trim();
+  const prefSplit = clean.split(
+    /\b(?:preferred|nice to have|bonus|good to have|desired qualifications)\b[:\s]*/i
+  );
+  const reqPart = prefSplit[0] || clean;
+  const prefPart = prefSplit.slice(1).join(" ");
+
+  const requiredSkills: string[] = [];
+  const preferredSkills: string[] = [];
+  for (const kw of ATS_DOMAIN_KEYWORDS) {
+    if (kw.pattern.test(reqPart)) {
+      if (!requiredSkills.includes(kw.label)) requiredSkills.push(kw.label);
+    } else if (prefPart && kw.pattern.test(prefPart)) {
+      if (!preferredSkills.includes(kw.label)) preferredSkills.push(kw.label);
+    }
+  }
+
+  const lines = clean
+    .split(/\r?\n|•|▪|- /)
+    .map((l) => l.trim())
+    .filter((l) => l.length >= 16 && l.length <= 140);
+  const responsibilities = lines
+    .filter((l) =>
+      /\b(build|design|develop|collaborate|integrate|architect|maintain|lead|ship|optimize|write)\b/i.test(
+        l
+      )
+    )
+    .slice(0, 5);
+
+  const years = extractYearsRequirement(clean);
+  const experienceRequirement = years
+    ? `${years}+ years relevant experience`
+    : undefined;
+
+  return {
+    requiredSkills: requiredSkills.slice(0, 12),
+    preferredSkills: preferredSkills.slice(0, 8),
+    responsibilities,
+    ...(experienceRequirement ? { experienceRequirement } : {}),
+  };
+}
+
+export function diagnoseResumeParsing(resumeText: string): {
+  status: "successful" | "partial" | "needs_review";
+  extractableText: boolean;
+  contactDetected: boolean;
+  educationDetected: boolean;
+  experienceDetected: boolean;
+  skillsDetected: boolean;
+  projectsDetected: boolean;
+  warnings: string[];
+  extractedPreview: string;
+} {
+  const clean = resumeText.trim();
+  const extractableText = clean.length >= 450;
+  const contactDetected =
+    /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i.test(clean) &&
+    (/\+?\d[\d\s()-]{7,}/.test(clean) || /linkedin\.com|github\.com/i.test(clean));
+  const educationDetected = /\b(education|university|college|b\.?tech|b\.?sc|bachelor|master|gpa)\b/i.test(
+    clean
+  );
+  const experienceDetected = /\b(experience|intern|engineer|developer|designer|employment|work history)\b/i.test(
+    clean
+  );
+  const skillsDetected = /\b(skills|technologies|tech stack|tools)\b/i.test(clean);
+  const projectsDetected = /\b(projects?|portfolio|built|shipped)\b/i.test(clean);
+
+  const warnings: string[] = [];
+  if (!extractableText) {
+    warnings.push("Low extractable character count — document may be scanned or image-based.");
+  }
+  if (!contactDetected) {
+    warnings.push("Missing plain-text email, phone, or LinkedIn/GitHub URL inside body text.");
+  }
+  if (!experienceDetected || !skillsDetected) {
+    warnings.push("Standard ATS headings (Experience, Skills) were not clearly separated.");
+  }
+  if (/\|/.test(clean.slice(0, 600)) || /  {5,}/.test(clean)) {
+    warnings.push("Multi-column spacing or tables detected — verify reading order below.");
+  }
+
+  const detectedFlags = [
+    extractableText,
+    contactDetected,
+    educationDetected,
+    experienceDetected,
+    skillsDetected,
+    projectsDetected,
+  ].filter(Boolean).length;
+
+  const status: "successful" | "partial" | "needs_review" =
+    detectedFlags >= 5 && warnings.length === 0
+      ? "successful"
+      : detectedFlags >= 3
+        ? "partial"
+        : "needs_review";
+
+  return {
+    status,
+    extractableText,
+    contactDetected,
+    educationDetected,
+    experienceDetected,
+    skillsDetected,
+    projectsDetected,
+    warnings,
+    extractedPreview: clean.slice(0, 1800),
+  };
+}
+
+export function buildEvidenceSkillMatrix(params: {
+  resumeText: string;
+  jdText: string;
+  portfolioText?: string;
+}): Array<{
+  skill: string;
+  status: "demonstrated" | "mentioned" | "unclear" | "not_found";
+  resumeEvidence: string;
+  portfolioEvidence: string;
+  statusNote: string;
+}> {
+  const resClean = params.resumeText || "";
+  const portClean = params.portfolioText || "";
+  const resLines = resClean
+    .split(/\r?\n|(?<=[.!?])\s+/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const matrix: Array<{
+    skill: string;
+    status: "demonstrated" | "mentioned" | "unclear" | "not_found";
+    resumeEvidence: string;
+    portfolioEvidence: string;
+    statusNote: string;
+  }> = [];
+
+  for (const kw of SKILL_CATALOG) {
+    if (!kw.pattern.test(params.jdText) && !kw.pattern.test(resClean)) continue;
+    if (matrix.length >= 12) break;
+
+    const matchingLines = resLines.filter((l) => kw.pattern.test(l));
+    const inActionContext = matchingLines.some(
+      (l) =>
+        l.length >= 28 &&
+        /\b(built|designed|developed|shipped|architected|implemented|led|created|deployed|used|automated|reduced|improved)\b/i.test(
+          l
+        ) &&
+        !/\b(learning|exploring|familiar with|currently studying)\b/i.test(l)
+    );
+    const isLearningOnly =
+      matchingLines.length > 0 &&
+      matchingLines.every((l) =>
+        /\b(learning|exploring|beginner|studying|basics of)\b/i.test(l)
+      );
+
+    const status: "demonstrated" | "mentioned" | "unclear" | "not_found" =
+      matchingLines.length === 0
+        ? "not_found"
+        : isLearningOnly
+          ? "unclear"
+          : inActionContext
+            ? "demonstrated"
+            : "mentioned";
+
+    const inPortfolio = Boolean(portClean && kw.pattern.test(portClean));
+    const resumeEvidence =
+      matchingLines.length === 0
+        ? "No résumé reference detected"
+        : isLearningOnly
+          ? "Listed as learning / introductory exposure"
+          : inActionContext
+            ? `Demonstrated: "${matchingLines[0].slice(0, 75)}"`
+            : "Listed in skills section only";
+
+    const portfolioEvidence = !portClean
+      ? "No public portfolio text inspected"
+      : inPortfolio
+        ? "Verified in portfolio copy/projects"
+        : "Not mentioned in inspected portfolio pages";
+
+    const statusNote =
+      status === "demonstrated"
+        ? inPortfolio
+          ? "Backed by both résumé impact and portfolio evidence."
+          : "Evidenced in résumé project/experience bullets."
+        : status === "mentioned"
+          ? "Listed in Skills, but lacks a project or work bullet showing how you applied it."
+          : status === "unclear"
+            ? "Clarify hands-on project output vs coursework/learning."
+            : "Not detected in submitted evidence — add only if you have real experience.";
+
+    matrix.push({
+      skill: kw.name,
+      status,
+      resumeEvidence,
+      portfolioEvidence,
+      statusNote,
+    });
+  }
+
+  return matrix;
+}
+
+export function extractCandidateBullets(resumeText: string): string[] {
+  return resumeText
+    .split(/\r?\n/)
+    .map((l) => l.trim().replace(/^[•▪*\-–]\s*/, ""))
+    .filter(
+      (l) =>
+        l.length >= 26 &&
+        l.length <= 220 &&
+        !/^(education|skills|experience|projects|summary|contact|certifications)/i.test(l) &&
+        !/@|https?:\/\//.test(l)
+    )
+    .slice(0, 6);
+}
+
+export function buildRecruiterImpressionReview(
+  resumeText: string,
+  targetRole: string
+): {
+  verdict: string;
+  roleClarity: string;
+  whatWorks: string[];
+  whatNeedsImprovement: string[];
+  suggestedPriority: string;
+  weakBulletsCount: number;
+} {
+  const clean = resumeText.trim();
+  const topBlock = clean.slice(0, 450).toLowerCase();
+  const roleTokens = targetRole
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 3);
+  const roleClear =
+    roleTokens.length > 0 && roleTokens.some((w) => topBlock.includes(w));
+
+  const bullets = extractCandidateBullets(clean);
+  const weakBullets = bullets.filter((b) =>
+    /^(worked on|helped with|responsible for|assisted with|made|did)\b/i.test(b)
+  );
+  const metricCount = (
+    clean.match(/\b\d+(?:\.\d+)?%|\b\d+x\b|\b\d+\s*(?:ms|users|projects|teams)\b/gi) ||
+    []
+  ).length;
+
+  const whatWorks: string[] = [];
+  if (roleClear) whatWorks.push("Target role positioning is immediately visible near the top.");
+  if (metricCount >= 2) whatWorks.push(`Quantified results appear (${metricCount} concrete metric signals).`);
+  if (bullets.length >= 3) whatWorks.push("Scannable action-oriented bullet structure detected.");
+  if (whatWorks.length === 0) whatWorks.push("Core background details are present in extractable text.");
+
+  const whatNeedsImprovement: string[] = [];
+  if (!roleClear) whatNeedsImprovement.push("Top headline/summary does not clearly signal target role in a 6-second scan.");
+  if (weakBullets.length > 0) {
+    whatNeedsImprovement.push(`${weakBullets.length} bullet(s) open with passive phrasing ("worked on / responsible for").`);
+  }
+  if (metricCount < 2) {
+    whatNeedsImprovement.push("Projects and roles mostly describe responsibilities without measurable outcomes.");
+  }
+
+  return {
+    verdict:
+      whatNeedsImprovement.length === 0
+        ? "Strong 6-second recruiter impression"
+        : whatNeedsImprovement.length === 1
+          ? "Solid foundation with 1 polish area"
+          : "Needs sharper outcome framing for 6-second scanning",
+    roleClarity: roleClear
+      ? `Clear alignment toward ${targetRole || "target role"} at top of page.`
+      : "Add a crisp role headline directly below your name.",
+    whatWorks,
+    whatNeedsImprovement,
+    suggestedPriority:
+      weakBullets.length > 0
+        ? "Rewrite passive bullets below using Strong Action Verb + Scope + Confirmed Metric."
+        : !roleClear
+          ? "Clarify your target role and top 3 strengths in the opening summary."
+          : "Quantify impact in your top project/work bullets before submitting.",
+    weakBulletsCount: weakBullets.length,
+  };
+}
+
+export function buildSixDimensionScorecard(params: {
+  atsParsabilityPct: number;
+  jdMatchPct: number;
+  techSkillsPct: number;
+  experienceImpactPct: number;
+  projectsEvidencePct: number;
+  readabilityPct: number;
+}) {
+  const overall = Math.round(
+    params.atsParsabilityPct * 0.16 +
+      params.jdMatchPct * 0.24 +
+      params.techSkillsPct * 0.2 +
+      params.experienceImpactPct * 0.16 +
+      params.projectsEvidencePct * 0.12 +
+      params.readabilityPct * 0.12
+  );
+  return {
+    overall: Math.max(10, Math.min(99, overall)),
+    atsParsing: Math.round(params.atsParsabilityPct),
+    jobMatch: Math.round(params.jdMatchPct),
+    technicalSkills: Math.round(params.techSkillsPct),
+    experienceImpact: Math.round(params.experienceImpactPct),
+    projectsEvidence: Math.round(params.projectsEvidencePct),
+    presentationReadability: Math.round(params.readabilityPct),
+    disclaimer:
+      "SiteScope Estimated Assessment — evaluates parser friendliness, evidence depth, and job alignment. Not an official employer ATS pass/reject prediction.",
+  };
+}

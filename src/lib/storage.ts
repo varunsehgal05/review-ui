@@ -11,6 +11,7 @@ import type {
   AuditProjectRecord,
   BatchAuditRecord,
   FeedbackStatus,
+  FindingFeedbackRecord,
   LeaderboardDomain,
   LeaderboardEntry,
   NoteComment,
@@ -18,12 +19,15 @@ import type {
   ReportData,
   ReportVisibility,
   ReviewRequestRecord,
+  RumMetricSample,
+  RumSummary,
   ScheduledMonitor,
   UserBanRecord,
   UserFeedbackRecord,
   UserSettings,
   UserTelemetryRecord,
   UserWebhookRecord,
+  VerifiedDomainRecord,
 } from "@/types/review";
 
 const DATA_ROOT = process.env.VERCEL
@@ -46,6 +50,9 @@ const TELEMETRY_DIR = path.join(DATA_ROOT, "telemetry");
 const PROJECTS_DIR = path.join(DATA_ROOT, "projects");
 const BATCHES_DIR = path.join(DATA_ROOT, "batches");
 const USER_WEBHOOKS_DIR = path.join(DATA_ROOT, "user-webhooks");
+const VERIFIED_DOMAINS_DIR = path.join(DATA_ROOT, "verified-domains");
+const FINDING_FEEDBACK_DIR = path.join(DATA_ROOT, "finding-feedback");
+const RUM_DIR = path.join(DATA_ROOT, "rum");
 
 let schemaReadyPromise: Promise<void> | null = null;
 
@@ -3690,4 +3697,237 @@ export async function deleteUserWebhookById(id: string): Promise<void> {
     return;
   }
   await fs.unlink(path.join(USER_WEBHOOKS_DIR, `${safeId}.json`)).catch(() => {});
+}
+
+// =========================================================================
+// VERIFIED DOMAINS (OWNERSHIP VERIFICATION FOR SAFE AUDIT MODES)
+// =========================================================================
+
+export async function saveVerifiedDomain(record: VerifiedDomainRecord): Promise<void> {
+  const safeId = sanitizeId(record.id);
+  const normalized: VerifiedDomainRecord = {
+    ...record,
+    id: safeId,
+    ownerEmail: record.ownerEmail.trim().toLowerCase(),
+    host: record.host.trim().toLowerCase().replace(/^www\./, ""),
+  };
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo
+      .collection("sitescope_verified_domains")
+      .updateOne(
+        { ownerEmail: normalized.ownerEmail, host: normalized.host },
+        { $set: normalized },
+        { upsert: true }
+      );
+    return;
+  }
+  await ensureDir(VERIFIED_DOMAINS_DIR);
+  await fs.writeFile(
+    path.join(VERIFIED_DOMAINS_DIR, `${safeId}.json`),
+    JSON.stringify(normalized, null, 2),
+    "utf-8"
+  );
+}
+
+export async function listVerifiedDomainsByEmail(
+  email: string
+): Promise<VerifiedDomainRecord[]> {
+  const norm = email.trim().toLowerCase();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    return mongo
+      .collection<VerifiedDomainRecord>("sitescope_verified_domains")
+      .find({ ownerEmail: norm }, { projection: { _id: 0 } })
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .toArray();
+  }
+  try {
+    await ensureDir(VERIFIED_DOMAINS_DIR);
+    const files = await fs.readdir(VERIFIED_DOMAINS_DIR);
+    const out: VerifiedDomainRecord[] = [];
+    for (const f of files) {
+      if (!f.endsWith(".json")) continue;
+      try {
+        const rec = JSON.parse(
+          await fs.readFile(path.join(VERIFIED_DOMAINS_DIR, f), "utf-8")
+        ) as VerifiedDomainRecord;
+        if (rec.ownerEmail.toLowerCase() === norm) out.push(rec);
+      } catch {}
+    }
+    return out.sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  } catch {
+    return [];
+  }
+}
+
+export async function isDomainVerifiedForUser(
+  email: string,
+  hostOrUrl: string
+): Promise<boolean> {
+  if (isAdminEmail(email)) return true;
+  let host = hostOrUrl.trim().toLowerCase();
+  try {
+    host = new URL(/^https?:\/\//i.test(host) ? host : `https://${host}`).hostname.replace(
+      /^www\./,
+      ""
+    );
+  } catch {
+    host = host.replace(/^www\./, "");
+  }
+  const list = await listVerifiedDomainsByEmail(email);
+  return list.some((d) => d.verified && d.host === host);
+}
+
+export async function deleteVerifiedDomainById(id: string): Promise<void> {
+  const safeId = sanitizeId(id);
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection("sitescope_verified_domains").deleteOne({ id: safeId });
+    return;
+  }
+  await fs.unlink(path.join(VERIFIED_DOMAINS_DIR, `${safeId}.json`)).catch(() => {});
+}
+
+// =========================================================================
+// FINDING ACCURACY & FALSE-POSITIVE LEARNING FEEDBACK
+// =========================================================================
+
+export async function saveFindingFeedback(record: FindingFeedbackRecord): Promise<void> {
+  const safeId = sanitizeId(record.id);
+  const normalized: FindingFeedbackRecord = {
+    ...record,
+    id: safeId,
+    userEmail: record.userEmail.trim().toLowerCase(),
+  };
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo
+      .collection("sitescope_finding_feedback")
+      .updateOne({ id: safeId }, { $set: normalized }, { upsert: true });
+    return;
+  }
+  await ensureDir(FINDING_FEEDBACK_DIR);
+  await fs.writeFile(
+    path.join(FINDING_FEEDBACK_DIR, `${safeId}.json`),
+    JSON.stringify(normalized, null, 2),
+    "utf-8"
+  );
+}
+
+export async function listAllFindingFeedback(
+  limitCount = 250
+): Promise<FindingFeedbackRecord[]> {
+  const mongo = await getMongoDb();
+  if (mongo) {
+    return mongo
+      .collection<FindingFeedbackRecord>("sitescope_finding_feedback")
+      .find({}, { projection: { _id: 0 } })
+      .sort({ createdAt: -1 })
+      .limit(limitCount)
+      .toArray();
+  }
+  try {
+    await ensureDir(FINDING_FEEDBACK_DIR);
+    const files = await fs.readdir(FINDING_FEEDBACK_DIR);
+    const out: FindingFeedbackRecord[] = [];
+    for (const f of files.slice(0, limitCount)) {
+      if (!f.endsWith(".json")) continue;
+      try {
+        out.push(
+          JSON.parse(
+            await fs.readFile(path.join(FINDING_FEEDBACK_DIR, f), "utf-8")
+          ) as FindingFeedbackRecord
+        );
+      } catch {}
+    }
+    return out.sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  } catch {
+    return [];
+  }
+}
+
+// =========================================================================
+// REAL USER PERFORMANCE MONITORING (RUM)
+// =========================================================================
+
+export async function saveRumMetricSample(sample: RumMetricSample): Promise<void> {
+  const safeId = sanitizeId(sample.id);
+  const host = sample.host.trim().toLowerCase().replace(/^www\./, "");
+  const clean: RumMetricSample = { ...sample, id: safeId, host };
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection("sitescope_rum_samples").insertOne(clean);
+    return;
+  }
+  await ensureDir(RUM_DIR);
+  await fs.writeFile(
+    path.join(RUM_DIR, `${safeId}.json`),
+    JSON.stringify(clean, null, 2),
+    "utf-8"
+  );
+}
+
+function percentile75(nums: number[]): number | undefined {
+  if (nums.length === 0) return undefined;
+  const sorted = [...nums].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.floor(sorted.length * 0.75));
+  return sorted[idx];
+}
+
+export async function getRumSummaryByHost(rawHost: string): Promise<RumSummary> {
+  const host = rawHost.trim().toLowerCase().replace(/^www\./, "");
+  let samples: RumMetricSample[] = [];
+  const mongo = await getMongoDb();
+  if (mongo) {
+    samples = await mongo
+      .collection<RumMetricSample>("sitescope_rum_samples")
+      .find({ host }, { projection: { _id: 0 } })
+      .sort({ createdAt: -1 })
+      .limit(200)
+      .toArray();
+  } else {
+    try {
+      await ensureDir(RUM_DIR);
+      const files = await fs.readdir(RUM_DIR);
+      for (const f of files.slice(0, 300)) {
+        if (!f.endsWith(".json")) continue;
+        try {
+          const item = JSON.parse(
+            await fs.readFile(path.join(RUM_DIR, f), "utf-8")
+          ) as RumMetricSample;
+          if (item.host === host) samples.push(item);
+        } catch {}
+      }
+      samples.sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+    } catch {
+      samples = [];
+    }
+  }
+
+  const lcps = samples
+    .map((s) => s.lcpMs)
+    .filter((v): v is number => typeof v === "number" && v > 0 && v < 60000);
+  const clss = samples
+    .map((s) => s.cls)
+    .filter((v): v is number => typeof v === "number" && v >= 0 && v < 5);
+  const inps = samples
+    .map((s) => s.inpMs)
+    .filter((v): v is number => typeof v === "number" && v > 0 && v < 15000);
+
+  return {
+    host,
+    sampleCount: samples.length,
+    p75LcpMs: percentile75(lcps),
+    p75Cls: percentile75(clss),
+    p75InpMs: percentile75(inps),
+    lastSampleAt: samples[0]?.createdAt,
+  };
 }

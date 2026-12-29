@@ -19,6 +19,7 @@ import {
   generateId,
   getQueueMetricsSummary,
   getReportBySlug,
+  isDomainVerifiedForUser,
   listReportsByEmail,
   listRequestsByEmail,
   listSharedReportsForEmail,
@@ -116,6 +117,15 @@ export async function POST(request: Request) {
       jobDescription?: string;
       authConfig?: AuditAuthConfig;
       customScenarios?: unknown;
+      auditMode?: "interactive" | "readonly" | "verified_owner";
+      simulationOptions?: {
+        slow4g?: boolean;
+        zoom200?: boolean;
+        darkMode?: boolean;
+        reducedMotion?: boolean;
+        tabletViewport?: boolean;
+        locale?: string;
+      };
     };
     if (hasDangerousObjectKey(body)) {
       return NextResponse.json({ error: "Invalid request payload." }, { status: 400 });
@@ -141,6 +151,37 @@ export async function POST(request: Request) {
       ? (body.reviewLevel as ReviewLevel)
       : "intermediate";
     const auditDepth: "standard" | "full" = body.auditDepth === "standard" ? "standard" : "full";
+    const requestedAuditMode: "interactive" | "readonly" | "verified_owner" =
+      body.auditMode === "readonly" || body.auditMode === "verified_owner"
+        ? body.auditMode
+        : "interactive";
+    if (requestedAuditMode === "verified_owner") {
+      const verified = await isDomainVerifiedForUser(email, normalizedUrl);
+      if (!verified) {
+        return NextResponse.json(
+          {
+            error:
+              "Verified Owner mode requires verifying this domain via DNS TXT or .well-known/sitescope-verify.txt first.",
+          },
+          { status: 403 }
+        );
+      }
+    }
+    const simRaw = body.simulationOptions;
+    const simulationOptions =
+      simRaw && typeof simRaw === "object"
+        ? {
+            ...(simRaw.slow4g ? { slow4g: true } : {}),
+            ...(simRaw.zoom200 ? { zoom200: true } : {}),
+            ...(simRaw.darkMode ? { darkMode: true } : {}),
+            ...(simRaw.reducedMotion ? { reducedMotion: true } : {}),
+            ...(simRaw.tabletViewport ? { tabletViewport: true } : {}),
+            ...(typeof simRaw.locale === "string" &&
+            /^[a-z]{2}(?:-[A-Za-z0-9]{2,4})?$/.test(simRaw.locale.trim())
+              ? { locale: simRaw.locale.trim() }
+              : {}),
+          }
+        : undefined;
 
     // Prevent duplicate concurrent submissions for the exact same site/depth by the same user
     const existingActive = await findActiveDuplicateRequest(email, normalizedUrl, auditDepth);
@@ -311,6 +352,8 @@ export async function POST(request: Request) {
       ...(body.projectId?.trim() ? { projectId: body.projectId.trim().slice(0, 64) } : {}),
       resumeUrl,
       authenticatedVisit: Boolean(sanitizedAuth),
+      auditMode: requestedAuditMode,
+      ...(simulationOptions ? { simulationOptions } : {}),
       ...(customScenarios.length > 0 ? { customScenarios } : {}),
       targetRole: targetRole || "General visitor",
       focusQuestion,
