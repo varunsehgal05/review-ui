@@ -11,20 +11,7 @@ import React, {
 import { getLanguageOption, VALID_LANGUAGE_CODES } from "@/lib/i18n";
 import { computeClientSystemFingerprint } from "@/lib/fingerprint-client";
 import type { UserSettings } from "@/types/review";
-
-const DEFAULT_SETTINGS: UserSettings = {
-  language: "en",
-  density: "cozy",
-  defaultReviewLevel: "intermediate",
-  defaultAuditDepth: "full",
-  defaultDomain: "ui-ux",
-  defaultTargetRole: "",
-  defaultResumeUrl: "",
-  defaultResumeText: "",
-  emailOnAuditDone: true,
-  emailOnComment: true,
-  weeklyLeaderboardReminder: true,
-};
+import { DEFAULT_USER_SETTINGS as DEFAULT_SETTINGS } from "@/lib/settings-defaults";
 
 interface PreferencesContextValue {
   language: string;

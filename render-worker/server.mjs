@@ -3,6 +3,12 @@ import crypto from "node:crypto";
 import express from "express";
 import { WebSocketServer } from "ws";
 import { chromium } from "playwright";
+import {
+  validateTargetUrl,
+  assertPublicResolvedHost,
+  safeWorkerFetch,
+  attachSsrfRouteGuard,
+} from "./ssrf.mjs";
 
 async function extractPdfTextSafe(bytes) {
   const { extractText } = await import("unpdf");
@@ -597,42 +603,6 @@ function computeWebAiReadinessScore(input) {
   return Math.max(0, Math.min(100, pts));
 }
 
-function validateTargetUrl(rawUrl) {
-  const trimmed = String(rawUrl || "").trim();
-  if (!trimmed) throw new Error("Missing URL.");
-  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-  const parsed = new URL(withScheme);
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error("Only http/https supported.");
-  }
-  if (parsed.username || parsed.password) {
-    throw new Error("URLs with embedded credentials are not allowed.");
-  }
-  const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  if (
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host === "127.0.0.1" ||
-    /^127\./.test(host) ||
-    host === "0.0.0.0" ||
-    host === "::1" ||
-    host === "::" ||
-    host === "metadata" ||
-    host === "metadata.google.internal" ||
-    host.endsWith(".internal") ||
-    host.endsWith(".local") ||
-    /^10\./.test(host) ||
-    /^192\.168\./.test(host) ||
-    /^169\.254\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
-    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
-    /^(fe80:|fc|fd|::ffff:127\.|::ffff:10\.|::ffff:192\.168\.|::ffff:169\.254\.)/i.test(host)
-  ) {
-    throw new Error("Private network hosts cannot be audited by the remote worker.");
-  }
-  return parsed.toString();
-}
-
 function extractJsonLdTypes(html) {
   const types = new Set();
   const matches = Array.from(
@@ -934,9 +904,8 @@ function normalizeResumeUrl(rawUrl) {
 async function fetchResumeTextFromUrl(rawUrl) {
   try {
     const fetchUrl = normalizeResumeUrl(rawUrl);
-    const res = await fetch(fetchUrl, {
+    const res = await safeWorkerFetch(fetchUrl, {
       signal: AbortSignal.timeout(9000),
-      redirect: "follow",
       headers: {
         "User-Agent": "Mozilla/5.0 (compatible; SiteScopeResumeReader/1.0)",
         Accept: "application/pdf, text/html, text/plain, */*",
@@ -1012,7 +981,7 @@ async function runHeadlessAudit({
   resumeInput,
   onStage,
 }) {
-  const normalizedUrl = validateTargetUrl(url);
+  const { normalizedUrl } = await assertPublicResolvedHost(url);
 
   const hasAuthSession = Boolean(
     authConfig &&
@@ -1061,7 +1030,7 @@ async function runHeadlessAudit({
   ];
   const probeTextFile = async (filePath) => {
     try {
-      const r = await fetch(`${parsed.origin}${filePath}`, { signal: AbortSignal.timeout(2400), redirect: "follow" });
+      const r = await safeWorkerFetch(`${parsed.origin}${filePath}`, { signal: AbortSignal.timeout(2400) });
       if (!r.ok) return { ok: false, text: "" };
       const text = await r.text().catch(() => "");
       return { ok: true, text: text.slice(0, 2000) };
@@ -1078,7 +1047,7 @@ async function runHeadlessAudit({
     const [fetchedRawSignals, launchedBrowser] = await Promise.all([
       (async () => {
         try {
-          const rawRes = await fetch(normalizedUrl, {
+          const rawRes = await safeWorkerFetch(normalizedUrl, {
             signal: AbortSignal.timeout(7000),
             headers: { "User-Agent": "Mozilla/5.0 (compatible; SiteScopeWorker/1.0)" },
           });
@@ -1120,6 +1089,7 @@ async function runHeadlessAudit({
         viewport: { width: 1440, height: 900 },
         javaScriptEnabled: false,
       });
+      await attachSsrfRouteGuard(noJsContext);
       const noJsPage = await noJsContext.newPage();
       try {
         await noJsPage.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 10000 });
@@ -1156,31 +1126,41 @@ async function runHeadlessAudit({
     };
     let activeMainPage = null;
     let blockExternalPopupsInRender = false;
-    if (isRenderEnv) {
-      await desktopContext.route("**/*", async (route) => {
-        const req = route.request();
+    const bearerTokenVal =
+      authConfig?.mode === "bearer" && String(authConfig.bearerToken || "").trim()
+        ? String(authConfig.bearerToken).trim().replace(/^Bearer\s+/i, "")
+        : null;
+
+    await attachSsrfRouteGuard(desktopContext, {
+      isBlockedRequest: (route, req) => {
         const rUrl = req.url();
-        let reqPage = null;
+        if (isRenderEnv) {
+          let reqPage = null;
+          try {
+            reqPage = req.frame()?.page() ?? null;
+          } catch {
+            reqPage = null;
+          }
+          const isOtherOrNewTabNav =
+            blockExternalPopupsInRender &&
+            activeMainPage &&
+            (!reqPage || reqPage !== activeMainPage) &&
+            /^https?:/i.test(rUrl) &&
+            !rUrl.startsWith(parsed.origin);
+          if (isOtherOrNewTabNav) return true;
+        }
+        return shouldBlockHeavyAsset(rUrl, req.resourceType());
+      },
+      getExtraHeaders: (req) => {
+        if (!bearerTokenVal) return null;
         try {
-          reqPage = req.frame()?.page() ?? null;
-        } catch {
-          reqPage = null;
-        }
-        const isOtherOrNewTabNav =
-          blockExternalPopupsInRender &&
-          activeMainPage &&
-          (!reqPage || reqPage !== activeMainPage) &&
-          /^https?:/i.test(rUrl) &&
-          !rUrl.startsWith(parsed.origin);
-        if (isOtherOrNewTabNav) {
-          return route.abort().catch(() => {});
-        }
-        if (shouldBlockHeavyAsset(rUrl, req.resourceType())) {
-          return route.abort().catch(() => {});
-        }
-        return route.continue().catch(() => {});
-      });
-    }
+          if (new URL(req.url()).origin === parsed.origin) {
+            return { authorization: `Bearer ${bearerTokenVal}` };
+          }
+        } catch {}
+        return null;
+      },
+    });
 
     let appliedCookieCount = 0;
     if (authConfig?.mode === "cookie" && String(authConfig.cookieHeader || "").trim()) {
@@ -1189,21 +1169,12 @@ async function runHeadlessAudit({
       if (cookies.length > 0) await desktopContext.addCookies(cookies).catch(() => {});
     }
 
-    if (authConfig?.mode === "bearer" && String(authConfig.bearerToken || "").trim()) {
-      const tokenVal = String(authConfig.bearerToken).trim().replace(/^Bearer\s+/i, "");
-      await desktopContext.route(`${parsed.origin}/**`, async (route) => {
-        await route.continue({
-          headers: { ...route.request().headers(), authorization: `Bearer ${tokenVal}` },
-        });
-      });
-    }
-
     let transferredLocalStorage = {};
     let transferredSessionStorage = {};
     let transferredStorageOrigin = parsed.origin;
     let formLoginOutcome = null;
     if (authConfig?.mode === "form" && String(authConfig.loginEmail || "").trim() && authConfig.loginPassword) {
-      const loginTarget = validateTargetUrl(authConfig.loginUrl || normalizedUrl);
+      const { normalizedUrl: loginTarget } = await assertPublicResolvedHost(authConfig.loginUrl || normalizedUrl);
       const loginPage = await desktopContext.newPage();
       try {
         formLoginOutcome = await performFormLogin(
@@ -2207,10 +2178,9 @@ async function runHeadlessAudit({
       const t0 = Date.now();
       try {
         const absUrl = new URL(item.href, normalizedUrl).toString();
-        const rRes = await fetch(absUrl, {
+        const rRes = await safeWorkerFetch(absUrl, {
           method: "GET",
           signal: AbortSignal.timeout(2600),
-          redirect: "follow",
           headers: { "User-Agent": "Mozilla/5.0 (compatible; SiteScopeRouteChecker/1.0)" },
         });
         const html = rRes.ok ? (await rRes.text()).slice(0, 65000) : "";
@@ -2267,10 +2237,9 @@ async function runHeadlessAudit({
       const t0 = Date.now();
       try {
         const absUrl = new URL(item.href, normalizedUrl).toString();
-        const extRes = await fetch(absUrl, {
+        const extRes = await safeWorkerFetch(absUrl, {
           method: "HEAD",
           signal: AbortSignal.timeout(2500),
-          redirect: "follow",
           headers: { "User-Agent": "Mozilla/5.0 (compatible; SiteScopeChecker/1.0)" },
         });
         const status = extRes.status;
@@ -2715,17 +2684,15 @@ async function runHeadlessAudit({
             discoveredResumeUrl = extTargetUrl;
           }
           try {
-            let extRes = await fetch(extTargetUrl, {
+            let extRes = await safeWorkerFetch(extTargetUrl, {
               method: "HEAD",
               signal: AbortSignal.timeout(1600),
-              redirect: "follow",
               headers: { "User-Agent": "Mozilla/5.0 (compatible; SiteScopeChecker/1.0)" },
             });
             if (extRes.status === 405) {
-              extRes = await fetch(extTargetUrl, {
+              extRes = await safeWorkerFetch(extTargetUrl, {
                 method: "GET",
                 signal: AbortSignal.timeout(1600),
-                redirect: "follow",
                 headers: { "User-Agent": "Mozilla/5.0 (compatible; SiteScopeChecker/1.0)" },
               });
             }
@@ -3514,7 +3481,7 @@ async function runHeadlessAudit({
       subRouteUrls.map(async (subUrl) => {
           try {
             const uObj = new URL(subUrl);
-            const r = await fetch(subUrl, { signal: AbortSignal.timeout(2500), headers: { "User-Agent": "SiteScopeSubPageAudit/1.0" } });
+            const r = await safeWorkerFetch(subUrl, { signal: AbortSignal.timeout(2500), headers: { "User-Agent": "SiteScopeSubPageAudit/1.0" } });
             const html = r.ok ? await r.text() : "";
             const titleM = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]?.trim() || "";
             const h1M = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i)?.[1]?.replace(/<[^>]+>/g, "").trim() || "";
@@ -3979,7 +3946,7 @@ async function runHeadlessAudit({
         const verifiedExtLinks = [];
         for (const ext of projSnap.extLinks.slice(0, 2)) {
           try {
-            const r = await fetch(ext.url, { method: "HEAD", signal: AbortSignal.timeout(2000), redirect: "follow" });
+            const r = await safeWorkerFetch(ext.url, { method: "HEAD", signal: AbortSignal.timeout(2000) });
             const ok = r.status < 400 || !isBrokenExternalResponse(ext.url, r.status, r.headers.get("cf-mitigated"));
             verifiedExtLinks.push({ label: ext.label, url: ext.url, ok, status: r.status });
           } catch {
@@ -4294,18 +4261,16 @@ async function runHeadlessAudit({
                   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
                 Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
               };
-              let lr = await fetch(linkUrl, {
+              let lr = await safeWorkerFetch(linkUrl, {
                 method: "HEAD",
                 headers: reqHeaders,
                 signal: AbortSignal.timeout(2500),
-                redirect: "follow",
               });
               if (lr.status === 405 || lr.status === 403 || lr.status === 404 || lr.status === 501) {
-                lr = await fetch(linkUrl, {
+                lr = await safeWorkerFetch(linkUrl, {
                   method: "GET",
                   headers: reqHeaders,
                   signal: AbortSignal.timeout(2500),
-                  redirect: "follow",
                 });
               }
               if (isBrokenExternalResponse(linkUrl, lr.status, lr.headers.get("cf-mitigated"))) {
@@ -4453,23 +4418,20 @@ async function runHeadlessAudit({
     }
 
     const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, reducedMotion: "reduce" });
-    await mobileContext.route("**/*", async (route) => {
-      const req = route.request();
-      if (shouldBlockHeavyAsset(req.url(), req.resourceType())) {
-        return route.abort().catch(() => {});
-      }
-      return route.continue().catch(() => {});
+    await attachSsrfRouteGuard(mobileContext, {
+      isBlockedRequest: (_route, req) => shouldBlockHeavyAsset(req.url(), req.resourceType()),
+      getExtraHeaders: (req) => {
+        if (!bearerTokenVal) return null;
+        try {
+          if (new URL(req.url()).origin === parsed.origin) {
+            return { authorization: `Bearer ${bearerTokenVal}` };
+          }
+        } catch {}
+        return null;
+      },
     });
     if (desktopCookiesAfterLogin.length > 0) {
       await mobileContext.addCookies(desktopCookiesAfterLogin).catch(() => {});
-    }
-    if (authConfig?.mode === "bearer" && String(authConfig.bearerToken || "").trim()) {
-      const tokenVal = String(authConfig.bearerToken).trim().replace(/^Bearer\s+/i, "");
-      await mobileContext.route(`${parsed.origin}/**`, async (route) => {
-        await route.continue({
-          headers: { ...route.request().headers(), authorization: `Bearer ${tokenVal}` },
-        });
-      });
     }
     const mobilePage = await mobileContext.newPage();
     if (
@@ -4827,7 +4789,7 @@ app.post("/audit", async (req, res) => {
   }
   const { url, category = "other", focusQuestion = "", auditDepth = "full", authConfig, resumeInput } = req.body || {};
   try {
-    validateTargetUrl(url);
+    await assertPublicResolvedHost(url);
   } catch (err) {
     return res.status(400).json({ error: err instanceof Error ? err.message : "Invalid URL" });
   }
@@ -4865,7 +4827,7 @@ app.post("/audit-async", async (req, res) => {
     return res.status(400).json({ error: "Missing requestId or webhookUrl." });
   }
   try {
-    validateTargetUrl(url);
+    await assertPublicResolvedHost(url);
   } catch (err) {
     return res.status(400).json({ error: err instanceof Error ? err.message : "Invalid URL" });
   }

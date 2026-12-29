@@ -32,7 +32,10 @@ import {
   buildButtonSuggestedFix,
   buildFunnelAuditSummary,
   classifyPinCategory,
+  extractNormalizedIssues,
+  verifyIssuesAcrossVersions,
 } from "@/lib/point-to-point";
+import { DEFAULT_USER_SETTINGS } from "@/lib/settings-defaults";
 import {
   getWorkerWsUrl,
   signWebhookBody,
@@ -868,5 +871,144 @@ describe("Point-to-point button, pin & funnel helpers", () => {
       if (prevUrl === undefined) delete process.env.RENDER_WORKER_URL;
       else process.env.RENDER_WORKER_URL = prevUrl;
     }
+  });
+
+  it("hardens Render worker SSRF: blocks private IPs, DNS rebinding, and internal HTTP redirects", async () => {
+    const ssrf = await import("../../../render-worker/ssrf.mjs");
+
+    // Private/loopback/metadata IP detection (IPv4, IPv6, IPv4-mapped IPv6)
+    expect(ssrf.isPrivateOrReservedIp("127.0.0.1")).toBe(true);
+    expect(ssrf.isPrivateOrReservedIp("10.12.0.1")).toBe(true);
+    expect(ssrf.isPrivateOrReservedIp("172.16.4.2")).toBe(true);
+    expect(ssrf.isPrivateOrReservedIp("192.168.1.1")).toBe(true);
+    expect(ssrf.isPrivateOrReservedIp("169.254.169.254")).toBe(true);
+    expect(ssrf.isPrivateOrReservedIp("100.64.0.1")).toBe(true);
+    expect(ssrf.isPrivateOrReservedIp("::1")).toBe(true);
+    expect(ssrf.isPrivateOrReservedIp("fe80::1")).toBe(true);
+    expect(ssrf.isPrivateOrReservedIp("fc00::1")).toBe(true);
+    expect(ssrf.isPrivateOrReservedIp("::ffff:127.0.0.1")).toBe(true);
+    expect(ssrf.isPrivateOrReservedIp("93.184.216.34")).toBe(false);
+
+    // Sync URL normalization & blocking (including integer IP notation 2130706433 = 127.0.0.1)
+    expect(() => ssrf.validateTargetUrl("http://localhost:3000")).toThrow();
+    expect(() => ssrf.validateTargetUrl("http://169.254.169.254/latest/meta-data")).toThrow();
+    expect(() => ssrf.validateTargetUrl("http://[::1]/")).toThrow();
+    expect(() => ssrf.validateTargetUrl("http://2130706433/")).toThrow();
+    expect(() => ssrf.validateTargetUrl("file:///etc/passwd")).toThrow();
+
+    // DNS rebinding / split-horizon private resolution blocked
+    await expect(
+      ssrf.assertPublicResolvedHost("https://rebind.attacker.example", {
+        lookupFn: async () => [{ address: "127.0.0.1", family: 4 }],
+      })
+    ).rejects.toThrow(/private or internal/i);
+
+    await expect(
+      ssrf.assertPublicResolvedHost("https://meta.attacker.example", {
+        lookupFn: async () => [{ address: "169.254.169.254", family: 4 }],
+      })
+    ).rejects.toThrow(/private or internal/i);
+
+    const okHost = await ssrf.assertPublicResolvedHost("https://example.com", {
+      lookupFn: async () => [{ address: "93.184.216.34", family: 4 }],
+    });
+    expect(okHost.normalizedUrl).toBe("https://example.com/");
+
+    // HTTP redirect hop to internal metadata service blocked
+    await expect(
+      ssrf.safeWorkerFetch(
+        "https://public.example.com/start",
+        {},
+        3,
+        {
+          lookupFn: async () => [{ address: "93.184.216.34", family: 4 }],
+          fetchFn: async () =>
+            new Response(null, {
+              status: 302,
+              headers: { location: "http://169.254.169.254/latest/meta-data" },
+            }),
+        }
+      )
+    ).rejects.toThrow(/Private, loopback, or metadata/i);
+  });
+
+  it("verifies normalized issues across V1 -> V2 (Fixed, Unresolved, Regression, Inconclusive) and includes reportViewMode default", () => {
+    expect(DEFAULT_USER_SETTINGS.reportViewMode).toBe("expert");
+
+    const v1 = structuredClone(SAMPLE_REPORT);
+    v1.version = 1;
+    v1.diagnostics.axeSummary = [
+      { id: "button-name", impact: "serious", description: "Buttons need accessible names", nodes: 2 },
+    ];
+    v1.diagnostics.webVitals = { ttfbMs: 120, fcpMs: 900, lcpMs: 4300, cls: 0.02 };
+    v1.diagnostics.mobileMetrics = {
+      smallTapTargetCount: 0,
+      totalTapTargets: 12,
+      smallTextNodes: 0,
+      horizontalOverflow: false,
+    };
+    v1.diagnostics.aToZAudit = {
+      mode: "full_atoz",
+      discoveredCount: 8,
+      testedCount: 8,
+      workingCount: 7,
+      noOpCount: 0,
+      errorCount: 1,
+      appsTested: 2,
+      tabsTested: 2,
+      buttonsTested: 3,
+      routesTested: 1,
+      items: [
+        {
+          label: "Figma",
+          kind: "app",
+          outcome: "error",
+          detail: "Click blocked",
+          responsive: false,
+          latencyMs: 900,
+        },
+      ],
+    };
+
+    const v2 = structuredClone(v1);
+    v2.version = 2;
+    // Fixed button-name
+    v2.diagnostics.axeSummary = [];
+    // Kept slow-lcp (still > 2500ms) -> unresolved
+    v2.diagnostics.webVitals = { ttfbMs: 110, fcpMs: 850, lcpMs: 3600, cls: 0.01 };
+    // Introduced mobile horizontal overflow -> regression
+    v2.diagnostics.mobileMetrics = {
+      smallTapTargetCount: 0,
+      totalTapTargets: 12,
+      smallTextNodes: 0,
+      horizontalOverflow: true,
+    };
+    // Dropped A-Z coverage (8 -> 1) and cleared Figma item -> inconclusive rather than falsely "fixed"
+    v2.diagnostics.aToZAudit = {
+      mode: "standard",
+      discoveredCount: 8,
+      testedCount: 1,
+      workingCount: 1,
+      noOpCount: 0,
+      errorCount: 0,
+      appsTested: 0,
+      tabsTested: 0,
+      buttonsTested: 1,
+      routesTested: 0,
+      items: [],
+    };
+
+    const v1Issues = extractNormalizedIssues(v1);
+    expect(v1Issues.some((i) => i.issueKey === "axe:button-name")).toBe(true);
+
+    const summary = verifyIssuesAcrossVersions(v1, v2);
+    expect(summary.comparableConditions).toBe(false);
+    expect(summary.items.find((d) => d.issueKey === "axe:button-name")?.status).toBe("fixed");
+    expect(summary.items.find((d) => d.issueKey === "perf:slow-lcp")?.status).toBe("unresolved");
+    expect(summary.items.find((d) => d.issueKey === "mobile:horizontal-overflow")?.status).toBe("regression");
+    expect(summary.items.find((d) => d.issueKey === "atoz:figma")?.status).toBe("inconclusive");
+    expect(summary.fixedCount).toBeGreaterThanOrEqual(1);
+    expect(summary.regressionCount).toBeGreaterThanOrEqual(1);
+    expect(summary.inconclusiveCount).toBeGreaterThanOrEqual(1);
   });
 });

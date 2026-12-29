@@ -5,21 +5,10 @@ import { VALID_LEADERBOARD_DOMAINS } from "@/lib/leaderboard";
 import { checkSafeFields } from "@/lib/moderation";
 import { hasDangerousObjectKey, verifySameOrigin } from "@/lib/security";
 import { ensureUserProfile, updateUserProfile } from "@/lib/storage";
-import type { LeaderboardDomain, ReviewLevel, UserSettings } from "@/types/review";
+import type { LeaderboardDomain, ReportViewMode, ReviewLevel, UserSettings } from "@/types/review";
+import { DEFAULT_USER_SETTINGS } from "@/lib/settings-defaults";
 
-export const DEFAULT_USER_SETTINGS: UserSettings = {
-  language: "en",
-  density: "cozy",
-  defaultReviewLevel: "intermediate",
-  defaultAuditDepth: "full",
-  defaultDomain: "ui-ux",
-  defaultTargetRole: "",
-  defaultResumeUrl: "",
-  defaultResumeText: "",
-  emailOnAuditDone: true,
-  emailOnComment: true,
-  weeklyLeaderboardReminder: true,
-};
+export { DEFAULT_USER_SETTINGS };
 
 const VALID_LEVELS = new Set<ReviewLevel>([
   "beginner",
@@ -27,6 +16,8 @@ const VALID_LEVELS = new Set<ReviewLevel>([
   "senior",
   "flagship",
 ]);
+
+const VALID_VIEW_MODES = new Set<ReportViewMode>(["simple", "developer", "expert"]);
 
 export async function GET() {
   const session = await auth();
@@ -99,6 +90,10 @@ export async function PATCH(request: Request) {
         ? body.language
         : prev.language,
     density: body.density === "compact" ? "compact" : body.density === "cozy" ? "cozy" : prev.density,
+    reportViewMode:
+      body.reportViewMode && VALID_VIEW_MODES.has(body.reportViewMode)
+        ? body.reportViewMode
+        : prev.reportViewMode ?? "expert",
     defaultReviewLevel:
       body.defaultReviewLevel && VALID_LEVELS.has(body.defaultReviewLevel)
         ? body.defaultReviewLevel

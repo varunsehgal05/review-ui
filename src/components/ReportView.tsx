@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { signOut } from "next-auth/react";
@@ -14,6 +14,7 @@ import type {
   NoteComment,
   PinPoint,
   ReportData,
+  ReportViewMode,
   ReportVisibility,
 } from "@/types/review";
 import { evaluateAtsAgainstJobDescription } from "@/lib/ats-scoring";
@@ -21,12 +22,15 @@ import { checkSafeText } from "@/lib/moderation";
 import {
   classifyPinCategory,
   extractFixChecklistItems,
+  extractNormalizedIssues,
+  verifyIssuesAcrossVersions,
   type PinCategory,
 } from "@/lib/point-to-point";
 import { BrandMark } from "@/components/BrandMark";
 import { AnimationSuggestionsSection } from "@/components/AnimationSuggestionsSection";
 import { InfoHintButton } from "@/components/InfoHintButton";
 import { LeaderboardPublishCard } from "@/components/LeaderboardPublishCard";
+import { useSitePreferences } from "@/components/SitePreferencesProvider";
 import { ButtonSpinner } from "@/components/Spinner";
 import { TopographicWaves } from "@/components/TopographicWaves";
 import { ArrowUp, MoreHorizontal, RotateCw } from "lucide-react";
@@ -453,9 +457,40 @@ export function ReportView({
   initialWeeklyEligibility,
 }: ReportViewProps) {
   const router = useRouter();
+  const { settings, updateLocalSettings } = useSitePreferences();
+  const [viewMode, setViewMode] = useState<ReportViewMode>(
+    settings.reportViewMode ?? "expert"
+  );
   const [activeSection, setActiveSection] = useState<string>("overview");
   const [deletingReport, setDeletingReport] = useState(false);
   const [confirmDeleteReport, setConfirmDeleteReport] = useState(false);
+
+  useEffect(() => {
+    if (settings.reportViewMode) {
+      setViewMode(settings.reportViewMode);
+    }
+  }, [settings.reportViewMode]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const param = new URLSearchParams(window.location.search).get("mode");
+    if (param === "simple" || param === "developer" || param === "expert") {
+      setViewMode(param);
+    }
+  }, []);
+
+  function handleChangeViewMode(nextMode: ReportViewMode) {
+    setViewMode(nextMode);
+    if (nextMode === "simple" && noteDetailTab === "code") {
+      setNoteDetailTab("easy");
+    }
+    updateLocalSettings({ reportViewMode: nextMode });
+    fetch("/api/settings", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reportViewMode: nextMode }),
+    }).catch(() => {});
+  }
 
   const [deviceKey, setDeviceKey] = useState<"desktop" | "skip" | "mobile">("desktop");
   const currentDevice = report.arrival.devices[deviceKey];
@@ -727,7 +762,7 @@ export function ReportView({
 
     elements.forEach((el) => observer.observe(el));
     return () => observer.disconnect();
-  }, []);
+  }, [viewMode]);
 
   useEffect(() => {
     const onScroll = () => setShowBackToTop(window.scrollY > 520);
@@ -747,7 +782,7 @@ export function ReportView({
   function jumpToNote(noteIdx: number) {
     const clamped = Math.max(0, Math.min(notesState.length - 1, noteIdx));
     setActiveNoteIndex(clamped);
-    setNoteDetailTab("summary");
+    setNoteDetailTab(viewMode === "simple" ? "easy" : "summary");
     setStageMode("screenshot");
     window.history.replaceState(null, "", "#review");
     const reviewEl = document.getElementById("review");
@@ -955,9 +990,32 @@ export function ReportView({
   const showResumeSection =
     Boolean(resumeReview) &&
     (report.siteCategory === "portfolio" || Boolean(resumeReview?.found));
-  const navSections = showResumeSection
-    ? SECTIONS
-    : SECTIONS.filter((s) => s.id !== "resume");
+  const showDevSections = viewMode === "developer" || viewMode === "expert";
+  const showExpertSections = viewMode === "expert";
+  const navSections = SECTIONS.filter((s) => {
+    if (s.id === "resume" && !showResumeSection) return false;
+    if (
+      (s.id === "arrival" ||
+        s.id === "projects" ||
+        s.id === "animations" ||
+        s.id === "atoz") &&
+      !showDevSections
+    ) {
+      return false;
+    }
+    if (s.id === "agents" && !showExpertSections) return false;
+    return true;
+  });
+
+  const normalizedIssues = useMemo(() => extractNormalizedIssues(report), [report]);
+  const issueVerification = useMemo(
+    () => (previousReport ? verifyIssuesAcrossVersions(previousReport, report) : null),
+    [previousReport, report]
+  );
+  const simplePriorityFixes = useMemo(
+    () => extractFixChecklistItems(report).slice(0, 5),
+    [report]
+  );
 
   return (
     <div className="min-h-screen bg-[#faf9f4] text-[#141b33]">
@@ -1235,6 +1293,52 @@ export function ReportView({
       <main>
         {/* 0. HERO / OVERVIEW */}
         <section id="overview" className="wrap-editorial py-10 sm:py-12 lg:py-14 space-y-10">
+          {/* REPORT AUDIENCE MODE SWITCHER (Simple / Developer / Expert) */}
+          <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[#cbd0de] bg-[#fffefa] px-4 py-3 shadow-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-mono-meta text-[11px] uppercase tracking-wider text-[#394982] font-semibold">
+                Report view
+              </span>
+              <span className="text-[12.5px] text-[#4a5572]">
+                {viewMode === "simple"
+                  ? "Beginner-friendly summary, plain-English explanations & top 5 fixes."
+                  : viewMode === "developer"
+                    ? "Code fixes, interactive A–Z controls, project depth & Core Web Vitals."
+                    : "Complete diagnostic evidence, AI crawler modes, llms.txt & JSON-LD."}
+              </span>
+            </div>
+            <div
+              role="group"
+              aria-label="Report detail view mode"
+              className="inline-flex items-center rounded-full border border-[#cbd0de] bg-[#eef1f8] p-1 gap-1"
+            >
+              {(
+                [
+                  { id: "simple", label: "Simple" },
+                  { id: "developer", label: "Developer" },
+                  { id: "expert", label: "Expert" },
+                ] as const
+              ).map((m) => {
+                const active = viewMode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => handleChangeViewMode(m.id)}
+                    className={`rounded-full px-3.5 py-1 text-[12px] font-medium transition-all cursor-pointer ${
+                      active
+                        ? "bg-[#141b33] text-[#f5d565] shadow-xs"
+                        : "text-[#4a5572] hover:text-[#141b33]"
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
             <div className="lg:col-span-5 space-y-5">
             <div className="inline-flex items-center gap-2.5 font-eyebrow text-[#394982]">
@@ -1366,6 +1470,23 @@ export function ReportView({
                   <span className="rounded-full bg-[#eef1f8] border border-[#cbd0de] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#4a5572]">
                     Audited in {Math.round(report.diagnostics.auditDurationMs / 1000)}s
                   </span>
+                )}
+                {issueVerification && (
+                  <button
+                    type="button"
+                    onClick={() => setShowCompare(true)}
+                    className={`rounded-full border px-2.5 py-0.5 font-mono-meta text-[11px] cursor-pointer ${
+                      issueVerification.regressionCount > 0
+                        ? "bg-[#fce8e6] border-[#e6beb7] text-[#963c29]"
+                        : "bg-[#eef7f3] border-[#b9decb] text-[#245c4b]"
+                    }`}
+                  >
+                    AI Doctor v{issueVerification.previousVersion}→v{issueVerification.currentVersion}:{" "}
+                    {issueVerification.fixedCount} fixed · {issueVerification.unresolvedCount} open
+                    {issueVerification.regressionCount > 0
+                      ? ` · ${issueVerification.regressionCount} regression`
+                      : ""}
+                  </button>
                 )}
                 {previousReport && (() => {
                   const desktopDelta =
@@ -1533,6 +1654,81 @@ export function ReportView({
             </div>
           </div>
         </div>
+
+          {/* Beginner-friendly Executive Summary Card when Simple mode is active */}
+          {viewMode === "simple" && (
+            <div className="rounded-[16px] border border-[#cbd0de] bg-[#fffefa] p-6 space-y-5 shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e5e8f1] pb-4">
+                <div>
+                  <div className="font-eyebrow text-[#394982]">
+                    SIMPLE VIEW · BEGINNER-FRIENDLY SUMMARY
+                  </div>
+                  <h2 className="editorial-h2 text-[26px] text-[#141b33] mt-1">
+                    {normalizedIssues.filter((i) => i.severity === "high").length === 0
+                      ? "Your website looks solid — here are a few easy polish wins."
+                      : `Your website works well overall, with ${normalizedIssues.filter((i) => i.severity === "high").length} priority fix${normalizedIssues.filter((i) => i.severity === "high").length === 1 ? "" : "es"} to tackle first.`}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleChangeViewMode("developer")}
+                  className="no-print rounded-full border border-[#141b33] bg-[#eef1f8] px-4 py-1.5 text-[12px] font-medium text-[#141b33] hover:bg-[#dfe6f5] cursor-pointer"
+                >
+                  Need code &amp; A–Z buttons? Switch to Developer ↗
+                </button>
+              </div>
+
+              <div className="space-y-2.5">
+                <div className="font-mono-meta text-[11px] uppercase tracking-wider text-[#394982]">
+                  What to fix first (Top {simplePriorityFixes.length})
+                </div>
+                {simplePriorityFixes.length > 0 ? (
+                  <ol className="space-y-2">
+                    {simplePriorityFixes.map((fix, i) => (
+                      <li
+                        key={fix.id}
+                        className="rounded-[10px] border border-[#dce1ee] bg-[#faf9f4] px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+                      >
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="text-[14px] font-medium text-[#141b33]">
+                            {i + 1}. {fix.label}
+                          </div>
+                          <div className="text-[12.5px] text-[#4a5572]">
+                            {fix.whatToDo || fix.whereLabel}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (typeof fix.jumpNoteIndex === "number") {
+                              jumpToNote(fix.jumpNoteIndex);
+                              setNoteDetailTab("easy");
+                            } else {
+                              if (viewMode === "simple" && fix.jumpSection && !["overview", "loading-screen", "review", "resume", "plan"].includes(fix.jumpSection)) {
+                                handleChangeViewMode("developer");
+                              }
+                              setTimeout(() => {
+                                document
+                                  .getElementById(fix.jumpSection || "plan")
+                                  ?.scrollIntoView({ behavior: "smooth" });
+                              }, 60);
+                            }
+                          }}
+                          className="rounded-full bg-[#141b33] text-[#f5d565] px-3 py-1 text-[11.5px] font-medium cursor-pointer shrink-0"
+                        >
+                          See easy explanation →
+                        </button>
+                      </li>
+                    ))}
+                  </ol>
+                ) : (
+                  <p className="text-[14px] text-[#245c4b]">
+                    No major problems detected across desktop or mobile checks.
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Full-width balanced summary table — eliminates blank column whitespace */}
           <div className="space-y-2.5 pt-2 border-t border-[#e5e8f1]">
@@ -1704,6 +1900,115 @@ export function ReportView({
                   />
                 </div>
               </div>
+
+              {/* CLOSED-LOOP AI WEBSITE DOCTOR · V1 -> V2 ISSUE VERIFICATION */}
+              {issueVerification && (
+                <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-5 sm:p-6 space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e5e8f1] pb-4">
+                    <div>
+                      <div className="font-eyebrow text-[#394982]">
+                        CLOSED-LOOP AI WEBSITE DOCTOR · FIX VERIFICATION
+                      </div>
+                      <h3 className="font-editorial text-[24px] text-[#141b33]">
+                        v{issueVerification.previousVersion} → v{issueVerification.currentVersion} issue-by-issue verification
+                      </h3>
+                      <p className="text-[12.5px] text-[#4a5572] mt-1">
+                        {issueVerification.conditionNote}
+                      </p>
+                    </div>
+                    <Link
+                      href={`/submit?rereviewUrl=${encodeURIComponent(report.targetUrl)}&previousSlug=${encodeURIComponent(report.slug)}&auditDepth=full`}
+                      className="no-print rounded-full bg-[#141b33] text-[#f5d565] px-4 py-2 text-[12px] font-medium hover:bg-[#1f2a4d] no-underline shrink-0"
+                    >
+                      Verify after new fixes ↻
+                    </Link>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <div className="rounded-[10px] border border-[#b9decb] bg-[#eef7f3] px-3.5 py-2.5">
+                      <div className="font-mono-meta text-[10px] uppercase text-[#245c4b]">Fixed</div>
+                      <div className="font-editorial text-[24px] text-[#245c4b]">
+                        {issueVerification.fixedCount}
+                      </div>
+                    </div>
+                    <div className="rounded-[10px] border border-[#ebd28a] bg-[#fdf6e2] px-3.5 py-2.5">
+                      <div className="font-mono-meta text-[10px] uppercase text-[#78530b]">Unresolved</div>
+                      <div className="font-editorial text-[24px] text-[#78530b]">
+                        {issueVerification.unresolvedCount}
+                      </div>
+                    </div>
+                    <div className="rounded-[10px] border border-[#e6beb7] bg-[#fce8e6] px-3.5 py-2.5">
+                      <div className="font-mono-meta text-[10px] uppercase text-[#963c29]">Regressions</div>
+                      <div className="font-editorial text-[24px] text-[#963c29]">
+                        {issueVerification.regressionCount}
+                      </div>
+                    </div>
+                    <div className="rounded-[10px] border border-[#cbd0de] bg-[#eef1f8] px-3.5 py-2.5">
+                      <div className="font-mono-meta text-[10px] uppercase text-[#394982]">Inconclusive</div>
+                      <div className="font-editorial text-[24px] text-[#394982]">
+                        {issueVerification.inconclusiveCount}
+                      </div>
+                    </div>
+                  </div>
+
+                  {issueVerification.items.length > 0 ? (
+                    <div className="divide-y divide-[#e5e8f1] border border-[#dce1ee] rounded-[12px] overflow-hidden">
+                      {issueVerification.items.map((delta) => {
+                        const pillStyle =
+                          delta.status === "fixed"
+                            ? "bg-[#eef7f3] text-[#245c4b] border-[#b9decb]"
+                            : delta.status === "regression"
+                              ? "bg-[#fce8e6] text-[#963c29] border-[#e6beb7]"
+                              : delta.status === "unresolved"
+                                ? "bg-[#fdf6e2] text-[#78530b] border-[#ebd28a]"
+                                : "bg-[#eef1f8] text-[#394982] border-[#cbd0de]";
+                        const pillLabel =
+                          delta.status === "fixed"
+                            ? "Fixed ✓"
+                            : delta.status === "regression"
+                              ? "Regression !"
+                              : delta.status === "unresolved"
+                                ? "Unresolved"
+                                : "Inconclusive";
+                        return (
+                          <div
+                            key={delta.issueKey}
+                            className="bg-[#fffefa] px-4 py-3 flex flex-wrap items-start justify-between gap-3"
+                          >
+                            <div className="space-y-1 min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className={`rounded-full border px-2.5 py-0.5 font-mono-meta text-[10px] uppercase font-semibold ${pillStyle}`}
+                                >
+                                  {pillLabel}
+                                </span>
+                                <span className="rounded bg-[#eef1f8] px-1.5 py-0.5 font-mono-meta text-[10px] uppercase text-[#394982]">
+                                  {delta.category}
+                                </span>
+                                <span className="text-[13.5px] font-medium text-[#141b33]">
+                                  {delta.title}
+                                </span>
+                              </div>
+                              <p className="text-[12.5px] text-[#4a5572]">
+                                {delta.explanation}
+                              </p>
+                            </div>
+                            {(delta.previousDetail || delta.currentDetail) && (
+                              <div className="font-mono-meta text-[11px] text-[#4a5572] shrink-0">
+                                {delta.previousDetail || "—"} → {delta.currentDetail || "—"}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="rounded-[10px] border border-[#b9decb] bg-[#eef7f3] px-4 py-3 text-[13.5px] text-[#245c4b]">
+                      Both v{issueVerification.previousVersion} and v{issueVerification.currentVersion} are free of tracked critical issues.
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </section>
         )}
@@ -1880,6 +2185,7 @@ export function ReportView({
         </section>
 
         {/* 01 / HUMAN REVIEW · MOTION & CONTROL */}
+        {showDevSections && (
         <section
           id="arrival"
           className="print-dark-reset print-break w-full bg-[#141b33] text-[#faf9f4] py-20"
@@ -2039,6 +2345,7 @@ export function ReportView({
             </div>
           </div>
         </section>
+        )}
 
         {/* 02 / HUMAN REVIEW */}
         <section id="review" className="print-break wrap-editorial py-12 sm:py-16 lg:py-20 space-y-12 sm:space-y-16">
@@ -2851,6 +3158,7 @@ export function ReportView({
         </section>
 
         {/* PROJECTS & INSIDE-PROJECT DEEP REVIEW */}
+        {showDevSections && (
         <section id="projects" className="border-t border-[#d4d8e4] bg-[#fffefa]">
           <div className="wrap-editorial py-16 space-y-8">
             <div className="flex flex-wrap items-end justify-between gap-4">
@@ -3093,10 +3401,12 @@ export function ReportView({
             )}
           </div>
         </section>
+        )}
 
-        <AnimationSuggestionsSection report={report} />
+        {showDevSections && <AnimationSuggestionsSection report={report} />}
 
         {/* 03 / AI READABILITY + TECHNICAL VITALS & OG CARD */}
+        {showExpertSections && (
         <section
           id="agents"
           className="print-break w-full bg-[#e8ecf5] text-[#141b33] py-20"
@@ -3605,8 +3915,10 @@ export function ReportView({
             </div>
           </div>
         </section>
+        )}
 
         {/* 3.5 / A-TO-Z INTERACTIVE COVERAGE EXPLORER */}
+        {showDevSections && (
         <section
           id="atoz"
           className="border-t border-[#d4d8e4] bg-[#faf9f4]"
@@ -4230,6 +4542,7 @@ export function ReportView({
             )}
           </div>
         </section>
+        )}
 
         {/* 05 / RÉSUMÉ & 2026 AI SKILLS BENCHMARK */}
         {showResumeSection && (
@@ -4850,6 +5163,7 @@ export function ReportView({
         )}
 
         {/* 04 / OPTIONAL CODING AGENT PROMPT */}
+        {showDevSections && (
         <section className="no-print wrap-editorial pt-16">
           <details
             open={promptOpen}
@@ -4948,6 +5262,7 @@ export function ReportView({
             </div>
           </details>
         </section>
+        )}
 
         {/* 05 / NEXT STEPS */}
         <section id="plan" className="wrap-editorial py-20 space-y-10">
@@ -5167,11 +5482,11 @@ export function ReportView({
           <div className="rounded-[10px] bg-[#e8ecf5] border-l-[3px] border-[#394982] p-6 flex flex-wrap items-center justify-between gap-4">
             <div className="space-y-1 max-w-[680px]">
               <div className="font-medium text-[16px] text-[#141b33]">
-                Ready for another look?
+                Applied fixes from above? Verify them with AI Website Doctor
               </div>
               <p className="text-[14px] text-[#4a5572]">
-                Ship your updates and run a versioned follow-up re-review of{" "}
-                {report.siteHost} to compare improvements side by side.
+                Ship your updates and run a versioned follow-up re-audit of{" "}
+                {report.siteHost}. SiteScope automatically compares every v{report.version} issue and marks what is Fixed, Unresolved, or Regressed.
               </p>
             </div>
             <Link

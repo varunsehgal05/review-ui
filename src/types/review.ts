@@ -33,6 +33,62 @@ export type AgentModeKey = "raw" | "nojs" | "rendered" | "interactive";
 
 export type ReportVisibility = "private" | "authenticated" | "public";
 
+export type ReportViewMode = "simple" | "developer" | "expert";
+
+export type AuditIssueCategory =
+  | "accessibility"
+  | "ux"
+  | "mobile"
+  | "performance"
+  | "interactive"
+  | "links"
+  | "ai-readability"
+  | "loading";
+
+export type AuditIssueSeverity = "high" | "medium" | "low";
+
+export interface AuditIssue {
+  issueKey: string;
+  category: AuditIssueCategory;
+  title: string;
+  description: string;
+  severity: AuditIssueSeverity;
+  pageUrl: string;
+  viewport?: "desktop" | "mobile" | "both";
+  evidence?: {
+    selector?: string;
+    screenshot?: string;
+    metricValue?: string;
+  };
+  fixSnippet?: string;
+}
+
+export type VerificationStatus = "fixed" | "unresolved" | "regression" | "inconclusive";
+
+export interface VerifiedIssueDelta {
+  issueKey: string;
+  category: AuditIssueCategory;
+  title: string;
+  severity: AuditIssueSeverity;
+  status: VerificationStatus;
+  previousDetail?: string;
+  currentDetail?: string;
+  explanation: string;
+  fixSnippet?: string;
+}
+
+export interface IssueVerificationSummary {
+  previousVersion: number;
+  currentVersion: number;
+  comparableConditions: boolean;
+  conditionNote: string;
+  fixedCount: number;
+  unresolvedCount: number;
+  regressionCount: number;
+  inconclusiveCount: number;
+  items: VerifiedIssueDelta[];
+}
+
 export interface PinPoint {
   number: number;
   x: number; // percentage 0..100
@@ -550,6 +606,7 @@ export interface LeaderboardEntry {
 export interface UserSettings {
   language: string;
   density: "cozy" | "compact";
+  reportViewMode?: ReportViewMode;
   defaultReviewLevel: ReviewLevel;
   defaultAuditDepth: "standard" | "full";
   defaultDomain: LeaderboardDomain;
