@@ -487,6 +487,7 @@ export function ReportView({
   const [pinCategory, setPinCategory] = useState<PinCategory>("all");
   const [expandedFixIdx, setExpandedFixIdx] = useState<number | null>(null);
   const [fixSimulatorChecked, setFixSimulatorChecked] = useState<Record<string, boolean>>({});
+  const [simExpandedIds, setSimExpandedIds] = useState<Record<string, boolean>>({});
   const [showPins, setShowPins] = useState<boolean>(true);
   const [embedStatus, setEmbedStatus] = useState<{
     checked: boolean;
@@ -5014,6 +5015,7 @@ export function ReportView({
               0
             );
             const totalPossiblePts = simItems.reduce((acc, item) => acc + item.estimatedPointGain, 0);
+            const allSimExpanded = simItems.every((it) => Boolean(simExpandedIds[it.id]));
             return (
               <div className="rounded-[16px] border border-[#cbd0de] bg-[#fffefa] p-5 sm:p-6 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -5025,53 +5027,136 @@ export function ReportView({
                       Tick fixes below to estimate your score &amp; leaderboard lift
                     </h3>
                   </div>
-                  <div className="rounded-full bg-[#141b33] text-[#f5d565] px-4 py-2 font-mono-meta text-[13px] font-semibold">
-                    Simulated lift: +{gainedPts} / +{totalPossiblePts} pts
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next: Record<string, boolean> = {};
+                        simItems.forEach((it) => {
+                          next[it.id] = !allSimExpanded;
+                        });
+                        setSimExpandedIds(next);
+                      }}
+                      className="no-print rounded-full border border-[#cbd0de] bg-[#eef1f8] px-3 py-1.5 font-mono-meta text-[11px] text-[#394982] hover:bg-[#dfe6f5] cursor-pointer"
+                    >
+                      {allSimExpanded ? "Collapse all ▴" : "Expand all where & fixes ▾"}
+                    </button>
+                    <div className="rounded-full bg-[#141b33] text-[#f5d565] px-4 py-2 font-mono-meta text-[13px] font-semibold">
+                      Simulated lift: +{gainedPts} / +{totalPossiblePts} pts
+                    </div>
                   </div>
                 </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 items-start">
                   {simItems.map((si) => {
                     const checked = Boolean(fixSimulatorChecked[si.id]);
+                    const isOpen = Boolean(simExpandedIds[si.id]);
                     return (
-                      <label
+                      <div
                         key={si.id}
-                        className={`rounded-[10px] border px-3.5 py-2.5 flex items-start justify-between gap-3 cursor-pointer transition-colors ${
+                        className={`rounded-[12px] border transition-colors ${
                           checked
                             ? "border-[#b9decb] bg-[#eef7f3]/70"
-                            : "border-[#dce1ee] bg-[#faf9f4] hover:bg-[#eef1f8]"
+                            : "border-[#dce1ee] bg-[#faf9f4]"
                         }`}
                       >
-                        <div className="flex items-start gap-2.5 min-w-0">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() =>
-                              setFixSimulatorChecked((prev) => ({
-                                ...prev,
-                                [si.id]: !prev[si.id],
-                              }))
-                            }
-                            className="mt-1 w-4 h-4 accent-[#245c4b] cursor-pointer shrink-0"
-                          />
-                          <div className="min-w-0">
-                            <div
-                              className={`text-[13px] font-medium ${
-                                checked ? "line-through text-[#4a5572]" : "text-[#141b33]"
-                              }`}
-                            >
-                              {si.label}
-                            </div>
-                            {si.selectorOrTarget && (
-                              <div className="font-mono-meta text-[10px] text-[#6d7894] truncate">
-                                Target: {si.selectorOrTarget}
+                        <div className="px-3.5 py-2.5 flex items-start justify-between gap-2.5">
+                          <label className="flex items-start gap-2.5 min-w-0 flex-1 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setFixSimulatorChecked((prev) => ({
+                                  ...prev,
+                                  [si.id]: !prev[si.id],
+                                }))
+                              }
+                              className="mt-1 w-4 h-4 accent-[#245c4b] cursor-pointer shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <div
+                                className={`text-[13px] font-medium ${
+                                  checked ? "line-through text-[#4a5572]" : "text-[#141b33]"
+                                }`}
+                              >
+                                {si.label}
                               </div>
-                            )}
+                              <div className="font-mono-meta text-[10.5px] text-[#394982] truncate">
+                                Where: {si.whereLabel}
+                              </div>
+                            </div>
+                          </label>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="rounded-full bg-[#e8ecf5] text-[#394982] px-2 py-0.5 font-mono-meta text-[10px]">
+                              +{si.estimatedPointGain} pts
+                            </span>
+                            <button
+                              type="button"
+                              aria-expanded={isOpen}
+                              aria-label={`Toggle where and fix details for ${si.label}`}
+                              onClick={() =>
+                                setSimExpandedIds((prev) => ({
+                                  ...prev,
+                                  [si.id]: !prev[si.id],
+                                }))
+                              }
+                              className="no-print rounded-full border border-[#cbd0de] bg-white px-2.5 py-0.5 font-mono-meta text-[10px] text-[#141b33] hover:bg-[#141b33] hover:text-[#f5d565] cursor-pointer transition-colors"
+                            >
+                              {isOpen ? "Hide ▴" : "Where ▾"}
+                            </button>
                           </div>
                         </div>
-                        <span className="rounded-full bg-[#e8ecf5] text-[#394982] px-2 py-0.5 font-mono-meta text-[10px] shrink-0">
-                          +{si.estimatedPointGain} pts
-                        </span>
-                      </label>
+
+                        {isOpen && (
+                          <div className="px-3.5 pb-3 pt-2 border-t border-[#dce1ee] bg-white/80 rounded-b-[12px] space-y-2 text-[12px]">
+                            <div>
+                              <span className="font-mono-meta text-[10px] uppercase tracking-wider text-[#394982] font-semibold">
+                                Exact Location:{" "}
+                              </span>
+                              <span className="text-[#141b33] font-medium">{si.whereLabel}</span>
+                            </div>
+                            <p className="text-[#4a5572] leading-[1.45]">
+                              <strong className="text-[#141b33]">How to fix:</strong> {si.whatToDo}
+                            </p>
+                            {si.codeSnippet && (
+                              <pre className="rounded-[8px] bg-[#141b33] text-[#dce3f5] p-2.5 font-mono-meta text-[10.5px] whitespace-pre-wrap break-all">
+                                {si.codeSnippet}
+                              </pre>
+                            )}
+                            <div className="no-print flex flex-wrap items-center gap-2 pt-0.5">
+                              {typeof si.jumpNoteIndex === "number" ? (
+                                <button
+                                  type="button"
+                                  onClick={() => jumpToNote(si.jumpNoteIndex!)}
+                                  className="rounded-full bg-[#e8ecf5] text-[#394982] px-2.5 py-1 font-mono-meta text-[10px] font-medium hover:bg-[#dfe6f5] cursor-pointer"
+                                >
+                                  Jump to Note {String(si.jumpNoteIndex + 1).padStart(2, "0")} ↗
+                                </button>
+                              ) : si.jumpMobilePins ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setStageMode("mobile");
+                                    document.getElementById("review")?.scrollIntoView({ behavior: "smooth" });
+                                  }}
+                                  className="rounded-full bg-[#e8ecf5] text-[#394982] px-2.5 py-1 font-mono-meta text-[10px] font-medium hover:bg-[#dfe6f5] cursor-pointer"
+                                >
+                                  Inspect on Mobile Pins ↗
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    document.getElementById(si.jumpSection || "atoz")?.scrollIntoView({ behavior: "smooth" });
+                                  }}
+                                  className="rounded-full bg-[#e8ecf5] text-[#394982] px-2.5 py-1 font-mono-meta text-[10px] font-medium hover:bg-[#dfe6f5] cursor-pointer"
+                                >
+                                  Inspect in A–Z Explorer ↗
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
                     );
                   })}
                 </div>

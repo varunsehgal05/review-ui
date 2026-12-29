@@ -134,6 +134,12 @@ export interface InteractiveFixChecklistItem {
   category: Exclude<PinCategory, "all">;
   estimatedPointGain: number;
   selectorOrTarget?: string;
+  whereLabel: string;
+  whatToDo: string;
+  codeSnippet?: string;
+  jumpSection?: "review" | "atoz" | "agents";
+  jumpNoteIndex?: number;
+  jumpMobilePins?: boolean;
 }
 
 export function extractFixChecklistItems(report: ReportData): InteractiveFixChecklistItem[] {
@@ -141,12 +147,27 @@ export function extractFixChecklistItems(report: ReportData): InteractiveFixChec
   const notes: DesignNote[] = report.review?.notes || [];
 
   notes.slice(0, 5).forEach((note, idx) => {
+    const firstPin = note.pins?.[0];
+    const pinCoords =
+      firstPin && typeof firstPin.x === "number" && typeof firstPin.y === "number"
+        ? `at x:${Math.round(firstPin.x)}%, y:${Math.round(firstPin.y)}%`
+        : "";
+    const figLoc = note.figureLabel ? `${note.figureLabel}` : `Note ${note.index}`;
+    const whereLabel = firstPin?.label
+      ? `${figLoc} · ${firstPin.label}${pinCoords ? ` (${pinCoords})` : ""}`
+      : `${figLoc} · ${note.title}`;
+
     out.push({
       id: `note-${note.index}`,
       label: `${note.index}. ${note.title}`,
       category: classifyPinCategory(`${note.title} ${note.recommendation}`),
       estimatedPointGain: idx < 2 ? 22 : 14,
-      selectorOrTarget: note.pins?.[0]?.label,
+      selectorOrTarget: firstPin?.label || note.figureLabel,
+      whereLabel,
+      whatToDo: note.recommendation || note.body,
+      codeSnippet: note.codeFix || note.rewriteAfter,
+      jumpSection: "review",
+      jumpNoteIndex: idx,
     });
   });
 
@@ -154,24 +175,54 @@ export function extractFixChecklistItems(report: ReportData): InteractiveFixChec
   if (aToZ) {
     const deadBtns = aToZ.items.filter((i) => !i.responsive || i.outcome === "no_op").slice(0, 3);
     deadBtns.forEach((btn, i) => {
+      const boxCoords =
+        btn.boundsPct && typeof btn.boundsPct.x === "number"
+          ? ` at x:${Math.round(btn.boundsPct.x)}%, y:${Math.round(btn.boundsPct.y)}%`
+          : "";
       out.push({
         id: `atoz-dead-${i}`,
         label: `Fix dead/unresponsive "${btn.label}" (${btn.kind})`,
         category: "buttons",
         estimatedPointGain: 15,
-        selectorOrTarget: btn.selector,
+        selectorOrTarget: btn.selector || btn.label,
+        whereLabel: `${btn.parentApp ? `Inside "${btn.parentApp}" → ` : "Main page → "}${btn.selector ? `${btn.selector}` : btn.kind}${boxCoords}`,
+        whatToDo:
+          btn.aiInsight ||
+          btn.detail ||
+          `Attach a working click handler, valid route, or accessible feedback state to "${btn.label}".`,
+        codeSnippet: btn.suggestedFix,
+        jumpSection: "atoz",
       });
     });
 
-    const smallTapCount =
-      aToZ.smallTouchTargetsCount ??
-      aToZ.items.filter((i) => i.hitboxPx && (i.hitboxPx.width < 44 || i.hitboxPx.height < 44)).length;
+    const smallTapItems = aToZ.items.filter(
+      (i) => i.hitboxPx && (i.hitboxPx.width < 44 || i.hitboxPx.height < 44)
+    );
+    const smallTapCount = aToZ.smallTouchTargetsCount ?? smallTapItems.length;
     if (smallTapCount > 0) {
+      const sampleNames = smallTapItems
+        .slice(0, 4)
+        .map(
+          (t) =>
+            `"${t.label}" (${t.hitboxPx?.width ?? "?"}×${t.hitboxPx?.height ?? "?"}px${t.selector ? ` · ${t.selector}` : ""})`
+        )
+        .join(", ");
+      const firstSmall = smallTapItems[0];
       out.push({
         id: "atoz-touch-targets",
         label: `Enlarge ${smallTapCount} button/link touch target(s) to >= 44×44px`,
         category: "buttons",
         estimatedPointGain: Math.min(28, smallTapCount * 7),
+        selectorOrTarget: sampleNames || "Header / dock / inline buttons (<44px)",
+        whereLabel: sampleNames
+          ? `Interactive controls: ${sampleNames}${smallTapItems.length > 4 ? ` (+${smallTapItems.length - 4} more)` : ""}`
+          : "Compact nav/icon controls inspected during A–Z crawl",
+        whatToDo:
+          "Increase padding or min-width/min-height to at least 44×44px so touch & mouse users can tap reliably without misclicks.",
+        codeSnippet:
+          firstSmall?.suggestedFix ||
+          `${firstSmall?.selector || "button, a" } {\n  min-width: 44px;\n  min-height: 44px;\n}`,
+        jumpSection: "atoz",
       });
     }
 
@@ -182,6 +233,12 @@ export function extractFixChecklistItems(report: ReportData): InteractiveFixChec
         label: `Add accessible labels & validation on "${brokenForms[0].label}" form`,
         category: "accessibility",
         estimatedPointGain: 18,
+        selectorOrTarget: `Form "${brokenForms[0].label}" (${brokenForms[0].fieldCount} fields)`,
+        whereLabel: `On-page <form> "${brokenForms[0].label}" (${brokenForms[0].fieldCount} input field(s))`,
+        whatToDo:
+          brokenForms[0].validationMessage ||
+          "Add explicit <label for=...> or aria-label attributes and required validation feedback.",
+        jumpSection: "atoz",
       });
     }
 
@@ -192,7 +249,11 @@ export function extractFixChecklistItems(report: ReportData): InteractiveFixChec
         label: `Mobile Pin #${mp.number}: ${mp.label}`,
         category: "layout",
         estimatedPointGain: 14,
-        selectorOrTarget: mp.selector,
+        selectorOrTarget: mp.selector || `Mobile x:${Math.round(mp.x)}% y:${Math.round(mp.y)}%`,
+        whereLabel: `Mobile 390×844 viewport · Pin #${mp.number} (${mp.selector || "control"} at x:${Math.round(mp.x)}%, y:${Math.round(mp.y)}%)`,
+        whatToDo: `${mp.issue} — ${mp.fix}`,
+        jumpSection: "review",
+        jumpMobilePins: true,
       });
     });
   }
