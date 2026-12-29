@@ -4941,6 +4941,56 @@ app.post("/audit", async (req, res) => {
   }
 });
 
+const cancelledRequestIds = new Set();
+
+async function isRequestCancelled(requestId) {
+  if (!requestId) return false;
+  if (cancelledRequestIds.has(requestId)) return true;
+  if (redisPubClient) {
+    try {
+      const flag = await redisPubClient.get(`sitescope:cancel:${requestId}`);
+      if (flag) {
+        cancelledRequestIds.add(requestId);
+        return true;
+      }
+    } catch {}
+  }
+  return false;
+}
+
+function isRetryableWorkerError(errMsg) {
+  const msg = String(errMsg || "").toLowerCase();
+  if (!msg) return true;
+  return !/invalid url|missing url|only http|private|loopback|metadata|cloudflare|captcha|bot protection|err_name_not_resolved|enotfound|not allowed|cancelled by user|http 400|http 401|http 403|http 404/.test(
+    msg
+  );
+}
+
+app.post("/cancel-async", (req, res) => {
+  if (WORKER_SECRET) {
+    const incoming = req.headers["x-worker-secret"];
+    if (incoming !== WORKER_SECRET) {
+      return res.status(401).json({ error: "Unauthorized worker call." });
+    }
+  }
+  const reqId = String(req.body?.requestId || "").trim();
+  if (!reqId) return res.status(400).json({ error: "Missing requestId." });
+  cancelledRequestIds.add(reqId);
+  if (cancelledRequestIds.size > 500) {
+    const oldest = cancelledRequestIds.values().next().value;
+    if (oldest) cancelledRequestIds.delete(oldest);
+  }
+  if (redisPubClient) {
+    redisPubClient.set(`sitescope:cancel:${reqId}`, "1", "EX", 600).catch(() => {});
+  }
+  broadcastWsEvent(reqId, {
+    type: "failed",
+    status: "Declined",
+    progressStage: "Cancelled by user",
+  });
+  res.json({ ok: true, requestId: reqId });
+});
+
 async function executeAndDeliverWebhookAudit({
   requestId,
   url,
@@ -4952,11 +5002,17 @@ async function executeAndDeliverWebhookAudit({
   webhookUrl,
   callbackMeta,
 }) {
+  if (await isRequestCancelled(requestId)) {
+    return;
+  }
   const completedStages = [];
   let currentStage = "Launching headless browser & connecting";
   let sentEarlyHero = false;
 
   const emitStage = async (nextStage, earlyHeroBuf) => {
+    if (await isRequestCancelled(requestId)) {
+      throw new Error("Audit cancelled by user.");
+    }
     if (currentStage && currentStage !== nextStage && !completedStages.includes(currentStage)) {
       completedStages.push(currentStage);
     }
@@ -5038,6 +5094,10 @@ async function executeAndDeliverWebhookAudit({
       imagesBase64: result.imagesBase64,
     });
 
+    if (hookRes && hookRes.cancelled) {
+      return;
+    }
+
     if (hookRes && hookRes.reportSlug) {
       broadcastWsEvent(requestId, {
         type: "completed",
@@ -5064,6 +5124,14 @@ async function executeAndDeliverWebhookAudit({
     }
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : "Worker audit error";
+    if (/cancelled by user/i.test(errMsg) || (await isRequestCancelled(requestId))) {
+      broadcastWsEvent(requestId, {
+        type: "failed",
+        status: "Declined",
+        progressStage: "Cancelled by user",
+      });
+      return;
+    }
     const hookFail = await sendSignedWebhook(webhookUrl, {
       event: "failed",
       requestId,
@@ -5078,6 +5146,7 @@ async function executeAndDeliverWebhookAudit({
       errorMessage: hookFail?.errorMessage || errMsg,
       errorEasySummary: hookFail?.errorEasySummary,
     });
+    throw error;
   } finally {
     clearInterval(heartbeatTimer);
   }
@@ -5234,7 +5303,7 @@ async function initDistributedBullMqAndPubSub() {
   const redisUrl = (process.env.REDIS_URL || process.env.BULLMQ_REDIS_URL || "").trim();
   if (!/^rediss?:\/\//i.test(redisUrl)) return;
   try {
-    const [{ default: IORedis }, { Worker }] = await Promise.all([
+    const [{ default: IORedis }, { Worker, UnrecoverableError }] = await Promise.all([
       import("ioredis"),
       import("bullmq"),
     ]);
@@ -5258,16 +5327,28 @@ async function initDistributedBullMqAndPubSub() {
       if (process.env.RENDER && activeJobsCount > 0 && rssMb >= WORKER_RSS_LIMIT_MB) {
         await new Promise((r) => setTimeout(r, 4000));
       }
-      await enqueueWorkerJob(() => executeAndDeliverWebhookAudit(payload), lane);
+      try {
+        await enqueueWorkerJob(() => executeAndDeliverWebhookAudit(payload), lane);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err || "");
+        if (!isRetryableWorkerError(msg)) {
+          throw new UnrecoverableError(msg || "Permanent audit failure");
+        }
+        throw err;
+      }
     };
 
     new Worker("sitescope-quick-audits", (job) => runBullJob(job, "quick"), {
       connection: bullConn,
       concurrency: WORKER_CONCURRENCY,
+      ...(Number(process.env.GLOBAL_MAX_CONCURRENCY) > 0
+        ? { maxStalledCount: 2, lockDuration: 120000 }
+        : { lockDuration: 120000 }),
     });
     new Worker("sitescope-full-audits", (job) => runBullJob(job, "full"), {
       connection: bullConn,
       concurrency: Math.max(1, WORKER_CONCURRENCY),
+      lockDuration: 180000,
     });
 
     bullmqActiveFlag = true;

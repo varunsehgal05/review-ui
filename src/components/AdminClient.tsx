@@ -22,6 +22,7 @@ import { explainAuditFailure } from "@/lib/error-explainer";
 import type { CloudStackStatus } from "@/lib/cloud-status";
 import type {
   BanScope,
+  BullMqControlCenterSnapshot,
   FeedbackCategory,
   FeedbackStatus,
   NoteComment,
@@ -34,6 +35,7 @@ import type {
   UserBanRecord,
   UserFeedbackRecord,
   UserTelemetryRecord,
+  WorkerMetricsSnapshot,
 } from "@/types/review";
 import { Ban, ShieldAlert } from "lucide-react";
 import type { StoredUser } from "@/lib/storage";
@@ -51,7 +53,7 @@ interface AdminClientProps {
   cloudStatus?: CloudStackStatus;
 }
 
-type DeskTab = "queue" | "reports" | "users" | "feedback" | "monitors" | "bans";
+type DeskTab = "queue" | "control" | "reports" | "users" | "feedback" | "monitors" | "bans";
 
 interface EnrichedUserSummary {
   email: string;
@@ -191,6 +193,75 @@ export function AdminClient({
   const [bans, setBans] = useState<UserBanRecord[]>(initialBans);
   const [telemetryList, setTelemetryList] = useState<UserTelemetryRecord[]>(initialTelemetry);
   const [liveCloudStatus, setLiveCloudStatus] = useState<CloudStackStatus | undefined>(cloudStatus);
+  const [queueCenter, setQueueCenter] = useState<BullMqControlCenterSnapshot | null>(null);
+  const [pendingOutbox, setPendingOutbox] = useState<ReviewRequestRecord[]>([]);
+  const [queueWorkerMetrics, setQueueWorkerMetrics] = useState<WorkerMetricsSnapshot | null>(
+    cloudStatus?.workerMetrics ?? null
+  );
+  const [queueCenterBusy, setQueueCenterBusy] = useState(false);
+  const [queueCenterMsg, setQueueCenterMsg] = useState<string | null>(null);
+
+  async function refreshQueueControlCenter() {
+    setQueueCenterBusy(true);
+    try {
+      const res = await fetch("/api/admin/queue");
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        controlCenter?: BullMqControlCenterSnapshot;
+        pendingOutbox?: ReviewRequestRecord[];
+        workerMetrics?: WorkerMetricsSnapshot;
+      };
+      if (data.controlCenter) setQueueCenter(data.controlCenter);
+      if (data.pendingOutbox) setPendingOutbox(data.pendingOutbox);
+      if (data.workerMetrics) setQueueWorkerMetrics(data.workerMetrics);
+    } finally {
+      setQueueCenterBusy(false);
+    }
+  }
+
+  async function runQueueControlAction(payload: {
+    action: "cancel_job" | "retry_job" | "sweep_outbox";
+    requestId?: string;
+  }) {
+    setQueueCenterBusy(true);
+    setQueueCenterMsg(null);
+    try {
+      const res = await fetch("/api/admin/queue", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        recovered?: number;
+        checked?: number;
+      };
+      if (!res.ok) {
+        setQueueCenterMsg(data.error || "Queue action failed.");
+      } else if (payload.action === "sweep_outbox") {
+        setQueueCenterMsg(
+          `Outbox sweep checked ${data.checked ?? 0} pending request(s), recovered ${data.recovered ?? 0}.`
+        );
+      } else {
+        setQueueCenterMsg(
+          payload.action === "retry_job"
+            ? `Re-queued job ${payload.requestId} ✓`
+            : `Cancelled job ${payload.requestId} ✓`
+        );
+      }
+      await Promise.all([refreshQueueControlCenter(), refreshOverview()]);
+    } finally {
+      setQueueCenterBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (tab === "control" && !queueCenter) {
+      void refreshQueueControlCenter();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
 
   // Ban Console State
   const [banManualEmail, setBanManualEmail] = useState("");
@@ -1550,6 +1621,14 @@ export function AdminClient({
               {(
                 [
                   { key: "queue", label: `Queue (${requests.length})` },
+                  {
+                    key: "control",
+                    label: "Queue Control Center",
+                    badge:
+                      (queueCenter?.counts.failed ??
+                        liveCloudStatus?.redisQueue?.failedCount ??
+                        0) || undefined,
+                  },
                   { key: "reports", label: `Reports & Studio (${reports.length})` },
                   { key: "users", label: `Users & Reviews (${userDirectory.length})` },
                   {
@@ -1612,6 +1691,239 @@ export function AdminClient({
               </div>
             </div>
           </div>
+
+          {/* TAB 1B: QUEUE CONTROL CENTER */}
+          {tab === "control" && (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-5">
+                <div>
+                  <div className="font-eyebrow text-[#394982]">
+                    SITESCOPE QUEUE CONTROL CENTER · BULLMQ &amp; REDIS MEMORY
+                  </div>
+                  <h2 className="font-editorial text-[28px] text-[#141b33]">
+                    Live Redis queue inspection, recovery &amp; memory guardrails
+                  </h2>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={queueCenterBusy}
+                    onClick={() => void runQueueControlAction({ action: "sweep_outbox" })}
+                    className="rounded-full border border-[#394982] bg-[#eef1f8] px-4 py-2 text-[12px] font-medium text-[#141b33] hover:bg-[#dfe6f5] cursor-pointer disabled:opacity-60"
+                  >
+                    Sweep Outbox ({pendingOutbox.length})
+                  </button>
+                  <button
+                    type="button"
+                    disabled={queueCenterBusy}
+                    onClick={() => void refreshQueueControlCenter()}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[#141b33] text-[#f5d565] px-4 py-2 text-[12px] font-medium hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-60"
+                  >
+                    {queueCenterBusy && <ButtonSpinner className="w-3.5 h-3.5" />}
+                    <span>Refresh BullMQ ↻</span>
+                  </button>
+                </div>
+              </div>
+
+              {queueCenterMsg && (
+                <div className="rounded-[12px] border border-[#b9decb] bg-[#eef7f3] px-4 py-2.5 text-[13px] text-[#245c4b]">
+                  {queueCenterMsg}
+                </div>
+              )}
+
+              {/* Redis Memory Protection Meter (70% / 85% / 95% Thresholds) */}
+              {queueCenter && (() => {
+                const rm = queueCenter.redisMemory;
+                const warnTone =
+                  rm.warningLevel === "critical"
+                    ? "border-[#e6beb7] bg-[#fce8e6] text-[#963c29]"
+                    : rm.warningLevel === "high"
+                      ? "border-[#f0c78a] bg-[#fef4d6] text-[#8a5612]"
+                      : rm.warningLevel === "elevated"
+                        ? "border-[#ebd28a] bg-[#fdf9ea] text-[#78530b]"
+                        : "border-[#cbd0de] bg-[#fffefa] text-[#141b33]";
+                const barFill =
+                  rm.warningLevel === "critical"
+                    ? "bg-[#963c29]"
+                    : rm.warningLevel === "high"
+                      ? "bg-[#d68910]"
+                      : rm.warningLevel === "elevated"
+                        ? "bg-[#b7950b]"
+                        : "bg-[#245c4b]";
+                return (
+                  <div className={`rounded-[14px] border p-5 space-y-3 ${warnTone}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-mono-meta text-[11px] uppercase tracking-wider font-semibold">
+                        Redis Memory Protection (30 MB Free · noeviction · max 100 job retention)
+                      </div>
+                      <span className="rounded-full bg-[#141b33] text-[#f5d565] px-2.5 py-0.5 font-mono-meta text-[11px]">
+                        {rm.connected
+                          ? `${rm.usedMb} MB / ${rm.limitMb} MB (${rm.usedPct}%) · ${rm.warningLevel.toUpperCase()}`
+                          : "Redis disconnected"}
+                      </span>
+                    </div>
+                    <div className="h-2.5 w-full rounded-full bg-[#e5e8f1] overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all ${barFill}`}
+                        style={{ width: `${Math.max(4, rm.usedPct)}%` }}
+                      />
+                    </div>
+                    {rm.warningLevel !== "ok" && (
+                      <p className="text-[12.5px] font-medium">
+                        Warning ({rm.warningLevel}): Redis memory is at {rm.usedPct}% of the {rm.limitMb} MB cap — keep payloads compact and clear unneeded failed jobs.
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* 4 BullMQ Counters + Worker Health */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                {[
+                  { label: "Waiting", value: String(queueCenter?.counts.waiting ?? 0), sub: "Quick + Full queues" },
+                  { label: "Active", value: String(queueCenter?.counts.active ?? 0), sub: "Currently executing" },
+                  { label: "Completed", value: String(queueCenter?.counts.completed ?? 0), sub: "Bounded (max 100/q)" },
+                  { label: "Failed", value: String(queueCenter?.counts.failed ?? 0), sub: "Inspect or retry below" },
+                  {
+                    label: "Oldest Wait",
+                    value: `${queueCenter?.oldestWaitingAgeSec ?? 0}s`,
+                    sub: "Longest queued job",
+                  },
+                  {
+                    label: "Worker Uptime",
+                    value: queueWorkerMetrics?.uptimeSec
+                      ? `${Math.floor(queueWorkerMetrics.uptimeSec / 60)}m`
+                      : "—",
+                    sub: `${queueWorkerMetrics?.rssMb ?? "—"} MB RSS · ${queueWorkerMetrics?.concurrency ?? 1} conc.`,
+                  },
+                ].map((tile) => (
+                  <div
+                    key={tile.label}
+                    className="rounded-[12px] border border-[#cbd0de] bg-[#fffefa] p-4 space-y-1"
+                  >
+                    <div className="font-mono-meta text-[10px] uppercase text-[#394982]">
+                      {tile.label}
+                    </div>
+                    <div className="font-editorial text-[28px] leading-tight text-[#141b33]">
+                      {tile.value}
+                    </div>
+                    <div className="font-mono-meta text-[10.5px] text-[#4a5572]">
+                      {tile.sub}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Pending Outbox Recovery List */}
+              {pendingOutbox.length > 0 && (
+                <div className="rounded-[14px] border border-[#ebd28a] bg-[#fdf9ea] p-4 space-y-2">
+                  <div className="font-mono-meta text-[11px] uppercase text-[#78530b] font-semibold">
+                    Pending MongoDB Outbox Records ({pendingOutbox.length})
+                  </div>
+                  <div className="space-y-1.5 text-[12.5px]">
+                    {pendingOutbox.map((p) => (
+                      <div key={p.id} className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-mono-meta text-[#141b33]">
+                          {p.id} · {p.url} ({p.ownerEmail})
+                        </span>
+                        <span className="text-[#78530b]">Awaiting BullMQ dispatch</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Live Jobs Table */}
+              <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-[#e5e8f1] bg-[#faf9f4] flex items-center justify-between">
+                  <span className="font-eyebrow text-[#394982]">
+                    ACTIVE, WAITING, DELAYED &amp; FAILED BULLMQ JOBS ({queueCenter?.jobs.length ?? 0})
+                  </span>
+                </div>
+                {!queueCenter || queueCenter.jobs.length === 0 ? (
+                  <div className="p-6 text-[13.5px] text-[#4a5572]">
+                    Queue is currently clean — no waiting, active, delayed, or failed jobs in Redis.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[#e5e8f1]">
+                    {queueCenter.jobs.map((job) => (
+                      <div
+                        key={`${job.queueName}-${job.id}-${job.state}`}
+                        className="p-4 flex flex-wrap items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`rounded-full border px-2.5 py-0.5 font-mono-meta text-[10px] uppercase font-semibold ${
+                                job.state === "active"
+                                  ? "bg-[#fef4d6] text-[#8a5612] border-[#f0d890]"
+                                  : job.state === "failed"
+                                    ? "bg-[#fce8e6] text-[#963c29] border-[#e6beb7]"
+                                    : "bg-[#e8ecf5] text-[#394982] border-[#cbd0de]"
+                              }`}
+                            >
+                              {job.state}
+                            </span>
+                            <span className="rounded bg-[#eef1f8] px-1.5 py-0.5 font-mono-meta text-[10px] uppercase text-[#394982]">
+                              {job.lane}
+                            </span>
+                            <span className="font-mono-meta text-[12px] font-semibold text-[#141b33]">
+                              #{job.id}
+                            </span>
+                            <span className="text-[13.5px] text-[#141b33] truncate">
+                              {job.url}
+                            </span>
+                          </div>
+                          <div className="font-mono-meta text-[11px] text-[#4a5572]">
+                            Attempts: {job.attemptsMade}/{job.maxAttempts} · Age: {job.ageSec}s · Queue: {job.queueName}
+                          </div>
+                          {job.failedReason && (
+                            <div className="rounded-[8px] border border-[#e6beb7] bg-[#fce8e6]/60 px-3 py-1.5 font-mono-meta text-[11px] text-[#963c29]">
+                              Error: {job.failedReason}
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {job.state === "failed" && job.retryable !== false && (
+                            <button
+                              type="button"
+                              disabled={queueCenterBusy}
+                              onClick={() =>
+                                void runQueueControlAction({
+                                  action: "retry_job",
+                                  requestId: job.id,
+                                })
+                              }
+                              className="rounded-full bg-[#141b33] text-[#f5d565] px-3 py-1.5 text-[11.5px] font-medium cursor-pointer disabled:opacity-50"
+                            >
+                              Retry ↻
+                            </button>
+                          )}
+                          {(job.state === "waiting" ||
+                            job.state === "delayed" ||
+                            job.state === "active") && (
+                            <button
+                              type="button"
+                              disabled={queueCenterBusy}
+                              onClick={() =>
+                                void runQueueControlAction({
+                                  action: "cancel_job",
+                                  requestId: job.id,
+                                })
+                              }
+                              className="rounded-full border border-[#e6beb7] bg-[#fffefa] text-[#963c29] px-3 py-1.5 text-[11.5px] font-medium hover:bg-[#fce8e6] cursor-pointer disabled:opacity-50"
+                            >
+                              Cancel
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* TAB 1: QUEUE */}
           {tab === "queue" && (

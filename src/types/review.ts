@@ -820,6 +820,9 @@ export interface ReviewRequestRecord {
   queuePosition?: number;
   queueLane?: "quick" | "full";
   queueBackend?: "bullmq" | "worker-fifo" | "direct";
+  dispatchStatus?: "pending" | "queued" | "dispatched" | "direct" | "cancelled";
+  cancelledAt?: string;
+  completionEmailSentAt?: string;
   resumeUrl?: string;
   authenticatedVisit?: boolean;
   targetRole: string;
@@ -835,6 +838,46 @@ export interface ReviewRequestRecord {
   previousReportSlug?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface RedisMemoryMetrics {
+  configured: boolean;
+  connected: boolean;
+  usedBytes: number;
+  usedMb: number;
+  limitMb: number;
+  usedPct: number;
+  warningLevel: "ok" | "elevated" | "high" | "critical";
+}
+
+export interface BullMqJobItem {
+  id: string;
+  queueName: string;
+  lane: "quick" | "full";
+  state: "waiting" | "active" | "delayed" | "failed";
+  url: string;
+  auditDepth: "standard" | "full";
+  attemptsMade: number;
+  maxAttempts: number;
+  createdAt: string;
+  ageSec: number;
+  failedReason?: string;
+  retryable?: boolean;
+}
+
+export interface BullMqControlCenterSnapshot {
+  configured: boolean;
+  connected: boolean;
+  counts: {
+    waiting: number;
+    active: number;
+    delayed: number;
+    completed: number;
+    failed: number;
+  };
+  oldestWaitingAgeSec: number;
+  redisMemory: RedisMemoryMetrics;
+  jobs: BullMqJobItem[];
 }
 
 export interface WorkerMetricsSnapshot {

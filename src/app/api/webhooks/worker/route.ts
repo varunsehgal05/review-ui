@@ -49,6 +49,9 @@ export async function POST(request: Request) {
   if (!record) {
     return NextResponse.json({ error: "Request not found." }, { status: 404 });
   }
+  if (record.status === "Declined" || record.cancelledAt) {
+    return NextResponse.json({ ok: true, cancelled: true });
+  }
 
   if (body.event === "progress") {
     let previewImageUrl = record.previewImageUrl;

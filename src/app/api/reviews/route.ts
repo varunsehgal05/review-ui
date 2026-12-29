@@ -12,6 +12,7 @@ import {
 } from "@/lib/security";
 import {
   countActiveRequestsByEmail,
+  countActiveRequestsByHost,
   countRecentRequestsByEmail,
   findActiveDuplicateRequest,
   generateId,
@@ -28,6 +29,7 @@ import {
   computeDynamicAuditEtaSec,
   getAuditQueueLane,
   isDistributedQueueConfigured,
+  MAX_CONCURRENT_AUDITS_PER_DOMAIN,
   MAX_CONCURRENT_AUDITS_PER_USER,
 } from "@/lib/queue";
 import { getWorkerWsUrl } from "@/lib/worker-auth";
@@ -149,13 +151,24 @@ export async function POST(request: Request) {
 
     // Per-user concurrent audit quota prevents one user from monopolizing all workers
     if (!isAdminEmail(email)) {
-      const activeByUser = await countActiveRequestsByEmail(email);
+      const [activeByUser, activeForDomain] = await Promise.all([
+        countActiveRequestsByEmail(email),
+        countActiveRequestsByHost(normalizedUrl),
+      ]);
       if (activeByUser >= MAX_CONCURRENT_AUDITS_PER_USER) {
         return NextResponse.json(
           {
             error: `You already have ${activeByUser} active audits running (max ${MAX_CONCURRENT_AUDITS_PER_USER} simultaneous audits per account). Wait for one to finish first.`,
           },
           { status: 429 }
+        );
+      }
+      if (activeForDomain >= MAX_CONCURRENT_AUDITS_PER_DOMAIN) {
+        return NextResponse.json(
+          {
+            error: `${activeForDomain} audits are already running against this domain right now. Please wait ~30 seconds so we don't overload the target site.`,
+          },
+          { status: 429, headers: { "Retry-After": "30" } }
         );
       }
     }
@@ -272,6 +285,7 @@ export async function POST(request: Request) {
         : process.env.RENDER_WORKER_URL?.trim()
           ? "worker-fifo"
           : "direct",
+      dispatchStatus: "pending",
       resumeUrl,
       authenticatedVisit: Boolean(sanitizedAuth),
       targetRole: targetRole || "General visitor",
@@ -362,15 +376,17 @@ export async function POST(request: Request) {
         record.status = "Reviewing";
         record.progressStage = nextStage;
         record.queuePosition = nextPos;
+        record.dispatchStatus = "queued";
         if (quickDispatch.queueBackend) record.queueBackend = quickDispatch.queueBackend;
         await updateRequest(record.id, {
           status: "Reviewing",
           progressStage: nextStage,
           queuePosition: nextPos,
           queueBackend: record.queueBackend,
+          dispatchStatus: "queued",
         });
       } else {
-        // Cold Render wake-up: finish webhook dispatch cleanly inside after() so client opens WebSocket/SSE immediately
+        // Outbox recovery fallback: keep dispatchStatus='pending' until re-queued or direct pipeline runs
         after(async () => {
           const retry = await dispatchAsyncWorkerAudit(
             record,
@@ -379,13 +395,23 @@ export async function POST(request: Request) {
             18000,
             reqOrigin
           );
-          if (!retry.dispatched) {
+          if (retry.dispatched) {
+            await updateRequest(record.id, {
+              status: "Reviewing",
+              dispatchStatus: "queued",
+              progressStage: "Queued on remote browser worker",
+            }).catch(() => {});
+          } else {
+            await updateRequest(record.id, {
+              dispatchStatus: "direct",
+            }).catch(() => {});
             await runReviewPipeline(record, sanitizedAuth, resumePayload);
           }
         });
       }
     } else {
       after(async () => {
+        await updateRequest(record.id, { dispatchStatus: "direct" }).catch(() => {});
         await runReviewPipeline(record, sanitizedAuth, resumePayload);
       });
     }

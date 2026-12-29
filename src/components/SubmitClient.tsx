@@ -133,6 +133,7 @@ export function SubmitClient({
   const [monitorActionId, setMonitorActionId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingReviewId, setDeletingReviewId] = useState<string | null>(null);
+  const [cancellingReviewId, setCancellingReviewId] = useState<string | null>(null);
   const [liveTransport, setLiveTransport] = useState<{
     mode: "websocket" | "sse";
     wsUrl?: string | null;
@@ -882,6 +883,43 @@ export function SubmitClient({
       setFormError("Network error while retrying audit.");
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleCancelActiveReview(id: string) {
+    setFormError(null);
+    setCancellingReviewId(id);
+    try {
+      const res = await fetch(`/api/reviews/${encodeURIComponent(id)}/cancel`, {
+        method: "POST",
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        request?: ReviewRequestRecord;
+      };
+      if (!res.ok) {
+        setFormError(data.error || "Could not cancel audit.");
+        return;
+      }
+      setRequests((prev) =>
+        prev.map((r) =>
+          r.id === id
+            ? {
+                ...r,
+                ...(data.request || {}),
+                status: "Declined",
+                progressStage: "Cancelled by user",
+              }
+            : r
+        )
+      );
+      if (activeRequestId === id) {
+        setActiveRequestId(null);
+      }
+    } catch {
+      setFormError("Network error while cancelling audit.");
+    } finally {
+      setCancellingReviewId(null);
     }
   }
 
@@ -1682,15 +1720,32 @@ export function SubmitClient({
                           <span className="font-mono-meta text-[#394982]">{userEmail}</span> once
                           done.
                         </div>
-                        <label className="inline-flex items-center gap-2 font-mono-meta text-[11px] text-[#394982] cursor-pointer select-none">
-                          <input
-                            type="checkbox"
-                            checked={autoOpenWhenDone}
-                            onChange={(e) => setAutoOpenWhenDone(e.target.checked)}
-                            className="rounded border-[#cbd0de] accent-[#141b33]"
-                          />
-                          <span>Auto-open report when finished</span>
-                        </label>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="inline-flex items-center gap-2 font-mono-meta text-[11px] text-[#394982] cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={autoOpenWhenDone}
+                              onChange={(e) => setAutoOpenWhenDone(e.target.checked)}
+                              className="rounded border-[#cbd0de] accent-[#141b33]"
+                            />
+                            <span>Auto-open report when finished</span>
+                          </label>
+                          <button
+                            type="button"
+                            disabled={cancellingReviewId === activeJob.id}
+                            onClick={() => void handleCancelActiveReview(activeJob.id)}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[#e6beb7] bg-[#fffefa] text-[#963c29] px-3 py-1 font-mono-meta text-[11px] font-medium hover:bg-[#fce8e6] cursor-pointer disabled:opacity-60"
+                          >
+                            {cancellingReviewId === activeJob.id && (
+                              <ButtonSpinner className="w-3 h-3" />
+                            )}
+                            <span>
+                              {cancellingReviewId === activeJob.id
+                                ? "Stopping…"
+                                : "Cancel audit"}
+                            </span>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   );
@@ -1795,7 +1850,17 @@ export function SubmitClient({
                             </div>
 
                             <div className="flex flex-wrap items-center gap-2">
-                              {req.status === "Failed" && (
+                              {(req.status === "New" || req.status === "Reviewing") && (
+                                <button
+                                  type="button"
+                                  disabled={cancellingReviewId === req.id}
+                                  onClick={() => void handleCancelActiveReview(req.id)}
+                                  className="inline-flex items-center gap-1 rounded-full border border-[#e6beb7] bg-[#fffefa] text-[#963c29] px-3 py-1.5 text-[12px] font-medium hover:bg-[#fce8e6] cursor-pointer disabled:opacity-50"
+                                >
+                                  {cancellingReviewId === req.id ? "Stopping…" : "Cancel"}
+                                </button>
+                              )}
+                              {(req.status === "Failed" || req.status === "Declined") && (
                                 <button
                                   type="button"
                                   disabled={submitting || Boolean(activeJob)}

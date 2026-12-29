@@ -9,6 +9,7 @@ import {
 } from "@/lib/mailer";
 import { isMongoConfigured } from "@/lib/mongo";
 import {
+  getRequest,
   saveReport,
   saveReportImage,
   slugifyReportName,
@@ -97,6 +98,21 @@ async function tryRenderWorkerAudit(
       throw new Error(workerFatalError);
     }
   }
+}
+
+export async function sendAuditCancellationToWorker(requestId: string) {
+  const workerUrl = process.env.RENDER_WORKER_URL?.trim().replace(/\/$/, "");
+  const secret = process.env.RENDER_WORKER_SECRET?.trim() || "";
+  if (!workerUrl) return;
+  await fetch(`${workerUrl}/cancel-async`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(secret ? { "x-worker-secret": secret } : {}),
+    },
+    body: JSON.stringify({ requestId }),
+    signal: AbortSignal.timeout(4000),
+  }).catch(() => {});
 }
 
 export async function dispatchAsyncWorkerAudit(
@@ -284,6 +300,11 @@ export async function finalizeReportFromArtifacts(params: {
       ? "postgres"
       : "local";
 
+  const latestBeforeSave = await getRequest(record.id).catch(() => null);
+  if (latestBeforeSave?.status === "Declined" || latestBeforeSave?.cancelledAt) {
+    return { report: undefined as unknown as ReportData, updatedRequest: latestBeforeSave };
+  }
+
   await saveReport(report);
 
   const finalStages = Array.from(
@@ -294,11 +315,14 @@ export async function finalizeReportFromArtifacts(params: {
     status: "Completed",
     progressStage: "Review complete",
     completedStages: finalStages,
+    dispatchStatus: "dispatched",
     previewImageUrl: imageUrls.desktop10 || earlyHeroUrl,
     reportSlug: report.slug,
   });
 
-  if (hasEmailDelivery()) {
+  // Duplicate email guard: never send twice if recovery/worker retry invokes finalize again
+  const alreadyEmailed = Boolean(latestBeforeSave?.completionEmailSentAt);
+  if (hasEmailDelivery() && !alreadyEmailed) {
     const baseUrl = getPublicAppUrl();
     const reportUrl = `${baseUrl}/r/${report.slug}`;
     const s = report.diagnostics.scores;
@@ -335,9 +359,18 @@ export async function finalizeReportFromArtifacts(params: {
     const firstAttempt = await sendNotificationEmail(emailPayload).catch(() => ({
       sent: false,
     }));
+    let delivered = firstAttempt.sent;
     if (!firstAttempt.sent) {
       await new Promise((r) => setTimeout(r, 1200));
-      await sendNotificationEmail(emailPayload).catch(() => {});
+      const secondAttempt = await sendNotificationEmail(emailPayload).catch(() => ({
+        sent: false,
+      }));
+      delivered = Boolean(secondAttempt.sent);
+    }
+    if (delivered) {
+      await updateRequest(record.id, {
+        completionEmailSentAt: new Date().toISOString(),
+      }).catch(() => {});
     }
   }
 

@@ -38,9 +38,13 @@ import {
 import { DEFAULT_USER_SETTINGS } from "@/lib/settings-defaults";
 import {
   buildQueueProgressText,
+  classifyRedisMemoryWarning,
   computeDynamicAuditEtaSec,
+  DEFAULT_REDIS_FREE_MB,
   getAuditQueueLane,
   isDistributedQueueConfigured,
+  isRetryableAuditError,
+  MAX_CONCURRENT_AUDITS_PER_DOMAIN,
   MAX_CONCURRENT_AUDITS_PER_USER,
 } from "@/lib/queue";
 import {
@@ -1046,5 +1050,21 @@ describe("Point-to-point button, pin & funnel helpers", () => {
       })
     ).toBe(160);
     expect(typeof isDistributedQueueConfigured()).toBe("boolean");
+    expect(MAX_CONCURRENT_AUDITS_PER_DOMAIN).toBe(2);
+    expect(DEFAULT_REDIS_FREE_MB).toBe(30);
+
+    // Retry classification separates permanent failures from transient infrastructure errors
+    expect(isRetryableAuditError("Invalid URL.")).toBe(false);
+    expect(isRetryableAuditError("Blocked by Cloudflare Turnstile")).toBe(false);
+    expect(isRetryableAuditError("Private network hosts cannot be audited")).toBe(false);
+    expect(isRetryableAuditError("Cancelled by user")).toBe(false);
+    expect(isRetryableAuditError("Render worker exceeded 270s audit timeout")).toBe(true);
+    expect(isRetryableAuditError("ECONNRESET while connecting")).toBe(true);
+
+    // Redis 30MB memory threshold alerts (70% / 85% / 95%)
+    expect(classifyRedisMemoryWarning(45)).toBe("ok");
+    expect(classifyRedisMemoryWarning(70)).toBe("elevated");
+    expect(classifyRedisMemoryWarning(85)).toBe("high");
+    expect(classifyRedisMemoryWarning(95)).toBe("critical");
   });
 });

@@ -1652,6 +1652,71 @@ export async function getQueueMetricsSummary(): Promise<{
   };
 }
 
+export async function countActiveRequestsByHost(normalizedUrl: string): Promise<number> {
+  let host = "";
+  try {
+    host = new URL(normalizedUrl).hostname.replace(/^www\./, "").toLowerCase();
+  } catch {
+    return 0;
+  }
+  if (!host) return 0;
+  const staleCutoffIso = new Date(Date.now() - STALE_AUDIT_MS).toISOString();
+  const mongo = await getMongoDb();
+  let activeDocs: ReviewRequestRecord[] = [];
+  if (mongo) {
+    activeDocs = await mongo
+      .collection<ReviewRequestRecord>("sitescope_requests")
+      .find(
+        { status: { $in: ["New", "Reviewing"] }, updatedAt: { $gte: staleCutoffIso } },
+        { projection: { _id: 0, url: 1 } }
+      )
+      .limit(200)
+      .toArray();
+  } else {
+    activeDocs = (await listAllRequests(150)).filter(
+      (r) => r.status === "New" || r.status === "Reviewing"
+    );
+  }
+  return activeDocs.filter((r) => {
+    try {
+      return new URL(r.url).hostname.replace(/^www\./, "").toLowerCase() === host;
+    } catch {
+      return false;
+    }
+  }).length;
+}
+
+export async function listPendingOutboxRequests(
+  olderThanMs = 10_000
+): Promise<ReviewRequestRecord[]> {
+  const cutoffIso = new Date(Date.now() - olderThanMs).toISOString();
+  const staleCutoffIso = new Date(Date.now() - STALE_AUDIT_MS).toISOString();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    return mongo
+      .collection<ReviewRequestRecord>("sitescope_requests")
+      .find(
+        {
+          dispatchStatus: "pending",
+          status: { $in: ["New", "Reviewing"] },
+          createdAt: { $lte: cutoffIso, $gte: staleCutoffIso },
+        },
+        { projection: { _id: 0 } }
+      )
+      .sort({ createdAt: 1 })
+      .limit(25)
+      .toArray();
+  }
+  const all = await listAllRequests(100);
+  const maxMs = Date.now() - olderThanMs;
+  return all.filter(
+    (r) =>
+      r.dispatchStatus === "pending" &&
+      (r.status === "New" || r.status === "Reviewing") &&
+      new Date(r.createdAt).getTime() <= maxMs
+  );
+}
+
 /* ---------------- Note Comments & Resolution ---------------- */
 
 export async function listCommentsBySlug(slug: string): Promise<NoteComment[]> {
