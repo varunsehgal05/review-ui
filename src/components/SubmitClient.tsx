@@ -9,7 +9,7 @@ import { BrandMark } from "@/components/BrandMark";
 import { useSitePreferences } from "@/components/SitePreferencesProvider";
 import { ButtonSpinner } from "@/components/Spinner";
 import { explainAuditFailure } from "@/lib/error-explainer";
-import { MAX_SITE_REVIEWS_PER_USER } from "@/lib/quotas";
+import { MAX_SITE_REVIEWS_PER_USER } from "@/lib/quota-constants";
 import { SCENARIO_PRESETS } from "@/lib/scenarios";
 import {
   signInWithFirebaseGoogle,

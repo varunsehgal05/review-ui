@@ -1,8 +1,9 @@
 import { isAdminEmail } from "@/lib/admin";
+import { MAX_SITE_REVIEWS_PER_USER } from "@/lib/quota-constants";
 import { listRequestsByEmail } from "@/lib/storage";
 import type { ReviewRequestRecord } from "@/types/review";
 
-export const MAX_SITE_REVIEWS_PER_USER = 5;
+export { MAX_SITE_REVIEWS_PER_USER };
 
 export interface UserReviewQuotaResult {
   allowed: boolean;
