@@ -1,5 +1,9 @@
 import { runPlaywrightAudit, type AuditArtifacts } from "@/lib/auditor";
-import { generateReportFromAudit } from "@/lib/llm-critic";
+import {
+  enrichSavedReportWithLlm,
+  generateReportFromAudit,
+  hasConfiguredLlmProvider,
+} from "@/lib/llm-critic";
 import { explainAuditFailure } from "@/lib/error-explainer";
 import {
   getPublicAppUrl,
@@ -8,13 +12,16 @@ import {
   sendNotificationEmail,
 } from "@/lib/mailer";
 import { isMongoConfigured } from "@/lib/mongo";
+import { verifyIssuesAcrossVersions } from "@/lib/point-to-point";
 import {
+  getReportBySlug,
   getRequest,
   saveReport,
   saveReportImage,
   slugifyReportName,
   updateRequest,
 } from "@/lib/storage";
+import { dispatchUserWebhooksForEvent } from "@/lib/user-webhooks";
 import type { AuditAuthConfig, ReportData, ReviewRequestRecord } from "@/types/review";
 
 async function tryRenderWorkerAudit(
@@ -233,104 +240,13 @@ export async function dispatchAsyncWorkerAudit(
   return { dispatched: false };
 }
 
-export async function finalizeReportFromArtifacts(params: {
-  record: ReviewRequestRecord;
-  artifacts: AuditArtifacts;
-  workerOrigin: "render" | "vercel";
-  pipelineStart: number;
-  completedStages: string[];
-  jobDescription?: string;
-  earlyHeroUrl?: string;
-}): Promise<{ report: ReportData; updatedRequest: ReviewRequestRecord | null }> {
-  const {
-    record,
-    artifacts,
-    workerOrigin,
-    pipelineStart,
-    completedStages,
-    jobDescription,
-    earlyHeroUrl,
-  } = params;
+export async function sendReportCompletionNotifications(
+  report: ReportData,
+  record: ReviewRequestRecord
+): Promise<void> {
+  const latest = await getRequest(record.id).catch(() => null);
+  const alreadyEmailed = Boolean(latest?.completionEmailSentAt);
 
-  const imageUrls: Record<string, string> = {};
-  const imageEntries = Object.entries(artifacts.images).filter(
-    ([, buf]) => Buffer.isBuffer(buf) && buf.length > 256
-  );
-  const uploadImagesPromise = (async (): Promise<Record<string, string>> => {
-    for (let i = 0; i < imageEntries.length; i += 16) {
-      const batch = imageEntries.slice(i, i + 16);
-      await Promise.all(
-        batch.map(async ([key, buffer]) => {
-          if (key === "desktop10" && earlyHeroUrl) {
-            imageUrls[key] = earlyHeroUrl;
-            return;
-          }
-          try {
-            imageUrls[key] = await saveReportImage(record.id, key, buffer);
-          } catch {
-            try {
-              imageUrls[key] = await saveReportImage(record.id, key, buffer);
-            } catch {
-              // non-fatal: ReportView handles missing URL cleanly
-            }
-          }
-        })
-      );
-    }
-    return imageUrls;
-  })();
-
-  const slug = slugifyReportName(artifacts.normalizedUrl, record.version);
-
-  const report = await generateReportFromAudit({
-    id: record.id,
-    slug,
-    ownerEmail: record.ownerEmail,
-    category: record.siteCategory,
-    reviewLevel: record.reviewLevel,
-    targetRole: record.targetRole,
-    focusQuestion: record.focusQuestion,
-    jobDescription,
-    version: record.version,
-    previousReportSlug: record.previousReportSlug,
-    artifacts,
-    imageUrls,
-    imageUrlsPromise: uploadImagesPromise,
-  });
-
-  report.diagnostics.workerOrigin = workerOrigin;
-  report.diagnostics.auditDurationMs = Math.max(1000, Date.now() - pipelineStart);
-  if (record.projectId) {
-    report.projectId = record.projectId;
-  }
-  report.diagnostics.storageBackend = isMongoConfigured()
-    ? "mongodb"
-    : process.env.DATABASE_URL || process.env.POSTGRES_URL
-      ? "postgres"
-      : "local";
-
-  const latestBeforeSave = await getRequest(record.id).catch(() => null);
-  if (latestBeforeSave?.status === "Declined" || latestBeforeSave?.cancelledAt) {
-    return { report: undefined as unknown as ReportData, updatedRequest: latestBeforeSave };
-  }
-
-  await saveReport(report);
-
-  const finalStages = Array.from(
-    new Set([...completedStages, "Uploading screenshots & synthesizing AI critique"])
-  );
-
-  const updatedRequest = await updateRequest(record.id, {
-    status: "Completed",
-    progressStage: "Review complete",
-    completedStages: finalStages,
-    dispatchStatus: "dispatched",
-    previewImageUrl: imageUrls.desktop10 || earlyHeroUrl,
-    reportSlug: report.slug,
-  });
-
-  // Duplicate email guard: never send twice if recovery/worker retry invokes finalize again
-  const alreadyEmailed = Boolean(latestBeforeSave?.completionEmailSentAt);
   if (hasEmailDelivery() && !alreadyEmailed) {
     const baseUrl = getPublicAppUrl();
     const reportUrl = `${baseUrl}/r/${report.slug}`;
@@ -381,6 +297,172 @@ export async function finalizeReportFromArtifacts(params: {
         completionEmailSentAt: new Date().toISOString(),
       }).catch(() => {});
     }
+  }
+
+  // Dispatch Custom User Webhooks ("audit.completed" & optional "audit.regression")
+  const baseUrl = getPublicAppUrl();
+  const s = report.diagnostics.scores;
+  await dispatchUserWebhooksForEvent(record.ownerEmail, "audit.completed", {
+    requestId: record.id,
+    reportSlug: report.slug,
+    reportUrl: `${baseUrl}/r/${report.slug}`,
+    targetUrl: report.targetUrl,
+    version: report.version,
+    projectId: report.projectId,
+    scores: s,
+  }).catch(() => {});
+
+  if (report.previousReportSlug) {
+    const prev = await getReportBySlug(report.previousReportSlug).catch(() => null);
+    if (prev) {
+      const diff = verifyIssuesAcrossVersions(prev, report);
+      if (diff.regressionCount > 0) {
+        await dispatchUserWebhooksForEvent(record.ownerEmail, "audit.regression", {
+          requestId: record.id,
+          reportSlug: report.slug,
+          reportUrl: `${baseUrl}/r/${report.slug}`,
+          targetUrl: report.targetUrl,
+          previousVersion: prev.version,
+          currentVersion: report.version,
+          regressionCount: diff.regressionCount,
+          fixedCount: diff.fixedCount,
+          unresolvedCount: diff.unresolvedCount,
+        }).catch(() => {});
+      }
+    }
+  }
+}
+
+export async function runDeferredPostBrowserTasks(
+  reportSlug: string,
+  requestId: string
+): Promise<void> {
+  const [report, record] = await Promise.all([
+    getReportBySlug(reportSlug).catch(() => null),
+    getRequest(requestId).catch(() => null),
+  ]);
+  if (!report || !record) return;
+  if (record.status === "Declined" || record.cancelledAt) return;
+
+  let finalReport = report;
+  if (report.diagnostics.enrichmentStatus === "enriching") {
+    try {
+      finalReport = await enrichSavedReportWithLlm(report);
+      await saveReport(finalReport);
+    } catch {
+      finalReport = {
+        ...report,
+        diagnostics: { ...report.diagnostics, enrichmentStatus: "complete" },
+      };
+      await saveReport(finalReport).catch(() => {});
+    }
+  }
+
+  await sendReportCompletionNotifications(finalReport, record);
+}
+
+export async function finalizeReportFromArtifacts(params: {
+  record: ReviewRequestRecord;
+  artifacts: AuditArtifacts;
+  workerOrigin: "render" | "vercel";
+  pipelineStart: number;
+  completedStages: string[];
+  jobDescription?: string;
+  earlyHeroUrl?: string;
+  deferNotificationsAndEnrichment?: boolean;
+}): Promise<{ report: ReportData; updatedRequest: ReviewRequestRecord | null }> {
+  const {
+    record,
+    artifacts,
+    workerOrigin,
+    pipelineStart,
+    completedStages,
+    jobDescription,
+    earlyHeroUrl,
+    deferNotificationsAndEnrichment = false,
+  } = params;
+
+  const imageUrls: Record<string, string> = {};
+  const imageEntries = Object.entries(artifacts.images).filter(
+    ([, buf]) => Buffer.isBuffer(buf) && buf.length > 256
+  );
+  const uploadImagesPromise = (async (): Promise<Record<string, string>> => {
+    for (let i = 0; i < imageEntries.length; i += 16) {
+      const batch = imageEntries.slice(i, i + 16);
+      await Promise.all(
+        batch.map(async ([key, buffer]) => {
+          if (key === "desktop10" && earlyHeroUrl) {
+            imageUrls[key] = earlyHeroUrl;
+            return;
+          }
+          try {
+            imageUrls[key] = await saveReportImage(record.id, key, buffer);
+          } catch {
+            try {
+              imageUrls[key] = await saveReportImage(record.id, key, buffer);
+            } catch {
+              // non-fatal: ReportView handles missing URL cleanly
+            }
+          }
+        })
+      );
+    }
+    return imageUrls;
+  })();
+
+  const slug = slugifyReportName(artifacts.normalizedUrl, record.version);
+  const skipLlm = deferNotificationsAndEnrichment && hasConfiguredLlmProvider();
+
+  const report = await generateReportFromAudit({
+    id: record.id,
+    slug,
+    ownerEmail: record.ownerEmail,
+    category: record.siteCategory,
+    reviewLevel: record.reviewLevel,
+    targetRole: record.targetRole,
+    focusQuestion: record.focusQuestion,
+    jobDescription,
+    version: record.version,
+    previousReportSlug: record.previousReportSlug,
+    artifacts,
+    imageUrls,
+    imageUrlsPromise: uploadImagesPromise,
+    skipLlm,
+  });
+
+  report.diagnostics.workerOrigin = workerOrigin;
+  report.diagnostics.auditDurationMs = Math.max(1000, Date.now() - pipelineStart);
+  if (record.projectId) {
+    report.projectId = record.projectId;
+  }
+  report.diagnostics.storageBackend = isMongoConfigured()
+    ? "mongodb"
+    : process.env.DATABASE_URL || process.env.POSTGRES_URL
+      ? "postgres"
+      : "local";
+
+  const latestBeforeSave = await getRequest(record.id).catch(() => null);
+  if (latestBeforeSave?.status === "Declined" || latestBeforeSave?.cancelledAt) {
+    return { report: undefined as unknown as ReportData, updatedRequest: latestBeforeSave };
+  }
+
+  await saveReport(report);
+
+  const finalStages = Array.from(
+    new Set([...completedStages, "Uploading screenshots & synthesizing AI critique"])
+  );
+
+  const updatedRequest = await updateRequest(record.id, {
+    status: "Completed",
+    progressStage: "Review complete",
+    completedStages: finalStages,
+    dispatchStatus: "dispatched",
+    previewImageUrl: imageUrls.desktop10 || earlyHeroUrl,
+    reportSlug: report.slug,
+  });
+
+  if (!deferNotificationsAndEnrichment) {
+    await sendReportCompletionNotifications(report, record);
   }
 
   return { report, updatedRequest };
@@ -434,6 +516,15 @@ export async function failReviewWithEmail(params: {
       await sendNotificationEmail(failPayload).catch(() => {});
     }
   }
+
+  await dispatchUserWebhooksForEvent(record.ownerEmail, "audit.failed", {
+    requestId: record.id,
+    targetUrl: record.url,
+    version: record.version,
+    projectId: record.projectId,
+    headline: explained.headline,
+    easyReason: explained.easyReason,
+  }).catch(() => {});
 
   return { errorMessage, errorEasySummary };
 }

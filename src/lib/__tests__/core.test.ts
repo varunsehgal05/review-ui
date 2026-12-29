@@ -36,6 +36,8 @@ import {
   verifyIssuesAcrossVersions,
 } from "@/lib/point-to-point";
 import { DEFAULT_USER_SETTINGS } from "@/lib/settings-defaults";
+import { signUserWebhookPayload } from "@/lib/user-webhooks";
+import { generateReportFromAudit } from "@/lib/llm-critic";
 import {
   buildQueueProgressText,
   classifyRedisMemoryWarning,
@@ -1066,5 +1068,165 @@ describe("Point-to-point button, pin & funnel helpers", () => {
     expect(classifyRedisMemoryWarning(70)).toBe("elevated");
     expect(classifyRedisMemoryWarning(85)).toBe("high");
     expect(classifyRedisMemoryWarning(95)).toBe("critical");
+  });
+
+  it("signs outbound custom user webhooks cleanly and supports fast skipLlm baseline reports", async () => {
+    const sig1 = signUserWebhookPayload("whsec_test_123", '{"event":"audit.completed"}');
+    const sig2 = signUserWebhookPayload("whsec_test_123", '{"event":"audit.completed"}');
+    const sig3 = signUserWebhookPayload("whsec_other", '{"event":"audit.completed"}');
+    expect(sig1).toMatch(/^sha256=[a-f0-9]{64}$/);
+    expect(sig1).toBe(sig2);
+    expect(sig1).not.toBe(sig3);
+
+    const baseline = await generateReportFromAudit({
+      id: "multi_stage_1",
+      slug: "multi-stage-smoke",
+      ownerEmail: "dev@example.com",
+      category: "landing",
+      targetRole: "Visitor",
+      focusQuestion: "",
+      version: 1,
+      artifacts: {
+        normalizedUrl: "https://example.com/",
+        host: "example.com",
+        siteTitle: "Example",
+        loadTimeMs: 800,
+        hasSkipOrOverlay: false,
+        prefersReducedMotionSafe: true,
+        horizontalOverflowMobile: false,
+        earlyTextLength: 240,
+        keyboardSummary: { tabStops: 4, focusVisibleCount: 4, escapeClosedModal: null, workedLabels: ["Docs"] },
+        modes: SAMPLE_REPORT.agents.modes,
+        rawSignals: {
+          title: "Example",
+          metaDescription: "Example website description for testing.",
+          h1: "Example Headline",
+          headings: ["Example Headline"],
+          textLength: 450,
+          textSample: "Example Headline built for teams.",
+          linkCount: 4,
+          directProjectLinks: 1,
+          hasContact: true,
+          hasResumeOrDocs: false,
+          hasMetricsOrNumbers: false,
+          hasPricingOrAction: true,
+          hasRoleOrAudience: true,
+          hasProblemLanguage: true,
+          hasToolsOrStack: false,
+          jsonLdTypes: [],
+          metricSnippet: "",
+          problemSnippet: "Helps teams ship faster",
+          roleSnippet: "Product teams",
+          contactHref: "/contact",
+          docsHref: "",
+          actionLabel: "Get Started",
+        },
+        renderedSignals: {
+          title: "Example",
+          metaDescription: "Example website description for testing.",
+          h1: "Example Headline",
+          headings: ["Example Headline"],
+          textLength: 450,
+          textSample: "Example Headline built for teams.",
+          linkCount: 4,
+          directProjectLinks: 1,
+          hasContact: true,
+          hasResumeOrDocs: false,
+          hasMetricsOrNumbers: false,
+          hasPricingOrAction: true,
+          hasRoleOrAudience: true,
+          hasProblemLanguage: true,
+          hasToolsOrStack: false,
+          jsonLdTypes: [],
+          metricSnippet: "",
+          problemSnippet: "Helps teams ship faster",
+          roleSnippet: "Product teams",
+          contactHref: "/contact",
+          docsHref: "",
+          actionLabel: "Get Started",
+        },
+        interactiveSignals: {
+          title: "Example",
+          metaDescription: "Example website description for testing.",
+          h1: "Example Headline",
+          headings: ["Example Headline"],
+          textLength: 450,
+          textSample: "Example Headline built for teams.",
+          linkCount: 4,
+          directProjectLinks: 1,
+          hasContact: true,
+          hasResumeOrDocs: false,
+          hasMetricsOrNumbers: false,
+          hasPricingOrAction: true,
+          hasRoleOrAudience: true,
+          hasProblemLanguage: true,
+          hasToolsOrStack: false,
+          jsonLdTypes: [],
+          metricSnippet: "",
+          problemSnippet: "Helps teams ship faster",
+          roleSnippet: "Product teams",
+          contactHref: "/contact",
+          docsHref: "",
+          actionLabel: "Get Started",
+        },
+        axeDesktopViolations: 0,
+        axeMobileViolations: 0,
+        axeSummary: [],
+        mobileAxeSummary: [],
+        axeNodeSamples: [],
+        aiDiscovery: {
+          hasLlmsTxt: false,
+          hasRobotsTxt: true,
+          hasSitemapXml: false,
+          jsonLdTypes: [],
+          landmarkCount: 2,
+          headingHierarchyValid: true,
+          webAiScore: 60,
+        },
+        webVitals: { ttfbMs: 90, fcpMs: 500, lcpMs: 850, cls: 0.01 },
+        seoOg: {
+          title: "Example",
+          description: "Example desc",
+          ogTitle: "Example",
+          ogDescription: "Example desc",
+          ogImage: "",
+          twitterCard: "",
+          canonicalUrl: "https://example.com/",
+        },
+        linkHealth: { totalChecked: 2, brokenLinks: [], missingAltImages: 0, totalImages: 1 },
+        uxSignals: {
+          h1FontSizePx: 42,
+          bodyFontSizePx: 16,
+          h1BodyRatio: 2.6,
+          aboveFoldCtaCount: 1,
+          aboveFoldCtaLabels: ["Get Started"],
+          hasLangAttr: true,
+          hasViewportMeta: true,
+        },
+        mobileMetrics: {
+          smallTapTargetCount: 0,
+          totalTapTargets: 4,
+          smallTextNodes: 0,
+          horizontalOverflow: false,
+        },
+        elementBoxes: [],
+        journeyPages: ["https://example.com/"],
+        navLabels: ["Home", "Contact"],
+        runtimeHealth: {
+          consoleErrors: [],
+          pageErrors: [],
+          failedRequests: [],
+          brokenImages: [],
+          oversizedImages: [],
+          totalTransferKb: 120,
+          requestCount: 6,
+        },
+        images: {},
+      },
+      imageUrls: { desktop10: "https://example.com/shot.jpg" },
+      skipLlm: true,
+    });
+    expect(baseline.diagnostics.analysisEngine).toBe("heuristic");
+    expect(["enriching", "complete"]).toContain(baseline.diagnostics.enrichmentStatus);
   });
 });

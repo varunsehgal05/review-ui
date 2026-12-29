@@ -87,6 +87,8 @@ export async function getMongoDb(): Promise<Db | null> {
         db.collection("sitescope_projects").createIndex({ ownerEmail: 1, updatedAt: -1 }),
         db.collection("sitescope_batches").createIndex({ id: 1 }, { unique: true }),
         db.collection("sitescope_batches").createIndex({ ownerEmail: 1, createdAt: -1 }),
+        db.collection("sitescope_user_webhooks").createIndex({ id: 1 }, { unique: true }),
+        db.collection("sitescope_user_webhooks").createIndex({ ownerEmail: 1, createdAt: -1 }),
       ])
         .then(() => undefined)
         .catch(() => {

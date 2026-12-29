@@ -810,6 +810,12 @@ function parseJsonResponse(raw: string): LlmCritiqueShape | null {
   }
 }
 
+export function hasConfiguredLlmProvider(): boolean {
+  return Boolean(
+    process.env.GEMINI_API_KEY?.trim() || process.env.OPENAI_API_KEY?.trim()
+  );
+}
+
 export async function generateReportFromAudit(params: {
   id: string;
   slug: string;
@@ -824,6 +830,7 @@ export async function generateReportFromAudit(params: {
   artifacts: AuditArtifacts;
   imageUrls: Record<string, string>;
   imageUrlsPromise?: Promise<Record<string, string>>;
+  skipLlm?: boolean;
 }): Promise<ReportData> {
   const {
     id,
@@ -839,6 +846,7 @@ export async function generateReportFromAudit(params: {
     artifacts,
     imageUrls: initialImageUrls,
     imageUrlsPromise,
+    skipLlm = false,
   } = params;
 
   let critique: LlmCritiqueShape | null = null;
@@ -847,15 +855,18 @@ export async function generateReportFromAudit(params: {
 
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
   const openaiKey = process.env.OPENAI_API_KEY?.trim();
-  const prompt = buildSystemPrompt(artifacts, category, targetRole, focusQuestion, reviewLevel);
+  const hasAnyLlm = Boolean(geminiKey || openaiKey);
+  const prompt = skipLlm
+    ? ""
+    : buildSystemPrompt(artifacts, category, targetRole, focusQuestion, reviewLevel);
 
-  const frame1B64 = artifacts.images.desktop1?.toString("base64");
-  const heroB64 = artifacts.images.desktop10?.toString("base64");
-  const projB64 = artifacts.images.desktopproject?.toString("base64");
-  const fullB64 = artifacts.images.desktopfull?.toString("base64");
-  const mobB64 = artifacts.images.mobile3?.toString("base64");
+  const frame1B64 = !skipLlm ? artifacts.images.desktop1?.toString("base64") : undefined;
+  const heroB64 = !skipLlm ? artifacts.images.desktop10?.toString("base64") : undefined;
+  const projB64 = !skipLlm ? artifacts.images.desktopproject?.toString("base64") : undefined;
+  const fullB64 = !skipLlm ? artifacts.images.desktopfull?.toString("base64") : undefined;
+  const mobB64 = !skipLlm ? artifacts.images.mobile3?.toString("base64") : undefined;
 
-  if (geminiKey && heroB64) {
+  if (!skipLlm && geminiKey && heroB64) {
     const ai = new GoogleGenAI({ apiKey: geminiKey });
     const parts: Array<{
       text?: string;
@@ -894,7 +905,7 @@ export async function generateReportFromAudit(params: {
     }
   }
 
-  if (!critique && openaiKey && heroB64) {
+  if (!skipLlm && !critique && openaiKey && heroB64) {
     try {
       const openai = new OpenAI({ apiKey: openaiKey });
       const content: OpenAI.Chat.Completions.ChatCompletionContentPart[] = [
@@ -1306,6 +1317,7 @@ export async function generateReportFromAudit(params: {
       mobileAxeSummary: artifacts.mobileAxeSummary,
       analysisEngine,
       llmNote,
+      enrichmentStatus: skipLlm && hasAnyLlm ? "enriching" : "complete",
       loadTimeMs: artifacts.loadTimeMs,
       webVitals: artifacts.webVitals,
       seoOg: artifacts.seoOg,
@@ -1330,6 +1342,195 @@ export async function generateReportFromAudit(params: {
   };
   reportDraft.diagnostics.animationSuggestions = buildAnimationSuggestions(reportDraft);
   return reportDraft;
+}
+
+/**
+ * Stage 2 decoupled AI enrichment: refines hero copy, 5 design notes,
+ * copy rewrites, and code fixes after browser capture & Blob upload complete.
+ */
+export async function enrichSavedReportWithLlm(
+  report: ReportData
+): Promise<ReportData> {
+  const geminiKey = process.env.GEMINI_API_KEY?.trim();
+  const openaiKey = process.env.OPENAI_API_KEY?.trim();
+  if (!geminiKey && !openaiKey) {
+    return {
+      ...report,
+      diagnostics: {
+        ...report.diagnostics,
+        enrichmentStatus: "complete",
+      },
+    };
+  }
+
+  let heroB64: string | undefined;
+  if (report.hero.heroImage && /^https?:/i.test(report.hero.heroImage)) {
+    try {
+      const imgRes = await fetch(report.hero.heroImage, {
+        signal: AbortSignal.timeout(4000),
+      });
+      if (imgRes.ok) {
+        heroB64 = Buffer.from(await imgRes.arrayBuffer()).toString("base64");
+      }
+    } catch {
+      // Proceed with structured evidence even if Blob image download skips
+    }
+  }
+
+  const promptPayload = wrapUntrustedPromptContent(
+    "SAVED_REPORT_EVIDENCE",
+    JSON.stringify({
+      targetUrl: report.targetUrl,
+      siteTitle: report.siteTitle,
+      category: report.siteCategory,
+      reviewLevel: report.reviewLevel ?? "intermediate",
+      targetRole: report.targetRole,
+      focusQuestion: report.focusQuestion,
+      scores: report.diagnostics.scores,
+      webVitals: report.diagnostics.webVitals,
+      axeSummary: report.diagnostics.axeSummary,
+      linkHealth: report.diagnostics.linkHealth,
+      aToZSummary: report.diagnostics.aToZAudit
+        ? {
+            tested: report.diagnostics.aToZAudit.testedCount,
+            working: report.diagnostics.aToZAudit.workingCount,
+            errors: report.diagnostics.aToZAudit.errorCount,
+            noOps: report.diagnostics.aToZAudit.noOpCount,
+          }
+        : undefined,
+      baselineLead: report.hero.lead,
+      baselineNotes: report.review.notes.map((n) => ({
+        title: n.title,
+        body: n.body,
+        recommendation: n.recommendation,
+      })),
+    })
+  );
+
+  const enrichPrompt = `You are a senior product designer & web engineer refining a SiteScope audit report.
+Return STRICT JSON with keys:
+{
+  "lead": "1-2 crisp sentences summarizing what works and top UX/AI priority",
+  "intro": "2 short sentences connecting desktop/mobile UX and AI discoverability",
+  "notes": [ exactly 5 items matching the baseline note topics with { "title", "body", "recommendation", "rewriteBefore", "rewriteAfter", "codeFix" } ],
+  "planTasks": [ 3 concise { "label", "tag" } items ]
+}
+Ground every claim strictly in the provided telemetry; never invent fake metrics.
+${promptPayload}`;
+
+  type EnrichPayload = Partial<{
+    lead: string;
+    intro: string;
+    notes: Array<{
+      title?: string;
+      body?: string;
+      recommendation?: string;
+      rewriteBefore?: string;
+      rewriteAfter?: string;
+      codeFix?: string;
+    }>;
+    planTasks: Array<{ label?: string; tag?: string }>;
+  }>;
+
+  let parsed: EnrichPayload | null = null;
+  let engine: "gemini" | "openai" | "heuristic" | "sample" = report.diagnostics.analysisEngine;
+
+  if (geminiKey) {
+    try {
+      const ai = new GoogleGenAI({ apiKey: geminiKey });
+      const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [
+        { text: enrichPrompt },
+      ];
+      if (heroB64) {
+        parts.push({ inlineData: { mimeType: "image/jpeg", data: heroB64 } });
+      }
+      const res = await ai.models.generateContent({
+        model: "gemini-2.5-flash",
+        contents: [{ role: "user", parts }],
+        config: { responseMimeType: "application/json", temperature: 0.2 },
+      });
+      const txt = (res.text || "").trim();
+      const first = txt.indexOf("{");
+      const last = txt.lastIndexOf("}");
+      if (first !== -1 && last > first) {
+        parsed = JSON.parse(txt.slice(first, last + 1)) as EnrichPayload;
+        engine = "gemini";
+      }
+    } catch {}
+  }
+
+  if (!parsed && openaiKey) {
+    try {
+      const openai = new OpenAI({ apiKey: openaiKey });
+      const res = await openai.chat.completions.create({
+        model: "gpt-4o-mini",
+        messages: [{ role: "user", content: enrichPrompt }],
+        response_format: { type: "json_object" },
+      });
+      const txt = res.choices[0]?.message?.content || "";
+      if (txt) {
+        parsed = JSON.parse(txt) as EnrichPayload;
+        engine = "openai";
+      }
+    } catch {}
+  }
+
+  const finalParsed = parsed as EnrichPayload | null;
+  if (!finalParsed) {
+    return {
+      ...report,
+      diagnostics: {
+        ...report.diagnostics,
+        enrichmentStatus: "complete",
+      },
+    };
+  }
+
+  const upgradedNotes = report.review.notes.map((orig, idx) => {
+    const next = finalParsed.notes?.[idx];
+    if (!next) return orig;
+    const rw = sanitizeRewritePair(next.rewriteBefore, next.rewriteAfter);
+    return {
+      ...orig,
+      title: next.title?.trim() || orig.title,
+      body: next.body?.trim() || orig.body,
+      recommendation: next.recommendation?.trim() || orig.recommendation,
+      rewriteBefore: rw.rewriteBefore ?? orig.rewriteBefore,
+      rewriteAfter: rw.rewriteAfter ?? orig.rewriteAfter,
+      codeFix: next.codeFix?.trim() || orig.codeFix,
+    };
+  });
+
+  const upgradedTasks =
+    Array.isArray(finalParsed.planTasks) && finalParsed.planTasks.length >= 3
+      ? finalParsed.planTasks.slice(0, 3).map((t, idx) => ({
+          id: `task-${idx + 1}`,
+          label: t.label?.trim() || report.plan.tasks[idx]?.label || "Improve UX",
+          tag: t.tag?.trim() || report.plan.tasks[idx]?.tag || "UX",
+        }))
+      : report.plan.tasks;
+
+  return {
+    ...report,
+    hero: {
+      ...report.hero,
+      lead: finalParsed.lead?.trim() || report.hero.lead,
+      intro: finalParsed.intro?.trim() || report.hero.intro,
+    },
+    review: {
+      ...report.review,
+      notes: upgradedNotes,
+    },
+    plan: {
+      ...report.plan,
+      tasks: upgradedTasks,
+    },
+    diagnostics: {
+      ...report.diagnostics,
+      analysisEngine: engine,
+      enrichmentStatus: "complete",
+    },
+  };
 }
 
 export function sanitizeRewritePair(

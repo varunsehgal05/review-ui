@@ -444,7 +444,7 @@ function evaluateArrivalStepAssessment(params: {
 }
 
 export function ReportView({
-  report,
+  report: initialReport,
   userEmail,
   isOwner,
   isAdmin = false,
@@ -457,6 +457,7 @@ export function ReportView({
   initialWeeklyEligibility,
 }: ReportViewProps) {
   const router = useRouter();
+  const [report, setReport] = useState<ReportData>(initialReport);
   const { settings, updateLocalSettings } = useSitePreferences();
   const [viewMode, setViewMode] = useState<ReportViewMode>(
     settings.reportViewMode ?? "expert"
@@ -464,6 +465,41 @@ export function ReportView({
   const [activeSection, setActiveSection] = useState<string>("overview");
   const [deletingReport, setDeletingReport] = useState(false);
   const [confirmDeleteReport, setConfirmDeleteReport] = useState(false);
+
+  useEffect(() => {
+    setReport(initialReport);
+  }, [initialReport]);
+
+  // Progressive Stage 2 AI Enrichment listener when browser audit completes before LLM finishes
+  useEffect(() => {
+    if (report.isPublicSample || report.diagnostics.enrichmentStatus !== "enriching") return;
+    let cancelled = false;
+    let attempts = 0;
+    const pollTimer = setInterval(async () => {
+      attempts += 1;
+      if (cancelled || attempts > 8) {
+        clearInterval(pollTimer);
+        return;
+      }
+      try {
+        const res = await fetch(`/api/reports/${encodeURIComponent(report.slug)}`);
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          enrichmentStatus?: string;
+          report?: ReportData;
+        };
+        if (!cancelled && data.report && data.enrichmentStatus === "complete") {
+          setReport(data.report);
+          setNotesState(data.report.review.notes);
+          clearInterval(pollTimer);
+        }
+      } catch {}
+    }, 3000);
+    return () => {
+      cancelled = true;
+      clearInterval(pollTimer);
+    };
+  }, [report.slug, report.isPublicSample, report.diagnostics.enrichmentStatus]);
 
   useEffect(() => {
     if (settings.reportViewMode) {
@@ -1293,6 +1329,18 @@ export function ReportView({
       <main>
         {/* 0. HERO / OVERVIEW */}
         <section id="overview" className="wrap-editorial py-10 sm:py-12 lg:py-14 space-y-10">
+          {report.diagnostics.enrichmentStatus === "enriching" && (
+            <div
+              role="status"
+              className="no-print rounded-[12px] border border-[#394982] bg-[#e8ecf5] px-4 py-2.5 flex items-center gap-2.5 text-[13px] text-[#141b33]"
+            >
+              <ButtonSpinner className="w-3.5 h-3.5 text-[#394982] shrink-0" />
+              <span>
+                <strong>Stage 2 AI Enrichment running in background:</strong> All screenshots, metrics, and A–Z results are ready — SiteScope is polishing custom copy rewrites and code fixes now.
+              </span>
+            </div>
+          )}
+
           {/* REPORT AUDIENCE MODE SWITCHER (Simple / Developer / Expert) */}
           <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[#cbd0de] bg-[#fffefa] px-4 py-3 shadow-xs">
             <div className="flex flex-wrap items-center gap-2">

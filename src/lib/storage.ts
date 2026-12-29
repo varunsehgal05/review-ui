@@ -23,6 +23,7 @@ import type {
   UserFeedbackRecord,
   UserSettings,
   UserTelemetryRecord,
+  UserWebhookRecord,
 } from "@/types/review";
 
 const DATA_ROOT = process.env.VERCEL
@@ -44,6 +45,7 @@ const BANS_DIR = path.join(DATA_ROOT, "bans");
 const TELEMETRY_DIR = path.join(DATA_ROOT, "telemetry");
 const PROJECTS_DIR = path.join(DATA_ROOT, "projects");
 const BATCHES_DIR = path.join(DATA_ROOT, "batches");
+const USER_WEBHOOKS_DIR = path.join(DATA_ROOT, "user-webhooks");
 
 let schemaReadyPromise: Promise<void> | null = null;
 
@@ -3622,4 +3624,70 @@ export async function getRequestsByIds(ids: string[]): Promise<ReviewRequestReco
   }
   const resolved = await Promise.all(cleanIds.map((id) => getRequest(id)));
   return resolved.filter((d): d is ReviewRequestRecord => Boolean(d));
+}
+
+/* ---------------- Custom User Webhooks ---------------- */
+
+export async function saveUserWebhook(webhook: UserWebhookRecord): Promise<void> {
+  const safeId = sanitizeId(webhook.id);
+  const normalized: UserWebhookRecord = {
+    ...webhook,
+    id: safeId,
+    ownerEmail: webhook.ownerEmail.trim().toLowerCase(),
+  };
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo
+      .collection("sitescope_user_webhooks")
+      .updateOne({ id: safeId }, { $set: normalized }, { upsert: true });
+    return;
+  }
+  await ensureDir(USER_WEBHOOKS_DIR);
+  await fs.writeFile(
+    path.join(USER_WEBHOOKS_DIR, `${safeId}.json`),
+    JSON.stringify(normalized, null, 2),
+    "utf-8"
+  );
+}
+
+export async function listUserWebhooksByEmail(email: string): Promise<UserWebhookRecord[]> {
+  const normalized = email.trim().toLowerCase();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    return mongo
+      .collection<UserWebhookRecord>("sitescope_user_webhooks")
+      .find({ ownerEmail: normalized }, { projection: { _id: 0 } })
+      .sort({ createdAt: -1 })
+      .limit(30)
+      .toArray();
+  }
+  try {
+    await ensureDir(USER_WEBHOOKS_DIR);
+    const files = await fs.readdir(USER_WEBHOOKS_DIR);
+    const out: UserWebhookRecord[] = [];
+    for (const f of files) {
+      if (!f.endsWith(".json")) continue;
+      try {
+        const w = JSON.parse(
+          await fs.readFile(path.join(USER_WEBHOOKS_DIR, f), "utf-8")
+        ) as UserWebhookRecord;
+        if (w.ownerEmail.toLowerCase() === normalized) out.push(w);
+      } catch {}
+    }
+    return out.sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  } catch {
+    return [];
+  }
+}
+
+export async function deleteUserWebhookById(id: string): Promise<void> {
+  const safeId = sanitizeId(id);
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection("sitescope_user_webhooks").deleteOne({ id: safeId });
+    return;
+  }
+  await fs.unlink(path.join(USER_WEBHOOKS_DIR, `${safeId}.json`)).catch(() => {});
 }

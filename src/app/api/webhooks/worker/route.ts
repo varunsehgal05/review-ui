@@ -1,8 +1,9 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import type { AuditArtifacts } from "@/lib/auditor";
 import {
   failReviewWithEmail,
   finalizeReportFromArtifacts,
+  runDeferredPostBrowserTasks,
 } from "@/lib/pipeline";
 import { getRequest, saveReportImage, updateRequest } from "@/lib/storage";
 import { verifyWebhookSignature } from "@/lib/worker-auth";
@@ -119,7 +120,15 @@ export async function POST(request: Request) {
         : record.completedStages ?? [],
       jobDescription: body.callbackMeta?.jobDescription,
       earlyHeroUrl: record.previewImageUrl,
+      deferNotificationsAndEnrichment: true,
     });
+
+    // Free Render Chromium immediately while AI enrichment, completion email, and custom webhooks run in Stage 2
+    if (report?.slug) {
+      after(async () => {
+        await runDeferredPostBrowserTasks(report.slug, record.id);
+      });
+    }
 
     return NextResponse.json({
       ok: true,

@@ -23,6 +23,8 @@ import type {
   ReviewRequestRecord,
   ScheduledMonitor,
   SiteCategory,
+  UserWebhookRecord,
+  WebhookEventType,
 } from "@/types/review";
 
 interface SubmitClientProps {
@@ -39,6 +41,7 @@ interface SubmitClientProps {
   initialSharedReports: ReportData[];
   initialMonitors?: ScheduledMonitor[];
   initialApiKeys?: ApiKeyRecord[];
+  initialWebhooks?: UserWebhookRecord[];
   initialProjects?: AuditProjectRecord[];
   initialBatches?: BatchAuditRecord[];
   initialProjectId?: string;
@@ -99,6 +102,7 @@ export function SubmitClient({
   initialSharedReports,
   initialMonitors = [],
   initialApiKeys = [],
+  initialWebhooks = [],
   initialProjects = [],
   initialBatches = [],
   initialProjectId = "",
@@ -150,6 +154,17 @@ export function SubmitClient({
   const [batchUrlsText, setBatchUrlsText] = useState("");
   const [batchSubmitting, setBatchSubmitting] = useState(false);
   const [batches] = useState<BatchAuditRecord[]>(initialBatches);
+  const [webhooks, setWebhooks] = useState<UserWebhookRecord[]>(initialWebhooks);
+  const [showWebhookForm, setShowWebhookForm] = useState(false);
+  const [whLabel, setWhLabel] = useState("");
+  const [whUrl, setWhUrl] = useState("");
+  const [whEvents, setWhEvents] = useState<WebhookEventType[]>([
+    "audit.completed",
+    "audit.regression",
+  ]);
+  const [whBusy, setWhBusy] = useState(false);
+  const [whNotice, setWhNotice] = useState<string | null>(null);
+  const [newWebhookSecret, setNewWebhookSecret] = useState<string | null>(null);
   const [liveTransport, setLiveTransport] = useState<{
     mode: "websocket" | "sse";
     wsUrl?: string | null;
@@ -857,6 +872,79 @@ export function SubmitClient({
       setFormError("Could not submit review request.");
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleCreateWebhook(e: React.FormEvent) {
+    e.preventDefault();
+    setWhNotice(null);
+    setNewWebhookSecret(null);
+    setWhBusy(true);
+    try {
+      const res = await fetch("/api/user-webhooks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          label: whLabel || "Custom Alert Webhook",
+          targetUrl: whUrl,
+          events: whEvents,
+        }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        webhook?: UserWebhookRecord;
+        rawSecret?: string;
+      };
+      if (!res.ok || !data.webhook) {
+        setWhNotice(data.error || "Could not create webhook.");
+        return;
+      }
+      setWebhooks((prev) => [data.webhook!, ...prev]);
+      if (data.rawSecret) setNewWebhookSecret(data.rawSecret);
+      setWhLabel("");
+      setWhUrl("");
+      setShowWebhookForm(false);
+    } finally {
+      setWhBusy(false);
+    }
+  }
+
+  async function handleWebhookAction(id: string, action: "toggle" | "test" | "delete") {
+    setWhNotice(null);
+    setWhBusy(true);
+    try {
+      if (action === "delete") {
+        const res = await fetch(`/api/user-webhooks?id=${encodeURIComponent(id)}`, {
+          method: "DELETE",
+        });
+        if (res.ok) {
+          setWebhooks((prev) => prev.filter((w) => w.id !== id));
+        }
+        return;
+      }
+      const res = await fetch("/api/user-webhooks", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, action }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        status?: number | null;
+        error?: string;
+        webhook?: UserWebhookRecord;
+      };
+      if (data.webhook) {
+        setWebhooks((prev) => prev.map((w) => (w.id === id ? data.webhook! : w)));
+      }
+      if (action === "test") {
+        setWhNotice(
+          data.ok
+            ? `Test ping delivered (HTTP ${data.status}) ✓`
+            : `Test ping failed: ${data.error || `HTTP ${data.status}`}`
+        );
+      }
+    } finally {
+      setWhBusy(false);
     }
   }
 
@@ -2184,6 +2272,134 @@ export function SubmitClient({
                       >
                         Revoke
                       </button>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Custom Webhooks (CI / Slack / Automated Regression Alerts) */}
+                <div className="space-y-3 pt-2 border-t border-[#d4d8e4]">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="font-eyebrow text-[#394982]">
+                      Custom Webhooks ({webhooks.length})
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => setShowWebhookForm((v) => !v)}
+                      className="btn-interactive rounded-full border border-[#141b33] px-3 py-1 font-mono-meta text-[11px] hover:bg-[#eef1f8] cursor-pointer"
+                    >
+                      {showWebhookForm ? "Close" : "+ New webhook"}
+                    </button>
+                  </div>
+
+                  {whNotice && (
+                    <div className="rounded-[10px] border border-[#cbd0de] bg-[#eef1f8] px-3.5 py-2 text-[12px] text-[#141b33]">
+                      {whNotice}
+                    </div>
+                  )}
+
+                  {newWebhookSecret && (
+                    <div className="rounded-[10px] border border-[#394982] bg-[#141b33] text-[#faf9f4] p-3.5 space-y-1.5">
+                      <div className="font-mono-meta text-[11px] text-[#f5d565]">
+                        Signing secret (`X-SiteScope-Signature` HMAC-SHA256, shown once):
+                      </div>
+                      <code className="block break-all font-mono-meta text-[12px] text-[#e8ecf5]">
+                        {newWebhookSecret}
+                      </code>
+                    </div>
+                  )}
+
+                  {showWebhookForm && (
+                    <form
+                      onSubmit={handleCreateWebhook}
+                      className="rounded-[12px] border border-[#cbd0de] bg-[#fffefa] p-3.5 space-y-2.5"
+                    >
+                      <input
+                        type="text"
+                        value={whLabel}
+                        onChange={(e) => setWhLabel(e.target.value)}
+                        placeholder="Label (e.g. Deploy Alerts)"
+                        className="w-full rounded-[8px] border border-[#cbd0de] bg-[#faf9f4] px-3 py-2 text-[12.5px]"
+                      />
+                      <input
+                        type="url"
+                        required
+                        value={whUrl}
+                        onChange={(e) => setWhUrl(e.target.value)}
+                        placeholder="https://hooks.example.com/sitescope"
+                        className="w-full rounded-[8px] border border-[#cbd0de] bg-[#faf9f4] px-3 py-2 text-[12.5px]"
+                      />
+                      <div className="flex flex-wrap gap-2 text-[11px] font-mono-meta">
+                        {(["audit.completed", "audit.failed", "audit.regression"] as const).map((ev) => {
+                          const checked = whEvents.includes(ev);
+                          return (
+                            <label key={ev} className="inline-flex items-center gap-1 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  setWhEvents((prev) =>
+                                    checked ? prev.filter((x) => x !== ev) : [...prev, ev]
+                                  )
+                                }
+                              />
+                              <span>{ev}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={whBusy}
+                        className="w-full rounded-full bg-[#141b33] text-[#f5d565] py-2 text-[12px] font-medium cursor-pointer disabled:opacity-60"
+                      >
+                        {whBusy ? "Saving…" : "Save SSRF-safe webhook"}
+                      </button>
+                    </form>
+                  )}
+
+                  {webhooks.map((w) => (
+                    <div
+                      key={w.id}
+                      className="rounded-[10px] border border-[#d4d8e4] bg-[#fffefa] px-3.5 py-2.5 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[12px]">
+                        <span className="font-medium text-[#141b33] truncate">
+                          {w.label}{" "}
+                          <span className="font-mono-meta text-[10px] text-[#4a5572]">
+                            ({w.enabled ? "active" : "paused"})
+                          </span>
+                        </span>
+                        <div className="flex items-center gap-2 font-mono-meta text-[11px] shrink-0">
+                          <button
+                            type="button"
+                            disabled={whBusy}
+                            onClick={() => void handleWebhookAction(w.id, "test")}
+                            className="text-[#394982] hover:underline cursor-pointer"
+                          >
+                            Test ping
+                          </button>
+                          <button
+                            type="button"
+                            disabled={whBusy}
+                            onClick={() => void handleWebhookAction(w.id, "toggle")}
+                            className="text-[#4a5572] hover:underline cursor-pointer"
+                          >
+                            {w.enabled ? "Pause" : "Resume"}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={whBusy}
+                            onClick={() => void handleWebhookAction(w.id, "delete")}
+                            className="text-[#963c29] hover:underline cursor-pointer"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+                      <div className="font-mono-meta text-[10.5px] text-[#4a5572] truncate">
+                        {w.targetUrl} · {w.events.join(", ")}
+                        {w.lastStatus !== undefined ? ` · Last HTTP ${w.lastStatus ?? "ERR"}` : ""}
+                      </div>
                     </div>
                   ))}
                 </div>

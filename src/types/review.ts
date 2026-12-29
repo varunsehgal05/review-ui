@@ -742,6 +742,7 @@ export interface ReportData {
     workerOrigin?: "render" | "vercel";
     storageBackend?: "mongodb" | "postgres" | "local";
     auditDurationMs?: number;
+    enrichmentStatus?: "enriching" | "complete" | "skipped";
     iframeBlocked?: boolean;
     iframeBlockReason?: string;
     authenticatedVisit?: boolean;
@@ -925,6 +926,25 @@ export interface BatchAuditRecord {
   targetRole: string;
   requestIds: string[];
   urls: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type WebhookEventType = "audit.completed" | "audit.failed" | "audit.regression";
+
+export interface UserWebhookRecord {
+  id: string;
+  ownerEmail: string;
+  label: string;
+  targetUrl: string;
+  secretPreview: string;
+  secretHash?: string;
+  signingSecret?: string;
+  events: WebhookEventType[];
+  enabled: boolean;
+  lastDeliveredAt?: string;
+  lastStatus?: number | null;
+  lastError?: string;
   createdAt: string;
   updatedAt: string;
 }
