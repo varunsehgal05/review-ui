@@ -16,6 +16,8 @@ import {
 import type {
   ApiKeyRecord,
   AuditAuthConfig,
+  AuditProjectRecord,
+  BatchAuditRecord,
   ReportData,
   ReviewLevel,
   ReviewRequestRecord,
@@ -37,6 +39,10 @@ interface SubmitClientProps {
   initialSharedReports: ReportData[];
   initialMonitors?: ScheduledMonitor[];
   initialApiKeys?: ApiKeyRecord[];
+  initialProjects?: AuditProjectRecord[];
+  initialBatches?: BatchAuditRecord[];
+  initialProjectId?: string;
+  initialSubmitMode?: "single" | "batch";
   initialRereviewUrl?: string;
   initialRereviewSlug?: string;
   initialAuditDepth?: "standard" | "full";
@@ -93,6 +99,10 @@ export function SubmitClient({
   initialSharedReports,
   initialMonitors = [],
   initialApiKeys = [],
+  initialProjects = [],
+  initialBatches = [],
+  initialProjectId = "",
+  initialSubmitMode = "single",
   initialRereviewUrl = "",
   initialRereviewSlug,
   initialAuditDepth = "full",
@@ -134,6 +144,12 @@ export function SubmitClient({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingReviewId, setDeletingReviewId] = useState<string | null>(null);
   const [cancellingReviewId, setCancellingReviewId] = useState<string | null>(null);
+  const [submitMode, setSubmitMode] = useState<"single" | "batch">(initialSubmitMode);
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(initialProjectId || "");
+  const [batchTitle, setBatchTitle] = useState("");
+  const [batchUrlsText, setBatchUrlsText] = useState("");
+  const [batchSubmitting, setBatchSubmitting] = useState(false);
+  const [batches] = useState<BatchAuditRecord[]>(initialBatches);
   const [liveTransport, setLiveTransport] = useState<{
     mode: "websocket" | "sse";
     wsUrl?: string | null;
@@ -801,6 +817,7 @@ export function SubmitClient({
           targetRole,
           focusQuestion,
           previousReportSlug: initialRereviewSlug,
+          ...(selectedProjectId ? { projectId: selectedProjectId } : {}),
           ...(useResumeBenchmark && resumeUrlInput.trim() ? { resumeUrl: resumeUrlInput.trim() } : {}),
           ...(useResumeBenchmark && resumeTextInput.trim() ? { resumeText: resumeTextInput.trim() } : {}),
           ...(jobDescriptionInput.trim() ? { jobDescription: jobDescriptionInput.trim() } : {}),
@@ -810,6 +827,7 @@ export function SubmitClient({
       const data = (await res.json()) as {
         error?: string;
         request?: ReviewRequestRecord;
+        deduplicated?: boolean;
         liveTransport?: {
           mode: "websocket" | "sse";
           wsUrl?: string | null;
@@ -820,7 +838,11 @@ export function SubmitClient({
         setFormError(data.error || "Could not start review.");
         return;
       }
-      setRequests((prev) => [data.request!, ...prev]);
+      setRequests((prev) =>
+        prev.some((r) => r.id === data.request!.id)
+          ? prev.map((r) => (r.id === data.request!.id ? data.request! : r))
+          : [data.request!, ...prev]
+      );
       if (data.request.status === "Completed" && data.request.reportSlug) {
         router.push(`/r/${data.request.reportSlug}`);
         return;
@@ -835,6 +857,40 @@ export function SubmitClient({
       setFormError("Could not submit review request.");
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleBatchSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setFormError(null);
+    setBatchSubmitting(true);
+    try {
+      const res = await fetch("/api/batches", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: batchTitle || "Batch Website Audit",
+          urlsText: batchUrlsText,
+          siteCategory,
+          reviewLevel,
+          auditDepth: auditDepth === "full" ? "full" : "standard",
+          targetRole,
+          ...(selectedProjectId ? { projectId: selectedProjectId } : {}),
+        }),
+      });
+      const data = (await res.json()) as {
+        error?: string;
+        batch?: BatchAuditRecord;
+      };
+      if (!res.ok || !data.batch) {
+        setFormError(data.error || "Could not launch batch audit.");
+        return;
+      }
+      router.push(`/batches/${data.batch.id}`);
+    } catch {
+      setFormError("Network error while creating batch audit.");
+    } finally {
+      setBatchSubmitting(false);
     }
   }
 
@@ -1251,6 +1307,14 @@ export function SubmitClient({
           >
             Compare ⇄
           </Link>
+          {userEmail && (
+            <Link
+              href="/projects"
+              className="px-1.5 py-1 hover:underline underline-offset-4 whitespace-nowrap"
+            >
+              Projects
+            </Link>
+          )}
           {userEmail && (
             <Link
               href="/profile"
@@ -1829,7 +1893,9 @@ export function SubmitClient({
                                     : "Review complete"
                                   : req.status === "Failed"
                                     ? explainAuditFailure(req.errorMessage, req.url).headline
-                                    : `${req.progressStage} · ${getReviewTiming(req).remainingLabel}`}
+                                    : req.status === "Declined"
+                                      ? "Cancelled by user"
+                                      : `${req.progressStage} · ${getReviewTiming(req).remainingLabel}`}
                               </div>
                               {req.status === "Failed" && (() => {
                                 const info = explainAuditFailure(req.errorMessage, req.url);
@@ -2036,6 +2102,39 @@ export function SubmitClient({
                   )}
                 </div>
 
+                {/* Recent Batch Audits */}
+                {batches.length > 0 && (
+                  <div className="space-y-2.5 pt-2 border-t border-[#d4d8e4]">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="font-eyebrow text-[#394982]">
+                        Batch audits ({batches.length})
+                      </h2>
+                      <Link
+                        href="/projects"
+                        className="font-mono-meta text-[11px] text-[#394982] underline underline-offset-4"
+                      >
+                        Projects ↗
+                      </Link>
+                    </div>
+                    <div className="space-y-2">
+                      {batches.slice(0, 3).map((b) => (
+                        <Link
+                          key={b.id}
+                          href={`/batches/${b.id}`}
+                          className="block rounded-[10px] border border-[#d4d8e4] bg-[#fffefa] px-3.5 py-2.5 hover:bg-[#eef1f8] no-underline"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-[13px] font-medium text-[#141b33]">
+                            <span className="truncate">{b.title}</span>
+                            <span className="font-mono-meta text-[11px] text-[#394982] shrink-0">
+                              {b.urls.length} URLs ↗
+                            </span>
+                          </div>
+                        </Link>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {/* CI / API Keys & PR Bot */}
                 <div className="space-y-3 pt-2 border-t border-[#d4d8e4]">
                   <div className="flex items-center justify-between gap-2">
@@ -2093,15 +2192,45 @@ export function SubmitClient({
               <div className="lg:col-span-7 min-w-0">
                 <form
                   ref={reviewFormRef}
-                  onSubmit={handleReviewSubmit}
+                  onSubmit={submitMode === "batch" ? handleBatchSubmit : handleReviewSubmit}
                   className="scroll-mt-16 rounded-[18px] border border-[#cbd0de] bg-[#fffefa] p-5 sm:p-9 space-y-6 shadow-xs min-w-0 overflow-hidden"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-[#e5e8f1]">
-                    <span className="font-eyebrow text-[#394982]">
-                      {initialRereviewSlug
-                        ? "FOLLOW-UP RE-REVIEW"
-                        : "NEW SITE AUDIT"}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span className="font-eyebrow text-[#394982]">
+                        {initialRereviewSlug
+                          ? "FOLLOW-UP RE-REVIEW"
+                          : submitMode === "batch"
+                            ? "NEW BATCH AUDIT"
+                            : "NEW SITE AUDIT"}
+                      </span>
+                      {!initialRereviewSlug && (
+                        <div className="inline-flex rounded-full border border-[#cbd0de] bg-[#eef1f8] p-0.5 text-[11.5px]">
+                          <button
+                            type="button"
+                            onClick={() => setSubmitMode("single")}
+                            className={`rounded-full px-3 py-0.5 cursor-pointer ${
+                              submitMode === "single"
+                                ? "bg-[#141b33] text-[#f5d565] font-medium"
+                                : "text-[#4a5572]"
+                            }`}
+                          >
+                            Single URL
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSubmitMode("batch")}
+                            className={`rounded-full px-3 py-0.5 cursor-pointer ${
+                              submitMode === "batch"
+                                ? "bg-[#141b33] text-[#f5d565] font-medium"
+                                : "text-[#4a5572]"
+                            }`}
+                          >
+                            Batch (up to 5)
+                          </button>
+                        </div>
+                      )}
+                    </div>
                     <div className="flex items-center gap-2.5">
                       {(submitting || Boolean(activeJob)) && (
                         <span className="inline-flex items-center gap-1.5 rounded-full border border-[#e6beb7] bg-[#fce8e6] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#963c29]">
@@ -2133,6 +2262,117 @@ export function SubmitClient({
                     </div>
                   )}
 
+                  {submitMode === "batch" ? (
+                    <div className="space-y-4">
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="batch-title"
+                          className="block font-eyebrow text-[#394982]"
+                        >
+                          Batch Project / Title
+                        </label>
+                        <input
+                          id="batch-title"
+                          type="text"
+                          value={batchTitle}
+                          onChange={(e) => setBatchTitle(e.target.value)}
+                          placeholder="e.g. Client Websites · Q1 Audit"
+                          className="w-full rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-4 py-2.5 text-[14px]"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="batch-urls"
+                          className="block font-eyebrow text-[#394982]"
+                        >
+                          Website URLs (1 per line, max 5)
+                        </label>
+                        <textarea
+                          id="batch-urls"
+                          required
+                          rows={5}
+                          value={batchUrlsText}
+                          onChange={(e) => setBatchUrlsText(e.target.value)}
+                          placeholder={"https://client-one.com\nhttps://client-two.com\nhttps://client-three.com"}
+                          className="w-full rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-4 py-3 font-mono-meta text-[13px]"
+                        />
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="space-y-1.5">
+                          <label
+                            htmlFor="batch-cat"
+                            className="block font-eyebrow text-[#394982]"
+                          >
+                            Site Type
+                          </label>
+                          <select
+                            id="batch-cat"
+                            value={siteCategory}
+                            onChange={(e) => setSiteCategory(e.target.value as SiteCategory)}
+                            className="w-full rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-3.5 py-2.5 text-[13.5px]"
+                          >
+                            {CATEGORIES.map((c) => (
+                              <option key={c.value} value={c.value}>
+                                {c.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="space-y-1.5">
+                          <label
+                            htmlFor="batch-depth"
+                            className="block font-eyebrow text-[#394982]"
+                          >
+                            Queue Lane / Depth
+                          </label>
+                          <select
+                            id="batch-depth"
+                            value={auditDepth}
+                            onChange={(e) =>
+                              setAuditDepth(e.target.value === "full" ? "full" : "standard")
+                            }
+                            className="w-full rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-3.5 py-2.5 text-[13.5px]"
+                          >
+                            <option value="standard">Quick Focus Scan (Fast lane)</option>
+                            <option value="full">A–Z Full Audit (All apps &amp; buttons)</option>
+                          </select>
+                        </div>
+                      </div>
+                      {initialProjects.length > 0 && (
+                        <div className="space-y-1.5">
+                          <label
+                            htmlFor="batch-project"
+                            className="block font-eyebrow text-[#394982]"
+                          >
+                            Assign to Audit Project (Optional)
+                          </label>
+                          <select
+                            id="batch-project"
+                            value={selectedProjectId}
+                            onChange={(e) => setSelectedProjectId(e.target.value)}
+                            className="w-full rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-3.5 py-2.5 text-[13.5px]"
+                          >
+                            <option value="">No project selected</option>
+                            {initialProjects.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                      <div className="pt-2">
+                        <button
+                          type="submit"
+                          disabled={batchSubmitting}
+                          className="btn-interactive w-full inline-flex items-center justify-center gap-2 rounded-full bg-[#141b33] px-7 py-3.5 text-[15px] font-medium text-[#f5d565] hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-70"
+                        >
+                          {batchSubmitting && <ButtonSpinner className="w-4 h-4 text-[#f5d565]" />}
+                          <span>{batchSubmitting ? "Queuing Batch…" : "Launch Batch Audit →"}</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
                   <fieldset
                     disabled={submitting || Boolean(activeJob)}
                     aria-busy={submitting || Boolean(activeJob)}
@@ -2353,6 +2593,29 @@ export function SubmitClient({
                       className="w-full rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-4 py-3 text-[15px] text-[#141b33] placeholder:text-[#8690a9]"
                     />
                   </div>
+                  {initialProjects.length > 0 && (
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="single-project-select"
+                        className="block font-eyebrow text-[#394982]"
+                      >
+                        Audit Project Collection (Optional)
+                      </label>
+                      <select
+                        id="single-project-select"
+                        value={selectedProjectId}
+                        onChange={(e) => setSelectedProjectId(e.target.value)}
+                        className="w-full rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] px-3.5 py-2.5 text-[13.5px]"
+                      >
+                        <option value="">Standalone review (no project)</option>
+                        {initialProjects.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
 
                   {/* Optional Post-Login Session Audit */}
                   <div className="rounded-[12px] border border-[#cbd0de] bg-[#faf9f4] p-4 space-y-3">
@@ -2650,6 +2913,7 @@ export function SubmitClient({
                     </button>
                   </div>
                   </fieldset>
+                  )}
                 </form>
               </div>
             </div>

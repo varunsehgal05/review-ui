@@ -647,6 +647,7 @@ export interface ReportData {
   slug: string;
   isPublicSample?: boolean;
   ownerEmail: string;
+  projectId?: string;
   visibility?: ReportVisibility;
   sharedWith?: string[];
   leaderboardDecision?: {
@@ -821,6 +822,8 @@ export interface ReviewRequestRecord {
   queueLane?: "quick" | "full";
   queueBackend?: "bullmq" | "worker-fifo" | "direct";
   dispatchStatus?: "pending" | "queued" | "dispatched" | "direct" | "cancelled";
+  batchId?: string;
+  projectId?: string;
   cancelledAt?: string;
   completionEmailSentAt?: string;
   resumeUrl?: string;
@@ -898,4 +901,30 @@ export interface WorkerMetricsSnapshot {
   wsConnections?: number;
   wsDisconnects?: number;
   uptimeSec?: number;
+}
+
+export interface AuditProjectRecord {
+  id: string;
+  ownerEmail: string;
+  name: string;
+  description?: string;
+  primaryDomain?: string;
+  siteCategory: SiteCategory;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BatchAuditRecord {
+  id: string;
+  ownerEmail: string;
+  title: string;
+  projectId?: string;
+  siteCategory: SiteCategory;
+  reviewLevel: ReviewLevel;
+  auditDepth: "standard" | "full";
+  targetRole: string;
+  requestIds: string[];
+  urls: string[];
+  createdAt: string;
+  updatedAt: string;
 }

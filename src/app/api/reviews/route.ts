@@ -101,6 +101,7 @@ export async function POST(request: Request) {
       targetRole?: string;
       focusQuestion?: string;
       previousReportSlug?: string;
+      projectId?: string;
       resumeUrl?: string;
       resumeText?: string;
       jobDescription?: string;
@@ -286,6 +287,7 @@ export async function POST(request: Request) {
           ? "worker-fifo"
           : "direct",
       dispatchStatus: "pending",
+      ...(body.projectId?.trim() ? { projectId: body.projectId.trim().slice(0, 64) } : {}),
       resumeUrl,
       authenticatedVisit: Boolean(sanitizedAuth),
       targetRole: targetRole || "General visitor",

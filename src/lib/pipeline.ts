@@ -294,6 +294,9 @@ export async function finalizeReportFromArtifacts(params: {
 
   report.diagnostics.workerOrigin = workerOrigin;
   report.diagnostics.auditDurationMs = Math.max(1000, Date.now() - pipelineStart);
+  if (record.projectId) {
+    report.projectId = record.projectId;
+  }
   report.diagnostics.storageBackend = isMongoConfigured()
     ? "mongodb"
     : process.env.DATABASE_URL || process.env.POSTGRES_URL

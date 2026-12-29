@@ -8,6 +8,8 @@ import { ADMIN_EMAIL, isAdminEmail, verifyAdminPassword } from "@/lib/admin";
 import { getMongoDb } from "@/lib/mongo";
 import type {
   ApiKeyRecord,
+  AuditProjectRecord,
+  BatchAuditRecord,
   FeedbackStatus,
   LeaderboardDomain,
   LeaderboardEntry,
@@ -40,6 +42,8 @@ const LEADERBOARD_DIR = path.join(DATA_ROOT, "leaderboard");
 const FOLLOWS_FILE = path.join(DATA_ROOT, "follows.json");
 const BANS_DIR = path.join(DATA_ROOT, "bans");
 const TELEMETRY_DIR = path.join(DATA_ROOT, "telemetry");
+const PROJECTS_DIR = path.join(DATA_ROOT, "projects");
+const BATCHES_DIR = path.join(DATA_ROOT, "batches");
 
 let schemaReadyPromise: Promise<void> | null = null;
 
@@ -3428,4 +3432,194 @@ export async function listAllTelemetry(
   } catch {
     return [];
   }
+}
+
+/* ---------------- Audit Projects & Collections ---------------- */
+
+export async function saveProject(project: AuditProjectRecord): Promise<void> {
+  const safeId = sanitizeId(project.id);
+  const normalized: AuditProjectRecord = {
+    ...project,
+    id: safeId,
+    ownerEmail: project.ownerEmail.trim().toLowerCase(),
+  };
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo
+      .collection("sitescope_projects")
+      .updateOne({ id: safeId }, { $set: normalized }, { upsert: true });
+    return;
+  }
+  await ensureDir(PROJECTS_DIR);
+  await fs.writeFile(
+    path.join(PROJECTS_DIR, `${safeId}.json`),
+    JSON.stringify(normalized, null, 2),
+    "utf-8"
+  );
+}
+
+export async function getProjectById(id: string): Promise<AuditProjectRecord | null> {
+  const safeId = sanitizeId(id);
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const doc = await mongo
+      .collection<AuditProjectRecord>("sitescope_projects")
+      .findOne({ id: safeId }, { projection: { _id: 0 } });
+    if (doc) return doc;
+  }
+  try {
+    const raw = await fs.readFile(path.join(PROJECTS_DIR, `${safeId}.json`), "utf-8");
+    return JSON.parse(raw) as AuditProjectRecord;
+  } catch {
+    return null;
+  }
+}
+
+export async function listProjectsByEmail(email: string): Promise<AuditProjectRecord[]> {
+  const normalized = email.trim().toLowerCase();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    return mongo
+      .collection<AuditProjectRecord>("sitescope_projects")
+      .find({ ownerEmail: normalized }, { projection: { _id: 0 } })
+      .sort({ updatedAt: -1 })
+      .limit(60)
+      .toArray();
+  }
+  try {
+    await ensureDir(PROJECTS_DIR);
+    const files = await fs.readdir(PROJECTS_DIR);
+    const out: AuditProjectRecord[] = [];
+    for (const f of files) {
+      if (!f.endsWith(".json")) continue;
+      try {
+        const item = JSON.parse(
+          await fs.readFile(path.join(PROJECTS_DIR, f), "utf-8")
+        ) as AuditProjectRecord;
+        if (item.ownerEmail.toLowerCase() === normalized) out.push(item);
+      } catch {}
+    }
+    return out.sort(
+      (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+    );
+  } catch {
+    return [];
+  }
+}
+
+export async function deleteProjectById(id: string): Promise<void> {
+  const safeId = sanitizeId(id);
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo.collection("sitescope_projects").deleteOne({ id: safeId });
+    await mongo
+      .collection("sitescope_reports")
+      .updateMany({ projectId: safeId }, { $unset: { projectId: "" } });
+    return;
+  }
+  await fs.unlink(path.join(PROJECTS_DIR, `${safeId}.json`)).catch(() => {});
+}
+
+export async function assignReportToProject(
+  reportSlug: string,
+  projectId?: string
+): Promise<ReportData | null> {
+  const report = await getReportBySlug(reportSlug);
+  if (!report) return null;
+  const updated: ReportData = {
+    ...report,
+    projectId: projectId ? sanitizeId(projectId) : undefined,
+  };
+  await saveReport(updated);
+  return updated;
+}
+
+/* ---------------- Batch Website Audits ---------------- */
+
+export async function saveBatchAudit(batch: BatchAuditRecord): Promise<void> {
+  const safeId = sanitizeId(batch.id);
+  const normalized: BatchAuditRecord = {
+    ...batch,
+    id: safeId,
+    ownerEmail: batch.ownerEmail.trim().toLowerCase(),
+  };
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo
+      .collection("sitescope_batches")
+      .updateOne({ id: safeId }, { $set: normalized }, { upsert: true });
+    return;
+  }
+  await ensureDir(BATCHES_DIR);
+  await fs.writeFile(
+    path.join(BATCHES_DIR, `${safeId}.json`),
+    JSON.stringify(normalized, null, 2),
+    "utf-8"
+  );
+}
+
+export async function getBatchAudit(id: string): Promise<BatchAuditRecord | null> {
+  const safeId = sanitizeId(id);
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const doc = await mongo
+      .collection<BatchAuditRecord>("sitescope_batches")
+      .findOne({ id: safeId }, { projection: { _id: 0 } });
+    if (doc) return doc;
+  }
+  try {
+    const raw = await fs.readFile(path.join(BATCHES_DIR, `${safeId}.json`), "utf-8");
+    return JSON.parse(raw) as BatchAuditRecord;
+  } catch {
+    return null;
+  }
+}
+
+export async function listBatchesByEmail(email: string): Promise<BatchAuditRecord[]> {
+  const normalized = email.trim().toLowerCase();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    return mongo
+      .collection<BatchAuditRecord>("sitescope_batches")
+      .find({ ownerEmail: normalized }, { projection: { _id: 0 } })
+      .sort({ createdAt: -1 })
+      .limit(40)
+      .toArray();
+  }
+  try {
+    await ensureDir(BATCHES_DIR);
+    const files = await fs.readdir(BATCHES_DIR);
+    const out: BatchAuditRecord[] = [];
+    for (const f of files) {
+      if (!f.endsWith(".json")) continue;
+      try {
+        const item = JSON.parse(
+          await fs.readFile(path.join(BATCHES_DIR, f), "utf-8")
+        ) as BatchAuditRecord;
+        if (item.ownerEmail.toLowerCase() === normalized) out.push(item);
+      } catch {}
+    }
+    return out.sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  } catch {
+    return [];
+  }
+}
+
+export async function getRequestsByIds(ids: string[]): Promise<ReviewRequestRecord[]> {
+  const cleanIds = Array.from(new Set(ids.map((id) => sanitizeId(id)).filter(Boolean)));
+  if (cleanIds.length === 0) return [];
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const docs = await mongo
+      .collection<ReviewRequestRecord>("sitescope_requests")
+      .find({ id: { $in: cleanIds } }, { projection: { _id: 0 } })
+      .toArray();
+    const checked = await Promise.all(docs.map(reconcileStaleRequest));
+    const byId = new Map(checked.map((d) => [d.id, d]));
+    return cleanIds.map((id) => byId.get(id)).filter((d): d is ReviewRequestRecord => Boolean(d));
+  }
+  const resolved = await Promise.all(cleanIds.map((id) => getRequest(id)));
+  return resolved.filter((d): d is ReviewRequestRecord => Boolean(d));
 }

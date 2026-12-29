@@ -7,7 +7,9 @@ import {
 import { isAdminEmail } from "@/lib/admin";
 import {
   listApiKeysByEmail,
+  listBatchesByEmail,
   listMonitorsByEmail,
+  listProjectsByEmail,
   listReportsByEmail,
   listRequestsByEmail,
   listSharedReportsForEmail,
@@ -26,21 +28,25 @@ export default async function SubmitPage({
     previousSlug?: string;
     callbackUrl?: string;
     auditDepth?: string;
+    mode?: string;
+    projectId?: string;
   }>;
 }) {
   const session = await auth();
   const params = await searchParams;
   const email = session?.user?.email ?? null;
 
-  const [requests, rawReports, sharedReports, monitors, apiKeys] = email
+  const [requests, rawReports, sharedReports, monitors, apiKeys, projects, batches] = email
     ? await Promise.all([
         listRequestsByEmail(email),
         listReportsByEmail(email),
         listSharedReportsForEmail(email),
         listMonitorsByEmail(email),
         listApiKeysByEmail(email),
+        listProjectsByEmail(email),
+        listBatchesByEmail(email),
       ])
-    : [[], [], [], [], []];
+    : [[], [], [], [], [], [], []];
 
   const activeIds = new Set(requests.map((r) => r.id));
   const activeSlugs = new Set(requests.map((r) => r.reportSlug).filter(Boolean));
@@ -63,6 +69,10 @@ export default async function SubmitPage({
       initialSharedReports={sharedReports}
       initialMonitors={monitors}
       initialApiKeys={apiKeys}
+      initialProjects={projects}
+      initialBatches={batches}
+      initialProjectId={params.projectId}
+      initialSubmitMode={params.mode === "batch" ? "batch" : "single"}
       initialRereviewUrl={params.rereviewUrl || params.url}
       initialRereviewSlug={params.previousSlug}
       initialAuditDepth={params.auditDepth === "standard" ? "standard" : "full"}
