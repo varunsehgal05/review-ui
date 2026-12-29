@@ -20,7 +20,7 @@ export function getPublicAppUrl(requestOrigin?: string | null): string {
   if (process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim()) {
     return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL.trim()}`;
   }
-  return "https://review-ui-tau.vercel.app";
+  return "https://sitescope.runs-on.dev";
 }
 
 function escapeHtml(raw: string): string {

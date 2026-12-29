@@ -3,7 +3,7 @@ export function GET() {
     process.env.AUTH_URL ||
     (process.env.VERCEL_PROJECT_PRODUCTION_URL
       ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
-      : "https://review-ui-tau.vercel.app");
+      : "https://sitescope.runs-on.dev");
 
   const body = `# SiteScope
 

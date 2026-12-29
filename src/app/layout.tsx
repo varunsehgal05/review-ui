@@ -8,7 +8,7 @@ const APP_URL =
   process.env.AUTH_URL ||
   (process.env.VERCEL_PROJECT_PRODUCTION_URL
     ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
-    : "https://review-ui-tau.vercel.app");
+    : "https://sitescope.runs-on.dev");
 
 export const viewport: Viewport = {
   width: "device-width",

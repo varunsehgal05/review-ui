@@ -72,7 +72,7 @@ export async function GET(request: Request) {
   const origin =
     request.headers.get("origin") ||
     process.env.AUTH_URL ||
-    (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "https://review-ui-tau.vercel.app");
+    (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "https://sitescope.runs-on.dev");
 
   return NextResponse.json({
     id: record.id,
@@ -148,7 +148,7 @@ export async function POST(request: Request) {
     const origin =
       request.headers.get("origin") ||
       process.env.AUTH_URL ||
-      (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "https://review-ui-tau.vercel.app");
+      (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "https://sitescope.runs-on.dev");
 
     if (body.waitForResult) {
       const report = await runReviewPipeline(record);

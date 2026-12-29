@@ -2257,7 +2257,7 @@ export function SubmitClient({
                         {newRawKey}
                       </code>
                       <pre className="whitespace-pre-wrap font-mono-meta text-[11px] text-[#cad2e6] bg-[#1e2645] p-2.5 rounded-[6px] overflow-x-auto">
-{`curl -X POST https://review-ui-tau.vercel.app/api/v1/audit \\
+{`curl -X POST https://sitescope.runs-on.dev/api/v1/audit \\
   -H "Authorization: Bearer ${newRawKey}" \\
   -H "Content-Type: application/json" \\
   -d '{"url":"https://your-preview.vercel.app","waitForResult":true}'`}

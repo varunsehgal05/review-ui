@@ -1,6 +1,6 @@
 # SiteScope — Complete Platform & Engineering Guide
 
-> **Live Production App:** `https://review-ui-phi.vercel.app`  
+> **Live Production App:** `https://sitescope.runs-on.dev` (Vercel alias: `https://review-ui-phi.vercel.app`)  
 > **Remote Playwright & WebSocket Worker:** `https://sitescope-audit-worker-xl4i.onrender.com`  
 > **Co-Admin Accounts:** `varun.sehgal02@gmail.com` & `sitescope.review@gmail.com`
 
@@ -109,7 +109,7 @@ For any submitted URL, SiteScope runs a real headless Chromium session across **
 | Variable | Where Set | Purpose |
 | :--- | :--- | :--- |
 | `MONGODB_URI`, `MONGODB_DB_NAME` | Vercel | MongoDB Atlas connection string & database (`sitescope`) |
-| `AUTH_SECRET`, `AUTH_URL` | Vercel | NextAuth JWT encryption & canonical public app URL (`https://review-ui-phi.vercel.app`) |
+| `AUTH_SECRET`, `AUTH_URL` | Vercel | NextAuth JWT encryption & canonical public app URL (`https://sitescope.runs-on.dev`) |
 | `NEXT_PUBLIC_FIREBASE_*` | Vercel | Firebase Web SDK config & server-side Firebase Google ID-token lookup |
 | `RENDER_WORKER_URL`, `RENDER_WORKER_SECRET` | Vercel & Render | Links Next.js to Render worker (`https://sitescope-audit-worker-xl4i.onrender.com`) & HMAC secret |
 | `BLOB_READ_WRITE_TOKEN` | Vercel | Vercel Blob screenshot & asset storage |
