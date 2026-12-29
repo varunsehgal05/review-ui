@@ -4483,6 +4483,95 @@ export async function runPlaywrightAudit(
       .catch(() => "");
     if (fallbackLink && !discoveredResumeUrl) discoveredResumeUrl = fallbackLink;
 
+    let customScenarioResults: CustomScenarioResult[] | undefined;
+    if (customScenarios && customScenarios.length > 0) {
+      await onStage?.(`Running ${customScenarios.length} custom test scenario(s)`);
+      customScenarioResults = [];
+      for (let sIdx = 0; sIdx < customScenarios.slice(0, 2).length; sIdx++) {
+        const sc = customScenarios[sIdx];
+        await page.goto(normalizedUrl, { waitUntil: "domcontentloaded", timeout: 10000 }).catch(() => {});
+        const stepResults: CustomScenarioResult["steps"] = [];
+        let scenarioPassed = true;
+        for (let stIdx = 0; stIdx < (sc.steps || []).slice(0, 5).length; stIdx++) {
+          const st = sc.steps[stIdx];
+          const t0 = Date.now();
+          let passed = false;
+          let detail = "";
+          try {
+            if (st.action === "navigate") {
+              const resolved = new URL(st.target, parsed.origin);
+              if (resolved.origin !== parsed.origin) {
+                throw new Error("Cross-origin navigate blocked for safety.");
+              }
+              await page.goto(resolved.toString(), {
+                waitUntil: "domcontentloaded",
+                timeout: 10000,
+              });
+              passed = true;
+              detail = `Navigated to ${resolved.pathname}`;
+            } else if (st.action === "click") {
+              const byRoleOrText = page
+                .locator(st.target)
+                .or(page.getByRole("button", { name: st.target }))
+                .or(page.getByRole("link", { name: st.target }))
+                .or(page.getByText(st.target, { exact: false }))
+                .first();
+              await byRoleOrText.click({ timeout: 3500 });
+              await page.waitForTimeout(450);
+              passed = true;
+              detail = `Clicked "${st.target}"`;
+            } else if (st.action === "fill") {
+              const field = page
+                .locator(st.target)
+                .or(page.getByPlaceholder(st.target))
+                .or(page.getByLabel(st.target))
+                .first();
+              await field.fill(st.value || "", { timeout: 3500 });
+              passed = true;
+              detail = `Filled "${st.target}"`;
+            } else if (st.action === "verify_text") {
+              const bodyTxt = await page.evaluate(
+                () => document.body?.innerText || ""
+              );
+              passed = bodyTxt.toLowerCase().includes(st.target.toLowerCase());
+              detail = passed
+                ? `Found expected text "${st.target}"`
+                : `Expected text "${st.target}" was not visible on page`;
+            }
+          } catch (stepErr) {
+            passed = false;
+            detail =
+              stepErr instanceof Error ? stepErr.message.slice(0, 140) : "Step failed";
+          }
+          if (!passed) scenarioPassed = false;
+          stepResults.push({
+            index: stIdx + 1,
+            action: st.action,
+            target: st.target,
+            ...(st.value ? { value: st.value } : {}),
+            passed,
+            detail,
+            durationMs: Math.max(1, Date.now() - t0),
+          });
+        }
+        const screenshotKey = `custom_scenario_${sIdx}`;
+        try {
+          images[screenshotKey] = await page.screenshot({
+            type: "jpeg",
+            quality: 74,
+          });
+        } catch {
+          // ignore screenshot error
+        }
+        customScenarioResults.push({
+          name: sc.name,
+          passed: scenarioPassed,
+          steps: stepResults,
+          screenshotKey,
+        });
+      }
+    }
+
     await desktopContext.close();
 
     // 3. Mobile 390x844 context (with realistic 4x CPU throttling probe + synced auth state)
@@ -4874,94 +4963,6 @@ export async function runPlaywrightAudit(
           };
         }
       }
-
-      let customScenarioResults: CustomScenarioResult[] | undefined;
-    if (customScenarios && customScenarios.length > 0) {
-      await onStage?.(`Running ${customScenarios.length} custom test scenario(s)`);
-      customScenarioResults = [];
-      for (let sIdx = 0; sIdx < customScenarios.slice(0, 2).length; sIdx++) {
-        const sc = customScenarios[sIdx];
-        const stepResults: CustomScenarioResult["steps"] = [];
-        let scenarioPassed = true;
-        for (let stIdx = 0; stIdx < (sc.steps || []).slice(0, 5).length; stIdx++) {
-          const st = sc.steps[stIdx];
-          const t0 = Date.now();
-          let passed = false;
-          let detail = "";
-          try {
-            if (st.action === "navigate") {
-              const resolved = new URL(st.target, parsed.origin);
-              if (resolved.origin !== parsed.origin) {
-                throw new Error("Cross-origin navigate blocked for safety.");
-              }
-              await page.goto(resolved.toString(), {
-                waitUntil: "domcontentloaded",
-                timeout: 10000,
-              });
-              passed = true;
-              detail = `Navigated to ${resolved.pathname}`;
-            } else if (st.action === "click") {
-              const byRoleOrText = page
-                .locator(st.target)
-                .or(page.getByRole("button", { name: st.target }))
-                .or(page.getByRole("link", { name: st.target }))
-                .or(page.getByText(st.target, { exact: false }))
-                .first();
-              await byRoleOrText.click({ timeout: 3500 });
-              await page.waitForTimeout(450);
-              passed = true;
-              detail = `Clicked "${st.target}"`;
-            } else if (st.action === "fill") {
-              const field = page
-                .locator(st.target)
-                .or(page.getByPlaceholder(st.target))
-                .or(page.getByLabel(st.target))
-                .first();
-              await field.fill(st.value || "", { timeout: 3500 });
-              passed = true;
-              detail = `Filled "${st.target}"`;
-            } else if (st.action === "verify_text") {
-              const bodyTxt = await page.evaluate(
-                () => document.body?.innerText || ""
-              );
-              passed = bodyTxt.toLowerCase().includes(st.target.toLowerCase());
-              detail = passed
-                ? `Found expected text "${st.target}"`
-                : `Expected text "${st.target}" was not visible on page`;
-            }
-          } catch (stepErr) {
-            passed = false;
-            detail =
-              stepErr instanceof Error ? stepErr.message.slice(0, 140) : "Step failed";
-          }
-          if (!passed) scenarioPassed = false;
-          stepResults.push({
-            index: stIdx + 1,
-            action: st.action,
-            target: st.target,
-            ...(st.value ? { value: st.value } : {}),
-            passed,
-            detail,
-            durationMs: Math.max(1, Date.now() - t0),
-          });
-        }
-        const screenshotKey = `custom_scenario_${sIdx}`;
-        try {
-          images[screenshotKey] = await page.screenshot({
-            type: "jpeg",
-            quality: 74,
-          });
-        } catch {
-          // ignore screenshot error
-        }
-        customScenarioResults.push({
-          name: sc.name,
-          passed: scenarioPassed,
-          steps: stepResults,
-          screenshotKey,
-        });
-      }
-    }
 
     const siteTitle =
       renderedSignals.h1 ||

@@ -3114,9 +3114,11 @@ export function ReportView({
                                       onClick={() => {
                                         const prompt = `Explain the root cause and step-by-step fix for Issue #${note.index} (${note.title}): ${note.recommendation}`;
                                         void handleAskWebAi(prompt);
-                                        document
-                                          .getElementById("agents")
-                                          ?.scrollIntoView({ behavior: "smooth", block: "end" });
+                                        if (showExpertSections) {
+                                          document
+                                            .getElementById("agents")
+                                            ?.scrollIntoView({ behavior: "smooth", block: "end" });
+                                        }
                                       }}
                                       className="no-print font-mono-meta text-[10.5px] text-[#394982] hover:underline cursor-pointer"
                                     >
@@ -3124,6 +3126,26 @@ export function ReportView({
                                     </button>
                                   </div>
                                   <p>{note.recommendation}</p>
+                                  {!showExpertSections &&
+                                    (aiBusy || aiAskError || aiAnswer) && (
+                                      <div className="mt-2 rounded-[10px] border border-[#cbd0de] bg-[#eef1f8] p-3 space-y-1.5 text-[12.5px]">
+                                        <div className="flex items-center justify-between gap-2 font-mono-meta text-[10px] uppercase text-[#394982]">
+                                          <span>AI Website Doctor</span>
+                                          {aiAnswer && <span>{aiAnswer.engine}</span>}
+                                        </div>
+                                        {aiBusy ? (
+                                          <p className="text-[#4a5572]">
+                                            Diagnosing root cause &amp; fix...
+                                          </p>
+                                        ) : aiAskError ? (
+                                          <p className="text-[#963c29]">{aiAskError}</p>
+                                        ) : aiAnswer ? (
+                                          <pre className="whitespace-pre-wrap font-sans text-[12.5px] leading-[1.55] text-[#141b33]">
+                                            {aiAnswer.answer}
+                                          </pre>
+                                        ) : null}
+                                      </div>
+                                    )}
                                 </div>
                               </div>
                             )}
