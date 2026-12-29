@@ -39,6 +39,7 @@ import { DEFAULT_USER_SETTINGS } from "@/lib/settings-defaults";
 import { signUserWebhookPayload } from "@/lib/user-webhooks";
 import { generateReportFromAudit } from "@/lib/llm-critic";
 import { evaluateMonitorRegression } from "@/lib/monitor-alerts";
+import { sanitizeCustomScenarios } from "@/lib/scenarios";
 import {
   buildAccessibilityScorecard,
   buildLcpAdvisor,
@@ -1313,5 +1314,29 @@ describe("Point-to-point button, pin & funnel helpers", () => {
     expect(res.lcpDeltaMs).toBe(1800);
     expect(res.axeDelta).toBe(3);
     expect(res.reasons.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("validates custom test scenarios and blocks cross-origin navigation", () => {
+    const cleaned = sanitizeCustomScenarios(
+      [
+        {
+          name: "Pricing smoke check",
+          steps: [
+            { action: "click", target: "Pricing" },
+            { action: "navigate", target: "/pricing" },
+            { action: "navigate", target: "https://evil.example/steal" },
+            { action: "navigate", target: "javascript:alert(1)" },
+            { action: "verify_text", target: "Monthly" },
+          ],
+        },
+      ],
+      "https://example.com"
+    );
+    expect(cleaned.length).toBe(1);
+    expect(cleaned[0].steps.map((s) => `${s.action}:${s.target}`)).toEqual([
+      "click:Pricing",
+      "navigate:/pricing",
+      "verify_text:Monthly",
+    ]);
   });
 });

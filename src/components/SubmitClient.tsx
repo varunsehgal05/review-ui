@@ -9,6 +9,7 @@ import { BrandMark } from "@/components/BrandMark";
 import { useSitePreferences } from "@/components/SitePreferencesProvider";
 import { ButtonSpinner } from "@/components/Spinner";
 import { explainAuditFailure } from "@/lib/error-explainer";
+import { SCENARIO_PRESETS } from "@/lib/scenarios";
 import {
   signInWithFirebaseGoogle,
   signOutFirebaseClient,
@@ -18,6 +19,7 @@ import type {
   AuditAuthConfig,
   AuditProjectRecord,
   BatchAuditRecord,
+  CustomTestStepInput,
   ReportData,
   ReviewLevel,
   ReviewRequestRecord,
@@ -199,6 +201,14 @@ export function SubmitClient({
   const [resumeUploading, setResumeUploading] = useState(false);
   const [resumeUploadError, setResumeUploadError] = useState<string | null>(null);
   const [resumeDragOver, setResumeDragOver] = useState(false);
+
+  // Optional Custom Test Scenarios (executed by Playwright inside the same browser session)
+  const [useCustomScenarios, setUseCustomScenarios] = useState(false);
+  const [scenarioName, setScenarioName] = useState("Primary Flow Check");
+  const [scenarioSteps, setScenarioSteps] = useState<CustomTestStepInput[]>([
+    { action: "click", target: "a, button" },
+    { action: "verify_text", target: "" },
+  ]);
 
   const { settings: savedSettings } = useSitePreferences();
   const [appliedSavedDefaults, setAppliedSavedDefaults] = useState(false);
@@ -841,6 +851,16 @@ export function SubmitClient({
           ...(useResumeBenchmark && resumeTextInput.trim() ? { resumeText: resumeTextInput.trim() } : {}),
           ...(jobDescriptionInput.trim() ? { jobDescription: jobDescriptionInput.trim() } : {}),
           ...(authConfig ? { authConfig } : {}),
+          ...(useCustomScenarios
+            ? {
+                customScenarios: [
+                  {
+                    name: scenarioName.trim() || "Custom Scenario",
+                    steps: scenarioSteps.filter((st) => st.target.trim().length > 0),
+                  },
+                ].filter((sc) => sc.steps.length > 0),
+              }
+            : {}),
         }),
       });
       const data = (await res.json()) as {
@@ -3184,6 +3204,158 @@ jobs:
                             className="w-full rounded-[8px] border border-[#cbd0de] bg-[#fffefa] px-3 py-2 text-[13px]"
                           />
                         </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Optional Custom Test Scenarios */}
+                  <div className="rounded-[12px] border border-[#cbd0de] bg-[#faf9f4] p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-eyebrow text-[#394982]">
+                          CUSTOM TEST SCENARIOS (OPTIONAL · UP TO 5 STEPS)
+                        </span>
+                        <p className="text-[12px] text-[#4a5572]">
+                          Define click, fill, navigate, or text assertions for Chromium to verify end-to-end.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        aria-expanded={useCustomScenarios}
+                        onClick={() => setUseCustomScenarios((v) => !v)}
+                        className={`rounded-full px-3.5 py-1.5 text-[12px] font-medium border cursor-pointer transition-colors ${
+                          useCustomScenarios
+                            ? "bg-[#141b33] text-[#f5d565] border-[#141b33]"
+                            : "bg-[#fffefa] text-[#141b33] border-[#cbd0de] hover:bg-[#eef1f8]"
+                        }`}
+                      >
+                        {useCustomScenarios ? "Scenario active ✓" : "+ Add test steps"}
+                      </button>
+                    </div>
+
+                    {useCustomScenarios && (
+                      <div className="space-y-3 pt-2 border-t border-[#e5e8f1]">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono-meta text-[10px] uppercase text-[#4a5572]">
+                            Presets:
+                          </span>
+                          {SCENARIO_PRESETS.map((preset) => (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              onClick={() => {
+                                setScenarioName(preset.scenario.name);
+                                setScenarioSteps(preset.scenario.steps);
+                              }}
+                              className="rounded-full border border-[#cbd0de] bg-[#fffefa] px-3 py-1 font-mono-meta text-[11px] text-[#394982] hover:bg-[#eef1f8] cursor-pointer"
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        <input
+                          type="text"
+                          value={scenarioName}
+                          onChange={(e) => setScenarioName(e.target.value)}
+                          placeholder="Scenario title (e.g. Pricing & Sign-up Flow)"
+                          className="w-full rounded-[8px] border border-[#cbd0de] bg-[#fffefa] px-3 py-2 text-[13px]"
+                        />
+
+                        <div className="space-y-2">
+                          {scenarioSteps.map((st, stIdx) => (
+                            <div
+                              key={stIdx}
+                              className="flex flex-wrap sm:flex-nowrap items-center gap-2"
+                            >
+                              <select
+                                aria-label={`Step ${stIdx + 1} action`}
+                                value={st.action}
+                                onChange={(e) => {
+                                  const nextAction = e.target.value as CustomTestStepInput["action"];
+                                  setScenarioSteps((prev) =>
+                                    prev.map((item, idx) =>
+                                      idx === stIdx ? { ...item, action: nextAction } : item
+                                    )
+                                  );
+                                }}
+                                className="rounded-[8px] border border-[#cbd0de] bg-[#fffefa] px-2.5 py-1.5 text-[12px] text-[#141b33]"
+                              >
+                                <option value="click">Click</option>
+                                <option value="fill">Fill input</option>
+                                <option value="verify_text">Verify text</option>
+                                <option value="navigate">Navigate path</option>
+                              </select>
+
+                              <input
+                                type="text"
+                                value={st.target}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setScenarioSteps((prev) =>
+                                    prev.map((item, idx) =>
+                                      idx === stIdx ? { ...item, target: val } : item
+                                    )
+                                  );
+                                }}
+                                placeholder={
+                                  st.action === "verify_text"
+                                    ? "Expected visible text..."
+                                    : st.action === "navigate"
+                                      ? "/pricing"
+                                      : "Button text, label, or CSS selector..."
+                                }
+                                className="flex-1 min-w-[140px] rounded-[8px] border border-[#cbd0de] bg-[#fffefa] px-3 py-1.5 text-[12.5px]"
+                              />
+
+                              {st.action === "fill" && (
+                                <input
+                                  type="text"
+                                  value={st.value || ""}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setScenarioSteps((prev) =>
+                                      prev.map((item, idx) =>
+                                        idx === stIdx ? { ...item, value: val } : item
+                                      )
+                                    );
+                                  }}
+                                  placeholder="Value to type..."
+                                  className="w-36 rounded-[8px] border border-[#cbd0de] bg-[#fffefa] px-2.5 py-1.5 text-[12.5px]"
+                                />
+                              )}
+
+                              {scenarioSteps.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setScenarioSteps((prev) =>
+                                      prev.filter((_, idx) => idx !== stIdx)
+                                    )
+                                  }
+                                  className="rounded-full border border-[#e6beb7] px-2 py-1 font-mono-meta text-[10px] text-[#963c29] hover:bg-[#fce8e6] cursor-pointer"
+                                >
+                                  ✕
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+
+                        {scenarioSteps.length < 5 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setScenarioSteps((prev) => [
+                                ...prev,
+                                { action: "verify_text", target: "" },
+                              ])
+                            }
+                            className="font-mono-meta text-[11px] text-[#394982] hover:underline cursor-pointer"
+                          >
+                            + Add another step ({scenarioSteps.length}/5)
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>

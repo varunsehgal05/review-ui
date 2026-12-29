@@ -4,6 +4,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import type { Browser, Page } from "playwright-core";
 import AxeBuilder from "@axe-core/playwright";
+import type { CustomScenarioResult, CustomTestScenarioInput } from "@/types/review";
 import type { RawLcpDetail, RawSecurityProbe } from "@/lib/technical-audits";
 import {
   extractResumeTextFromPdfBytes,
@@ -140,6 +141,7 @@ export interface AuditArtifacts {
   resumeArtifacts?: ResumeArtifacts;
   lcpDetail?: RawLcpDetail;
   securityProbe?: RawSecurityProbe;
+  customScenarioResults?: CustomScenarioResult[];
 }
 
 async function performFormLogin(
@@ -790,7 +792,8 @@ export async function runPlaywrightAudit(
   onPreview?: (heroJpeg: Buffer) => Promise<void>,
   authConfig?: AuditAuthConfig,
   auditDepth: "standard" | "full" = "full",
-  resumeInput?: { resumeUrl?: string; resumeText?: string }
+  resumeInput?: { resumeUrl?: string; resumeText?: string },
+  customScenarios?: CustomTestScenarioInput[]
 ): Promise<AuditArtifacts> {
   const normalizedUrl = validateTargetUrl(rawUrl);
   const parsed = new URL(normalizedUrl);
@@ -4872,7 +4875,95 @@ export async function runPlaywrightAudit(
         }
       }
 
-      const siteTitle =
+      let customScenarioResults: CustomScenarioResult[] | undefined;
+    if (customScenarios && customScenarios.length > 0) {
+      await onStage?.(`Running ${customScenarios.length} custom test scenario(s)`);
+      customScenarioResults = [];
+      for (let sIdx = 0; sIdx < customScenarios.slice(0, 2).length; sIdx++) {
+        const sc = customScenarios[sIdx];
+        const stepResults: CustomScenarioResult["steps"] = [];
+        let scenarioPassed = true;
+        for (let stIdx = 0; stIdx < (sc.steps || []).slice(0, 5).length; stIdx++) {
+          const st = sc.steps[stIdx];
+          const t0 = Date.now();
+          let passed = false;
+          let detail = "";
+          try {
+            if (st.action === "navigate") {
+              const resolved = new URL(st.target, parsed.origin);
+              if (resolved.origin !== parsed.origin) {
+                throw new Error("Cross-origin navigate blocked for safety.");
+              }
+              await page.goto(resolved.toString(), {
+                waitUntil: "domcontentloaded",
+                timeout: 10000,
+              });
+              passed = true;
+              detail = `Navigated to ${resolved.pathname}`;
+            } else if (st.action === "click") {
+              const byRoleOrText = page
+                .locator(st.target)
+                .or(page.getByRole("button", { name: st.target }))
+                .or(page.getByRole("link", { name: st.target }))
+                .or(page.getByText(st.target, { exact: false }))
+                .first();
+              await byRoleOrText.click({ timeout: 3500 });
+              await page.waitForTimeout(450);
+              passed = true;
+              detail = `Clicked "${st.target}"`;
+            } else if (st.action === "fill") {
+              const field = page
+                .locator(st.target)
+                .or(page.getByPlaceholder(st.target))
+                .or(page.getByLabel(st.target))
+                .first();
+              await field.fill(st.value || "", { timeout: 3500 });
+              passed = true;
+              detail = `Filled "${st.target}"`;
+            } else if (st.action === "verify_text") {
+              const bodyTxt = await page.evaluate(
+                () => document.body?.innerText || ""
+              );
+              passed = bodyTxt.toLowerCase().includes(st.target.toLowerCase());
+              detail = passed
+                ? `Found expected text "${st.target}"`
+                : `Expected text "${st.target}" was not visible on page`;
+            }
+          } catch (stepErr) {
+            passed = false;
+            detail =
+              stepErr instanceof Error ? stepErr.message.slice(0, 140) : "Step failed";
+          }
+          if (!passed) scenarioPassed = false;
+          stepResults.push({
+            index: stIdx + 1,
+            action: st.action,
+            target: st.target,
+            ...(st.value ? { value: st.value } : {}),
+            passed,
+            detail,
+            durationMs: Math.max(1, Date.now() - t0),
+          });
+        }
+        const screenshotKey = `custom_scenario_${sIdx}`;
+        try {
+          images[screenshotKey] = await page.screenshot({
+            type: "jpeg",
+            quality: 74,
+          });
+        } catch {
+          // ignore screenshot error
+        }
+        customScenarioResults.push({
+          name: sc.name,
+          passed: scenarioPassed,
+          steps: stepResults,
+          screenshotKey,
+        });
+      }
+    }
+
+    const siteTitle =
       renderedSignals.h1 ||
       renderedSignals.title.split(/[|\-–—]/)[0]?.trim() ||
       host;
@@ -4941,6 +5032,7 @@ export async function runPlaywrightAudit(
         mixedContentUrls: extraAudit.mixedContentUrls || [],
         thirdPartyHosts: extraAudit.thirdPartyHosts || [],
       },
+      ...(customScenarioResults ? { customScenarioResults } : {}),
     };
   } finally {
     await browser.close();

@@ -2,6 +2,7 @@ import type {
   AuditAuthConfig,
   BullMqControlCenterSnapshot,
   BullMqJobItem,
+  CustomTestScenarioInput,
   RedisMemoryMetrics,
   ReviewRequestRecord,
   SiteCategory,
@@ -29,6 +30,7 @@ export interface AuditJobPayload {
     resumeUrl?: string;
     resumeText?: string;
   };
+  customScenarios?: CustomTestScenarioInput[];
 }
 
 export interface DistributedQueueStats {

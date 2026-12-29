@@ -20,14 +20,34 @@ function buildGroundedReportContext(report: ReportData): string {
   const scores = report.diagnostics.scores;
   const vitals = report.diagnostics.webVitals;
   const aiDisc = report.diagnostics.aiDiscovery;
+  const sec = report.diagnostics.securityAudit;
+  const lcp = report.diagnostics.lcpAnalysis;
+  const a11y = report.diagnostics.a11yScorecard;
+  const atoz = report.diagnostics.aToZAudit;
+  const customScenarios = report.diagnostics.customScenarioResults;
   return [
     `Site: ${report.siteTitle} (${report.targetUrl}) · Category: ${report.siteCategory} · Level: ${report.reviewLevel || "intermediate"} · Role: ${report.targetRole}`,
     `Thesis: ${report.hero.lead}`,
     `Summary: ${report.hero.intro}`,
     `Scores: Grade ${scores?.grade ?? "B"}, Desktop ${scores?.desktopScore ?? "?"}/10, Mobile ${scores?.mobileScore ?? "?"}/10, Loaded AI ${scores?.aiScore ?? report.agents.modes.rendered.score}/9, Initial HTML AI ${report.agents.modes.raw.score}/9`,
     vitals ? `Web Vitals: TTFB ${vitals.ttfbMs}ms, FCP ${vitals.fcpMs}ms, LCP ${vitals.lcpMs}ms, CLS ${vitals.cls}` : "",
+    lcp
+      ? `LCP Root Cause: verdict=${lcp.verdict}, element=${lcp.elementTag || "unknown"}, src=${lcp.elementSrc || "n/a"}, blockingHeadTags=${lcp.renderBlockingCount}, reasons=${lcp.reasons.join("; ")}`
+      : "",
+    sec
+      ? `Security & Privacy Hygiene: grade=${sec.grade} (${sec.score}/100), https=${sec.httpsEnabled}, mixedContent=${sec.mixedContentCount}, missing/warnHeaders=${sec.checks.filter((c) => c.status !== "pass").map((c) => `${c.label}:${c.status}`).join(", ") || "none"}`
+      : "",
+    a11y
+      ? `Accessibility Scorecard: grade=${a11y.grade} (${a11y.score}/100), missingAlt=${a11y.missingAltImages}, unlabeledUI=${a11y.unlabeledButtonsCount}, smallTaps=${a11y.smallTapTargetCount}`
+      : "",
     aiDisc
       ? `Web AI Readiness: score=${aiDisc.webAiScore ?? "n/a"}/100, llms.txt=${aiDisc.hasLlmsTxt}, robots.txt=${aiDisc.hasRobotsTxt}, blockedBots=${(aiDisc.blockedAiBots ?? []).join(",") || "none"}, sitemap=${aiDisc.hasSitemapXml}, JSON-LD=${aiDisc.jsonLdTypes.join(",") || "none"}, semanticTextRatio=${aiDisc.semanticTextRatioPct ?? "?"}%, clickableDivs=${aiDisc.clickableDivCount ?? 0}`
+      : "",
+    atoz
+      ? `A-Z Interactive Audit: ${atoz.workingCount}/${atoz.testedCount} responsive, ${atoz.noOpCount} no-op, ${atoz.errorCount} error(s)`
+      : "",
+    customScenarios && customScenarios.length > 0
+      ? `Custom Scenarios: ${customScenarios.map((sc) => `${sc.name} (${sc.passed ? "PASSED" : "FAILED"})`).join(", ")}`
       : "",
     `Axe-core findings (${report.diagnostics.axeDesktopViolations} desktop, ${report.diagnostics.axeMobileViolations} mobile): ${report.diagnostics.axeSummary.map((a) => `${a.id} (${a.impact}, ${a.nodes} nodes): ${a.description}`).join(" | ") || "None"}`,
     `Design Notes:`,
@@ -63,6 +83,15 @@ function buildDeterministicFallback(report: ReportData, question: string): strin
     return top
       ? `Top accessibility finding is "${top.id}" (${top.impact}, ${top.nodes} node(s)): ${top.description}. Mobile tap targets under 44px: ${report.diagnostics.mobileMetrics?.smallTapTargetCount ?? 0}.`
       : `Desktop axe issues: ${report.diagnostics.axeDesktopViolations}, Mobile axe issues: ${report.diagnostics.axeMobileViolations}. Note 03 recommendation: ${report.review.notes[2]?.recommendation || "Verify keyboard focus and 44px touch targets."}`;
+  }
+  if (/security|csp|hsts|header|cookie/i.test(q) && report.diagnostics.securityAudit) {
+    const sec = report.diagnostics.securityAudit;
+    const missing = sec.checks.filter((c) => c.status !== "pass").map((c) => c.label);
+    return `Security Hygiene Grade: ${sec.grade} (${sec.score}/100). Missing/warning headers: ${missing.join(", ") || "None"}.\n\nRecommended Next.js config snippet:\n${sec.suggestedNextConfig}`;
+  }
+  if (/lcp|slow|speed|performance/i.test(q) && report.diagnostics.lcpAnalysis) {
+    const lcp = report.diagnostics.lcpAnalysis;
+    return `LCP is ${(lcp.lcpMs / 1000).toFixed(2)}s (${lcp.verdict}). Reasons: ${lcp.reasons.join("; ") || "Optimal"}. Top fixes: ${lcp.recommendations.slice(0, 3).join("; ")}.`;
   }
   const topNotes = report.review.notes
     .slice(0, 3)

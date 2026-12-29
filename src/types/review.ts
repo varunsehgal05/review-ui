@@ -749,6 +749,7 @@ export interface ReportData {
     lcpAnalysis?: LcpAdvisorResult;
     a11yScorecard?: AccessibilityScorecard;
     benchmarking?: CategoryBenchmarkSummary;
+    customScenarioResults?: CustomScenarioResult[];
     iframeBlocked?: boolean;
     iframeBlockReason?: string;
     authenticatedVisit?: boolean;
@@ -835,6 +836,7 @@ export interface ReviewRequestRecord {
   completionEmailSentAt?: string;
   resumeUrl?: string;
   authenticatedVisit?: boolean;
+  customScenarios?: CustomTestScenarioInput[];
   targetRole: string;
   focusQuestion: string;
   status: ReviewStatus;
@@ -953,6 +955,35 @@ export interface UserWebhookRecord {
   lastError?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CustomTestStepInput {
+  action: "click" | "fill" | "verify_text" | "navigate";
+  target: string;
+  value?: string;
+}
+
+export interface CustomTestScenarioInput {
+  name: string;
+  steps: CustomTestStepInput[];
+}
+
+export interface CustomScenarioStepResult {
+  index: number;
+  action: CustomTestStepInput["action"];
+  target: string;
+  value?: string;
+  passed: boolean;
+  detail: string;
+  durationMs: number;
+}
+
+export interface CustomScenarioResult {
+  name: string;
+  passed: boolean;
+  steps: CustomScenarioStepResult[];
+  screenshotKey?: string;
+  screenshot?: string;
 }
 
 export interface SecurityHeaderCheck {

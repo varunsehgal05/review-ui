@@ -33,6 +33,7 @@ import {
   MAX_CONCURRENT_AUDITS_PER_USER,
 } from "@/lib/queue";
 import { getWorkerWsUrl } from "@/lib/worker-auth";
+import { sanitizeCustomScenarios } from "@/lib/scenarios";
 import type {
   AuditAuthConfig,
   ReviewLevel,
@@ -106,6 +107,7 @@ export async function POST(request: Request) {
       resumeText?: string;
       jobDescription?: string;
       authConfig?: AuditAuthConfig;
+      customScenarios?: unknown;
     };
     if (hasDangerousObjectKey(body)) {
       return NextResponse.json({ error: "Invalid request payload." }, { status: 400 });
@@ -175,9 +177,20 @@ export async function POST(request: Request) {
     }
     const targetRole = (body.targetRole || "").trim().slice(0, 80);
     const focusQuestion = (body.focusQuestion || "").trim().slice(0, 500);
+    const customScenarios = sanitizeCustomScenarios(
+      body.customScenarios,
+      normalizedUrl
+    );
     const modCheck = checkSafeFields([
       { label: "target role", value: targetRole },
       { label: "focus question", value: focusQuestion },
+      ...customScenarios.flatMap((sc) => [
+        { label: "scenario name", value: sc.name },
+        ...sc.steps.map((st) => ({
+          label: "scenario step",
+          value: `${st.target} ${st.value || ""}`,
+        })),
+      ]),
     ]);
     if (!modCheck.safe) {
       return NextResponse.json({ error: modCheck.reason }, { status: 400 });
@@ -290,6 +303,7 @@ export async function POST(request: Request) {
       ...(body.projectId?.trim() ? { projectId: body.projectId.trim().slice(0, 64) } : {}),
       resumeUrl,
       authenticatedVisit: Boolean(sanitizedAuth),
+      ...(customScenarios.length > 0 ? { customScenarios } : {}),
       targetRole: targetRole || "General visitor",
       focusQuestion,
       status: "New",

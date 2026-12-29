@@ -50,6 +50,9 @@ async function tryRenderWorkerAudit(
         focusQuestion: record.focusQuestion,
         auditDepth: record.auditDepth ?? "full",
         ...(authConfig ? { authConfig } : {}),
+        ...(record.customScenarios && record.customScenarios.length > 0
+          ? { customScenarios: record.customScenarios }
+          : {}),
         ...(resumeInput?.resumeUrl || resumeInput?.resumeText ? { resumeInput } : {}),
       }),
       signal: AbortSignal.timeout(210000),
@@ -160,6 +163,9 @@ export async function dispatchAsyncWorkerAudit(
       ...(resumeInput?.jobDescription ? { jobDescription: resumeInput.jobDescription } : {}),
     },
     ...(authConfig ? { authConfig } : {}),
+    ...(record.customScenarios && record.customScenarios.length > 0
+      ? { customScenarios: record.customScenarios }
+      : {}),
     ...(resumeInput?.resumeUrl || resumeInput?.resumeText
       ? {
           resumeInput: {
@@ -602,7 +608,8 @@ export async function runReviewPipeline(
         },
         authConfig,
         record.auditDepth ?? "full",
-        resumeInput
+        resumeInput,
+        record.customScenarios
       );
     }
 

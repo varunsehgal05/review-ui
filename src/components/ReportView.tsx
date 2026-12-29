@@ -270,6 +270,34 @@ function buildMarkdownReport(report: ReportData): string {
   return lines.join("\n");
 }
 
+function buildClientBriefMarkdown(report: ReportData): string {
+  const scores = report.diagnostics.scores;
+  const sec = report.diagnostics.securityAudit;
+  const a11y = report.diagnostics.a11yScorecard;
+  return [
+    `# Client Executive Audit Brief — ${report.siteTitle}`,
+    ``,
+    `- **Audited URL:** ${report.targetUrl}`,
+    `- **Overall Grade:** ${scores?.grade ?? "B"}`,
+    `- **Desktop UX:** ${scores?.desktopScore ?? "—"}/10 · **Mobile UX:** ${scores?.mobileScore ?? "—"}/10 · **AI Readiness:** ${scores?.aiScore ?? report.agents.modes.rendered.score}/9`,
+    ...(a11y ? [`- **Accessibility Scorecard:** ${a11y.score}/100 (Grade ${a11y.grade})`] : []),
+    ...(sec ? [`- **Security Hygiene:** ${sec.score}/100 (Grade ${sec.grade})`] : []),
+    ``,
+    `## Executive Summary`,
+    report.hero.lead,
+    ``,
+    report.hero.intro,
+    ``,
+    `## Priority Action Plan`,
+    ...report.plan.tasks.map((t, i) => `${i + 1}. **${t.label}** — ${t.tag}`),
+    ``,
+    `## Key UX & Conversion Findings`,
+    ...report.review.notes
+      .slice(0, 5)
+      .map((n) => `- **${n.title}:** ${n.recommendation}`),
+  ].join("\n");
+}
+
 interface ArrivalAssessment {
   status: "good" | "needs_work" | "bad";
   badge: string;
@@ -1166,6 +1194,19 @@ export function ReportView({
                     className="block w-full text-left px-4 py-2 text-[#141b33] hover:bg-[#eef1f8] cursor-pointer whitespace-nowrap"
                   >
                     Download Markdown (.md)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadFile(
+                        `${report.slug}-executive-brief.md`,
+                        buildClientBriefMarkdown(report),
+                        "text/markdown"
+                      )
+                    }
+                    className="block w-full text-left px-4 py-2 text-[#141b33] hover:bg-[#eef1f8] cursor-pointer whitespace-nowrap"
+                  >
+                    Client Executive Brief (.md)
                   </button>
                   <button
                     type="button"
@@ -3063,11 +3104,26 @@ export function ReportView({
                             {currentTab === "summary" && (
                               <div className="space-y-3">
                                 <p className="text-[#4a5572]">{note.body}</p>
-                                <div className="rounded-[10px] border border-[#dce1ee] bg-[#fffefa] px-3.5 py-2.5 text-[#141b33] text-[13.5px]">
-                                  <span className="font-mono-meta text-[10px] uppercase tracking-wider text-[#394982] font-semibold block mb-0.5">
-                                    Actionable Fix
-                                  </span>
-                                  {note.recommendation}
+                                <div className="rounded-[10px] border border-[#dce1ee] bg-[#fffefa] px-3.5 py-2.5 text-[#141b33] text-[13.5px] space-y-2">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span className="font-mono-meta text-[10px] uppercase tracking-wider text-[#394982] font-semibold">
+                                      Actionable Fix
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const prompt = `Explain the root cause and step-by-step fix for Issue #${note.index} (${note.title}): ${note.recommendation}`;
+                                        void handleAskWebAi(prompt);
+                                        document
+                                          .getElementById("agents")
+                                          ?.scrollIntoView({ behavior: "smooth", block: "end" });
+                                      }}
+                                      className="no-print font-mono-meta text-[10.5px] text-[#394982] hover:underline cursor-pointer"
+                                    >
+                                      Ask AI Doctor ↗
+                                    </button>
+                                  </div>
+                                  <p>{note.recommendation}</p>
                                 </div>
                               </div>
                             )}
@@ -4659,6 +4715,173 @@ export function ReportView({
                     )}
                   </div>
                 )}
+
+                {/* Custom User Test Scenarios Execution Trace */}
+                {report.diagnostics.customScenarioResults &&
+                  report.diagnostics.customScenarioResults.length > 0 && (
+                    <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-5 space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="font-eyebrow text-[#394982]">
+                            CUSTOM TEST SCENARIOS · END-TO-END ASSERTIONS
+                          </div>
+                          <div className="text-[14px] text-[#4a5572]">
+                            User-defined interaction steps executed in Playwright Chromium
+                          </div>
+                        </div>
+                        <span className="font-mono-meta text-[11px] text-[#394982]">
+                          {report.diagnostics.customScenarioResults.filter((s) => s.passed).length}/
+                          {report.diagnostics.customScenarioResults.length} passed
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {report.diagnostics.customScenarioResults.map((sc, sIdx) => (
+                          <div
+                            key={sIdx}
+                            className="rounded-[12px] border border-[#d4d8e4] bg-[#faf9f4] p-4 space-y-3"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[14px] font-semibold text-[#141b33]">
+                                {sc.name}
+                              </span>
+                              <span
+                                className={`rounded-full px-2.5 py-0.5 font-mono-meta text-[10px] font-semibold ${
+                                  sc.passed
+                                    ? "bg-[#e3f2ec] text-[#245c4b]"
+                                    : "bg-[#fce8e6] text-[#963c29]"
+                                }`}
+                              >
+                                {sc.passed ? "PASSED ✓" : "FAILED ✕"}
+                              </span>
+                            </div>
+
+                            <div className="space-y-1.5 text-[12px]">
+                              {sc.steps.map((st) => (
+                                <div
+                                  key={st.index}
+                                  className="rounded-[8px] border border-[#e5e8f1] bg-[#fffefa] px-3 py-2 flex items-start justify-between gap-2"
+                                >
+                                  <div className="min-w-0">
+                                    <span className="font-mono-meta text-[10px] uppercase text-[#394982]">
+                                      {st.index}. {st.action} · {st.target}
+                                    </span>
+                                    <p className="text-[#4a5572] break-words">{st.detail}</p>
+                                  </div>
+                                  <span
+                                    className={`shrink-0 font-mono-meta text-[10px] ${
+                                      st.passed ? "text-[#245c4b]" : "text-[#963c29]"
+                                    }`}
+                                  >
+                                    {st.passed ? "PASS" : "FAIL"} · {st.durationMs}ms
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+
+                            {sc.screenshot && (
+                              <div className="rounded-[8px] border border-[#d4d8e4] overflow-hidden bg-[#141b33]">
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  src={sc.screenshot}
+                                  alt={`Custom scenario: ${sc.name}`}
+                                  className="w-full h-36 object-cover object-top"
+                                />
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                {/* Website Structure & Discovered Route Map */}
+                {((aToZAudit.subPagesAudited && aToZAudit.subPagesAudited.length > 0) ||
+                  (report.diagnostics.journeyPages && report.diagnostics.journeyPages.length > 0)) && (() => {
+                  const subPages = aToZAudit.subPagesAudited || [];
+                  const discoveredRoutes = Array.from(
+                    new Set([
+                      "/",
+                      ...(report.diagnostics.journeyPages || []).map((u) => {
+                        try {
+                          return new URL(u).pathname || "/";
+                        } catch {
+                          return u;
+                        }
+                      }),
+                      ...subPages.map((s) => s.path || "/"),
+                    ])
+                  ).slice(0, 12);
+                  const deadOrBrokenCount = subPages.filter(
+                    (s) => s.status >= 400 || s.buttonsCount === 0 || s.brokenAnchors > 0
+                  ).length;
+
+                  return (
+                    <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="font-eyebrow text-[#394982]">
+                            WEBSITE STRUCTURE EXPLORER · ROUTE &amp; DEAD-END MAP
+                          </div>
+                          <div className="text-[14px] text-[#4a5572]">
+                            Discovered {discoveredRoutes.length} internal route(s) from root navigation &amp; A–Z crawl
+                          </div>
+                        </div>
+                        <span
+                          className={`rounded-full px-3 py-1 font-mono-meta text-[11px] font-semibold ${
+                            deadOrBrokenCount > 0
+                              ? "bg-[#fef4d6] text-[#8a5612]"
+                              : "bg-[#e3f2ec] text-[#245c4b]"
+                          }`}
+                        >
+                          {deadOrBrokenCount > 0
+                            ? `${deadOrBrokenCount} weak/orphan route(s)`
+                            : "All discovered routes connected ✓"}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-[12px]">
+                        {discoveredRoutes.map((routePath) => {
+                          const detail = subPages.find((s) => (s.path || "/") === routePath);
+                          const isWeak = Boolean(
+                            detail && (detail.status >= 400 || detail.buttonsCount === 0 || detail.brokenAnchors > 0)
+                          );
+                          return (
+                            <div
+                              key={routePath}
+                              className={`rounded-[10px] border px-3 py-2.5 space-y-1 ${
+                                isWeak
+                                  ? "border-[#f0d890] bg-[#fdf9ea]"
+                                  : "border-[#e5e8f1] bg-[#faf9f4]"
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-mono-meta text-[11.5px] font-semibold text-[#141b33] truncate">
+                                  {routePath === "/" ? "/ (Root Entry)" : routePath}
+                                </span>
+                                <span
+                                  className={`rounded-full px-2 py-0.5 font-mono-meta text-[9.5px] ${
+                                    isWeak
+                                      ? "bg-[#fce8e6] text-[#963c29]"
+                                      : "bg-[#e3f2ec] text-[#245c4b]"
+                                  }`}
+                                >
+                                  {detail ? `HTTP ${detail.status || 200}` : "LINKED"}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-[#4a5572] truncate">
+                                {detail
+                                  ? detail.emptyStateIssue ||
+                                    `${detail.buttonsCount} controls · H1: ${detail.h1 || "detected"}`
+                                  : "Reachable via main navigation"}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-start">
                   {aToZAudit.items

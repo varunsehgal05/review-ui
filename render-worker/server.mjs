@@ -1108,6 +1108,7 @@ async function runHeadlessAudit({
   auditDepth = "full",
   authConfig,
   resumeInput,
+  customScenarios,
   onStage,
 }) {
   const { normalizedUrl } = await assertPublicResolvedHost(url);
@@ -4909,6 +4910,94 @@ async function runHeadlessAudit({
       }
     }
 
+    let customScenarioResults;
+    if (Array.isArray(customScenarios) && customScenarios.length > 0) {
+      await onStage?.(`Running ${customScenarios.length} custom test scenario(s)`);
+      customScenarioResults = [];
+      for (let sIdx = 0; sIdx < customScenarios.slice(0, 2).length; sIdx++) {
+        const sc = customScenarios[sIdx];
+        if (!sc || !sc.name || !Array.isArray(sc.steps)) continue;
+        const stepResults = [];
+        let scenarioPassed = true;
+        for (let stIdx = 0; stIdx < sc.steps.slice(0, 5).length; stIdx++) {
+          const st = sc.steps[stIdx];
+          const t0 = Date.now();
+          let passed = false;
+          let detail = "";
+          try {
+            if (st.action === "navigate") {
+              const resolved = new URL(String(st.target || ""), parsed.origin);
+              if (resolved.origin !== parsed.origin) {
+                throw new Error("Cross-origin navigate blocked for safety.");
+              }
+              await page.goto(resolved.toString(), {
+                waitUntil: "domcontentloaded",
+                timeout: 10000,
+              });
+              passed = true;
+              detail = `Navigated to ${resolved.pathname}`;
+            } else if (st.action === "click") {
+              const tgt = String(st.target || "");
+              const loc = page
+                .locator(tgt)
+                .or(page.getByRole("button", { name: tgt }))
+                .or(page.getByRole("link", { name: tgt }))
+                .or(page.getByText(tgt, { exact: false }))
+                .first();
+              await loc.click({ timeout: 3500 });
+              await page.waitForTimeout(450);
+              passed = true;
+              detail = `Clicked "${tgt}"`;
+            } else if (st.action === "fill") {
+              const tgt = String(st.target || "");
+              const field = page
+                .locator(tgt)
+                .or(page.getByPlaceholder(tgt))
+                .or(page.getByLabel(tgt))
+                .first();
+              await field.fill(String(st.value || ""), { timeout: 3500 });
+              passed = true;
+              detail = `Filled "${tgt}"`;
+            } else if (st.action === "verify_text") {
+              const tgt = String(st.target || "");
+              const bodyTxt = await page.evaluate(() => document.body?.innerText || "");
+              passed = bodyTxt.toLowerCase().includes(tgt.toLowerCase());
+              detail = passed
+                ? `Found expected text "${tgt}"`
+                : `Expected text "${tgt}" was not visible on page`;
+            }
+          } catch (stepErr) {
+            passed = false;
+            detail =
+              stepErr instanceof Error ? stepErr.message.slice(0, 140) : "Step failed";
+          }
+          if (!passed) scenarioPassed = false;
+          stepResults.push({
+            index: stIdx + 1,
+            action: st.action,
+            target: st.target,
+            ...(st.value ? { value: st.value } : {}),
+            passed,
+            detail,
+            durationMs: Math.max(1, Date.now() - t0),
+          });
+        }
+        const screenshotKey = `custom_scenario_${sIdx}`;
+        try {
+          images[screenshotKey] = await page.screenshot({
+            type: "jpeg",
+            quality: 74,
+          });
+        } catch {}
+        customScenarioResults.push({
+          name: sc.name,
+          passed: scenarioPassed,
+          steps: stepResults,
+          screenshotKey,
+        });
+      }
+    }
+
     const siteTitle = (renderedSignals.h1 || renderedSignals.title.split(/[|\-–—]/)[0]?.trim() || host).slice(0, 64);
     lastGoodDesktopShot = null;
     const imagesBase64 = {};
@@ -4982,6 +5071,7 @@ async function runHeadlessAudit({
           mixedContentUrls: extraAudit.mixedContentUrls || [],
           thirdPartyHosts: extraAudit.thirdPartyHosts || [],
         },
+        ...(customScenarioResults ? { customScenarioResults } : {}),
       },
       imagesBase64,
     };
@@ -4997,7 +5087,7 @@ app.post("/audit", async (req, res) => {
       return res.status(401).json({ error: "Unauthorized worker call." });
     }
   }
-  const { url, category = "other", focusQuestion = "", auditDepth = "full", authConfig, resumeInput } = req.body || {};
+  const { url, category = "other", focusQuestion = "", auditDepth = "full", authConfig, resumeInput, customScenarios } = req.body || {};
   try {
     await assertPublicResolvedHost(url);
   } catch (err) {
@@ -5006,7 +5096,7 @@ app.post("/audit", async (req, res) => {
   try {
     const lane = auditDepth === "standard" ? "quick" : "full";
     const result = await enqueueWorkerJob(
-      () => runHeadlessAudit({ url, category, focusQuestion, auditDepth, authConfig, resumeInput }),
+      () => runHeadlessAudit({ url, category, focusQuestion, auditDepth, authConfig, resumeInput, customScenarios }),
       lane
     );
     res.json(result);
@@ -5080,6 +5170,7 @@ async function executeAndDeliverWebhookAudit({
   auditDepth = "full",
   authConfig,
   resumeInput,
+  customScenarios,
   webhookUrl,
   callbackMeta,
 }) {
@@ -5133,6 +5224,7 @@ async function executeAndDeliverWebhookAudit({
         auditDepth,
         authConfig,
         resumeInput,
+        customScenarios,
         onStage: emitStage,
       }),
       new Promise((_, reject) =>
@@ -5248,6 +5340,7 @@ app.post("/audit-async", async (req, res) => {
     auditDepth = "full",
     authConfig,
     resumeInput,
+    customScenarios,
     webhookUrl,
     callbackMeta,
   } = req.body || {};
@@ -5293,6 +5386,7 @@ app.post("/audit-async", async (req, res) => {
         auditDepth,
         authConfig,
         resumeInput,
+        customScenarios,
         webhookUrl,
         callbackMeta,
       }),

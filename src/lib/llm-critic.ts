@@ -1348,6 +1348,16 @@ export async function generateReportFromAudit(params: {
         lcpMs: artifacts.webVitals.lcpMs || artifacts.loadTimeMs,
         detail: artifacts.lcpDetail,
       }),
+      ...(artifacts.customScenarioResults && artifacts.customScenarioResults.length > 0
+        ? {
+            customScenarioResults: artifacts.customScenarioResults.map((sc) => ({
+              ...sc,
+              ...(sc.screenshotKey && imageUrls[sc.screenshotKey]
+                ? { screenshot: imageUrls[sc.screenshotKey] }
+                : {}),
+            })),
+          }
+        : {}),
       a11yScorecard: buildAccessibilityScorecard({
         axeDesktop: artifacts.axeSummary,
         axeMobile: artifacts.mobileAxeSummary ?? [],
