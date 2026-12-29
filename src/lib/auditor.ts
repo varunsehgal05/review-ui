@@ -4,6 +4,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import type { Browser, Page } from "playwright-core";
 import AxeBuilder from "@axe-core/playwright";
+import type { RawLcpDetail, RawSecurityProbe } from "@/lib/technical-audits";
 import {
   extractResumeTextFromPdfBytes,
   fetchResumeTextFromUrl,
@@ -137,6 +138,8 @@ export interface AuditArtifacts {
   loadingScreenReview?: LoadingScreenReview;
   projectReview?: ProjectAuditSummary;
   resumeArtifacts?: ResumeArtifacts;
+  lcpDetail?: RawLcpDetail;
+  securityProbe?: RawSecurityProbe;
 }
 
 async function performFormLogin(
@@ -1062,14 +1065,36 @@ export async function runPlaywrightAudit(
 
     // Inject PerformanceObserver before navigation so LCP and CLS are accurately recorded
     await page.addInitScript(() => {
-      const w = window as unknown as { __ssLcp?: number; __ssCls?: number };
+      const w = window as unknown as {
+        __ssLcp?: number;
+        __ssCls?: number;
+        __ssLcpDetail?: Record<string, unknown> | null;
+      };
       w.__ssLcp = 0;
       w.__ssCls = 0;
+      w.__ssLcpDetail = null;
       try {
         new PerformanceObserver((list) => {
           const entries = list.getEntries();
-          const last = entries[entries.length - 1];
-          if (last) w.__ssLcp = Math.round(last.startTime);
+          const last = entries[entries.length - 1] as
+            | (PerformanceEntry & { element?: HTMLElement | null })
+            | undefined;
+          if (last) {
+            w.__ssLcp = Math.round(last.startTime);
+            const el = last.element;
+            const rect = el && typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : null;
+            w.__ssLcpDetail = {
+              time: Math.round(last.startTime),
+              tagName: el?.tagName || null,
+              src: (el as HTMLImageElement | null)?.currentSrc || el?.getAttribute?.("src") || null,
+              loading: el?.getAttribute?.("loading") || null,
+              fetchPriority: el?.getAttribute?.("fetchpriority") || null,
+              width: rect ? Math.round(rect.width) : null,
+              height: rect ? Math.round(rect.height) : null,
+              naturalWidth: typeof (el as HTMLImageElement | null)?.naturalWidth === "number" ? (el as HTMLImageElement).naturalWidth : null,
+              naturalHeight: typeof (el as HTMLImageElement | null)?.naturalHeight === "number" ? (el as HTMLImageElement).naturalHeight : null,
+            };
+          }
         }).observe({ type: "largest-contentful-paint", buffered: true });
       } catch {
         // ignore
@@ -1105,6 +1130,19 @@ export async function runPlaywrightAudit(
       }
     }
     const docHeaders = docResponse?.headers() ?? {};
+    const rawHeaderPairs = (await docResponse?.headersArray?.().catch(() => [])) ?? [];
+    const setCookieHeaders = rawHeaderPairs
+      .filter((h) => String(h.name || "").toLowerCase() === "set-cookie")
+      .map((h) => String(h.value || ""))
+      .slice(0, 10);
+    const securityHeadersSnapshot: Record<string, string> = {
+      "strict-transport-security": String(docHeaders["strict-transport-security"] || ""),
+      "content-security-policy": String(docHeaders["content-security-policy"] || ""),
+      "x-content-type-options": String(docHeaders["x-content-type-options"] || ""),
+      "x-frame-options": String(docHeaders["x-frame-options"] || ""),
+      "referrer-policy": String(docHeaders["referrer-policy"] || ""),
+      "permissions-policy": String(docHeaders["permissions-policy"] || ""),
+    };
     const docStatus = docResponse?.status() ?? 200;
     const cfProbe = await page
       .evaluate(() => ({
@@ -3983,6 +4021,63 @@ export async function runPlaywrightAudit(
       const missingAltImages = imgs.filter(
         (img) => !img.hasAttribute("alt")
       ).length;
+      const baseHost = (() => {
+        try {
+          return new URL(baseUrl).hostname.toLowerCase();
+        } catch {
+          return "";
+        }
+      })();
+      const mixedContentUrls =
+        window.location.protocol === "https:"
+          ? Array.from(
+              document.querySelectorAll(
+                "img[src^='http://'], script[src^='http://'], link[href^='http://']"
+              )
+            )
+              .map((el) => (el.getAttribute("src") || el.getAttribute("href") || "").slice(0, 120))
+              .filter(Boolean)
+              .slice(0, 6)
+          : [];
+      const thirdPartyHosts = Array.from(
+        new Set(
+          Array.from(
+            document.querySelectorAll("script[src], link[rel='stylesheet'][href], img[src]")
+          )
+            .map((el) => {
+              try {
+                const u = new URL(
+                  el.getAttribute("src") || el.getAttribute("href") || "",
+                  baseUrl
+                );
+                return u.hostname.toLowerCase();
+              } catch {
+                return "";
+              }
+            })
+            .filter((h) => h && h !== baseHost)
+        )
+      ).slice(0, 12);
+      const renderBlockingCount = document.querySelectorAll(
+        "head link[rel='stylesheet'], head script[src]:not([async]):not([defer]):not([type='module'])"
+      ).length;
+      const wDetail = (w as unknown as { __ssLcpDetail?: RawLcpDetail | null }).__ssLcpDetail;
+      let lcpTransferKb: number | null = null;
+      if (wDetail?.src) {
+        try {
+          const resEntry = performance.getEntriesByName(wDetail.src).at(-1) as
+            | PerformanceResourceTiming
+            | undefined;
+          if (resEntry && typeof resEntry.transferSize === "number" && resEntry.transferSize > 0) {
+            lcpTransferKb = Math.round(resEntry.transferSize / 1024);
+          }
+        } catch {}
+      }
+      const lcpDetail: RawLcpDetail = {
+        ...(wDetail || {}),
+        transferKb: lcpTransferKb,
+        renderBlockingCount,
+      };
       const brokenImages = imgs
         .filter((img) => img.complete && img.naturalWidth === 0 && Boolean(img.currentSrc || img.getAttribute("src")))
         .slice(0, 8)
@@ -4221,6 +4316,9 @@ export async function runPlaywrightAudit(
         },
         elementBoxes,
         navLabels,
+        lcpDetail,
+        mixedContentUrls,
+        thirdPartyHosts,
       };
     }, normalizedUrl);
 
@@ -4835,6 +4933,14 @@ export async function runPlaywrightAudit(
       loadingScreenReview,
       projectReview,
       resumeArtifacts,
+      lcpDetail: extraAudit.lcpDetail,
+      securityProbe: {
+        httpsEnabled: parsed.protocol === "https:",
+        headers: securityHeadersSnapshot,
+        setCookieHeaders,
+        mixedContentUrls: extraAudit.mixedContentUrls || [],
+        thirdPartyHosts: extraAudit.thirdPartyHosts || [],
+      },
     };
   } finally {
     await browser.close();

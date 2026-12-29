@@ -1419,11 +1419,27 @@ async function runHeadlessAudit({
     await page.addInitScript(() => {
       window.__ssLcp = 0;
       window.__ssCls = 0;
+      window.__ssLcpDetail = null;
       try {
         new PerformanceObserver((list) => {
           const entries = list.getEntries();
           const last = entries[entries.length - 1];
-          if (last) window.__ssLcp = Math.round(last.startTime);
+          if (last) {
+            window.__ssLcp = Math.round(last.startTime);
+            const el = last.element;
+            const rect = el && typeof el.getBoundingClientRect === "function" ? el.getBoundingClientRect() : null;
+            window.__ssLcpDetail = {
+              time: Math.round(last.startTime),
+              tagName: el?.tagName || null,
+              src: el?.currentSrc || el?.getAttribute?.("src") || null,
+              loading: el?.getAttribute?.("loading") || null,
+              fetchPriority: el?.getAttribute?.("fetchpriority") || null,
+              width: rect ? Math.round(rect.width) : null,
+              height: rect ? Math.round(rect.height) : null,
+              naturalWidth: typeof el?.naturalWidth === "number" ? el.naturalWidth : null,
+              naturalHeight: typeof el?.naturalHeight === "number" ? el.naturalHeight : null,
+            };
+          }
         }).observe({ type: "largest-contentful-paint", buffered: true });
       } catch {}
       try {
@@ -1450,6 +1466,19 @@ async function runHeadlessAudit({
       }
     }
     const docHeaders = docResponse?.headers() ?? {};
+    const rawHeaderPairs = (await docResponse?.headersArray?.().catch(() => [])) ?? [];
+    const setCookieHeaders = rawHeaderPairs
+      .filter((h) => String(h.name || "").toLowerCase() === "set-cookie")
+      .map((h) => String(h.value || ""))
+      .slice(0, 10);
+    const securityHeadersSnapshot = {
+      "strict-transport-security": String(docHeaders["strict-transport-security"] || ""),
+      "content-security-policy": String(docHeaders["content-security-policy"] || ""),
+      "x-content-type-options": String(docHeaders["x-content-type-options"] || ""),
+      "x-frame-options": String(docHeaders["x-frame-options"] || ""),
+      "referrer-policy": String(docHeaders["referrer-policy"] || ""),
+      "permissions-policy": String(docHeaders["permissions-policy"] || ""),
+    };
     const docStatus = docResponse?.status() ?? 200;
     const cfProbe = await page
       .evaluate(() => ({
@@ -4221,6 +4250,47 @@ async function runHeadlessAudit({
         .slice(0, 8)
         .map((i) => ({ src: (i.currentSrc || i.getAttribute("src") || "").slice(0, 120), alt: (i.getAttribute("alt") || "").slice(0, 60) }));
 
+      const baseHost = (() => { try { return new URL(baseUrl).hostname.toLowerCase(); } catch { return ""; } })();
+      const isHttpsPage = window.location.protocol === "https:";
+      const mixedContentUrls = isHttpsPage
+        ? Array.from(document.querySelectorAll("img[src^='http://'], script[src^='http://'], link[href^='http://']"))
+            .map((el) => (el.getAttribute("src") || el.getAttribute("href") || "").slice(0, 120))
+            .filter(Boolean)
+            .slice(0, 6)
+        : [];
+      const thirdPartyHosts = Array.from(
+        new Set(
+          Array.from(document.querySelectorAll("script[src], link[rel='stylesheet'][href], img[src]"))
+            .map((el) => {
+              try {
+                const u = new URL(el.getAttribute("src") || el.getAttribute("href") || "", baseUrl);
+                return u.hostname.toLowerCase();
+              } catch {
+                return "";
+              }
+            })
+            .filter((h) => h && h !== baseHost)
+        )
+      ).slice(0, 12);
+      const renderBlockingCount = document.querySelectorAll(
+        "head link[rel='stylesheet'], head script[src]:not([async]):not([defer]):not([type='module'])"
+      ).length;
+      let lcpTransferKb = null;
+      const lcpSrc = window.__ssLcpDetail?.src;
+      if (lcpSrc) {
+        try {
+          const resEntry = performance.getEntriesByName(lcpSrc).at(-1);
+          if (resEntry && typeof resEntry.transferSize === "number" && resEntry.transferSize > 0) {
+            lcpTransferKb = Math.round(resEntry.transferSize / 1024);
+          }
+        } catch {}
+      }
+      const lcpDetail = {
+        ...(window.__ssLcpDetail || {}),
+        transferKb: lcpTransferKb,
+        renderBlockingCount,
+      };
+
       const landmarkCount = document.querySelectorAll("main, nav, header, footer, article").length;
       const h1Count = document.querySelectorAll("h1").length;
       const headingHierarchyValid = h1Count === 1;
@@ -4374,6 +4444,9 @@ async function runHeadlessAudit({
         },
         elementBoxes,
         navLabels,
+        lcpDetail,
+        mixedContentUrls,
+        thirdPartyHosts,
       };
     }, normalizedUrl);
 
@@ -4901,6 +4974,14 @@ async function runHeadlessAudit({
         loadingScreenReview,
         projectReview,
         resumeArtifacts,
+        lcpDetail: extraAudit.lcpDetail,
+        securityProbe: {
+          httpsEnabled: parsed.protocol === "https:",
+          headers: securityHeadersSnapshot,
+          setCookieHeaders,
+          mixedContentUrls: extraAudit.mixedContentUrls || [],
+          thirdPartyHosts: extraAudit.thirdPartyHosts || [],
+        },
       },
       imagesBase64,
     };

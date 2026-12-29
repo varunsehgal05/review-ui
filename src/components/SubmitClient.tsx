@@ -1405,6 +1405,14 @@ export function SubmitClient({
           )}
           {userEmail && (
             <Link
+              href="/usage"
+              className="px-1.5 py-1 hover:underline underline-offset-4 whitespace-nowrap"
+            >
+              Usage
+            </Link>
+          )}
+          {userEmail && (
+            <Link
               href="/profile"
               className="px-1.5 py-1 hover:underline underline-offset-4 whitespace-nowrap"
             >

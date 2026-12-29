@@ -12,6 +12,7 @@ import {
   sendNotificationEmail,
 } from "@/lib/mailer";
 import { isMongoConfigured } from "@/lib/mongo";
+import { computeCategoryBenchmark } from "@/lib/benchmarking";
 import { verifyIssuesAcrossVersions } from "@/lib/point-to-point";
 import {
   getReportBySlug,
@@ -440,6 +441,16 @@ export async function finalizeReportFromArtifacts(params: {
     : process.env.DATABASE_URL || process.env.POSTGRES_URL
       ? "postgres"
       : "local";
+
+  if (report.diagnostics.scores) {
+    report.diagnostics.benchmarking = await computeCategoryBenchmark({
+      category: report.siteCategory,
+      desktopScore: report.diagnostics.scores.desktopScore,
+      mobileScore: report.diagnostics.scores.mobileScore,
+      aiScore: report.diagnostics.scores.aiScore,
+      lcpMs: report.diagnostics.webVitals?.lcpMs ?? report.diagnostics.loadTimeMs,
+    }).catch(() => undefined);
+  }
 
   const latestBeforeSave = await getRequest(record.id).catch(() => null);
   if (latestBeforeSave?.status === "Declined" || latestBeforeSave?.cancelledAt) {

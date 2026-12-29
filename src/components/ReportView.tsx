@@ -1023,6 +1023,10 @@ export function ReportView({
   const loadingScreenReview = report.diagnostics.loadingScreenReview;
   const projectReview = report.diagnostics.projectReview;
   const resumeReview = report.diagnostics.resumeReview;
+  const securityAudit = report.diagnostics.securityAudit;
+  const lcpAnalysis = report.diagnostics.lcpAnalysis;
+  const a11yScorecard = report.diagnostics.a11yScorecard;
+  const benchmarking = report.diagnostics.benchmarking;
   const showResumeSection =
     Boolean(resumeReview) &&
     (report.siteCategory === "portfolio" || Boolean(resumeReview?.found));
@@ -1513,6 +1517,27 @@ export function ReportView({
                   >
                     Projects {projectReview.avgProjectScore}/10 ({projectReview.projectsAuditedCount})
                   </a>
+                )}
+                {a11yScorecard && (
+                  <a
+                    href="#security"
+                    className="rounded-full bg-[#eef7f3] border border-[#b9decb] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#245c4b] hover:bg-[#dff1e8] no-underline"
+                  >
+                    A11y {a11yScorecard.score}/100 ({a11yScorecard.grade})
+                  </a>
+                )}
+                {securityAudit && (
+                  <a
+                    href="#security"
+                    className="rounded-full bg-[#eef1f8] border border-[#cbd0de] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#394982] hover:bg-[#dfe6f5] no-underline"
+                  >
+                    Security {securityAudit.grade} ({securityAudit.score}/100)
+                  </a>
+                )}
+                {benchmarking && (
+                  <span className="rounded-full bg-[#fef7e2] border border-[#e7cf85] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#78530b]">
+                    Top {Math.max(1, 100 - benchmarking.desktopPercentile)}% in {benchmarking.category}
+                  </span>
                 )}
                 {typeof report.diagnostics.auditDurationMs === "number" && report.diagnostics.auditDurationMs > 0 && (
                   <span className="rounded-full bg-[#eef1f8] border border-[#cbd0de] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#4a5572]">
@@ -3963,6 +3988,262 @@ export function ReportView({
             </div>
           </div>
         </section>
+        )}
+
+        {/* 3.4 / ACCESSIBILITY SCORECARD, LCP ROOT-CAUSE ADVISOR, BENCHMARKING & SECURITY AUDIT */}
+        {showDevSections && (a11yScorecard || lcpAnalysis || securityAudit || benchmarking) && (
+          <section id="security" className="border-t border-[#d4d8e4] bg-[#f4f6fb]">
+            <div className="wrap-editorial py-14 space-y-8">
+              <div className="max-w-2xl space-y-2">
+                <div className="font-eyebrow text-[#394982]">
+                  TECHNICAL DEPTH · ACCESSIBILITY, PERFORMANCE &amp; SECURITY HYGIENE
+                </div>
+                <h2 className="editorial-h2 text-[32px] sm:text-[40px] text-[#141b33]">
+                  Accessibility, LCP root cause &amp; security headers
+                </h2>
+              </div>
+
+              {/* Benchmarking Strip */}
+              {benchmarking && (
+                <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-5 flex flex-wrap items-center justify-between gap-4">
+                  <div className="space-y-1 max-w-2xl">
+                    <div className="font-eyebrow text-[#394982]">
+                      CATEGORY QUALITY BENCHMARK · {benchmarking.source === "live_cohort" ? `LIVE COHORT (${benchmarking.sampleSize} AUDITS)` : "CURATED CATEGORY BASELINE"}
+                    </div>
+                    <p className="text-[14px] text-[#141b33] font-medium">
+                      {benchmarking.headline}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2 font-mono-meta text-[11px]">
+                    <span className="rounded-full bg-[#eef1f8] border border-[#cbd0de] px-3 py-1 text-[#394982]">
+                      Desktop: {benchmarking.desktopPercentile}th pct (med {benchmarking.categoryMedians.desktopScore}/10)
+                    </span>
+                    <span className="rounded-full bg-[#eef1f8] border border-[#cbd0de] px-3 py-1 text-[#394982]">
+                      Mobile: {benchmarking.mobilePercentile}th pct (med {benchmarking.categoryMedians.mobileScore}/10)
+                    </span>
+                    <span className="rounded-full bg-[#eef1f8] border border-[#cbd0de] px-3 py-1 text-[#394982]">
+                      AI: {benchmarking.aiPercentile}th pct (med {benchmarking.categoryMedians.aiScore}/9)
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                {/* Dedicated Accessibility Scorecard */}
+                {a11yScorecard && (
+                  <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-6 space-y-4">
+                    <div className="flex items-center justify-between gap-3 border-b border-[#e5e8f1] pb-3">
+                      <div>
+                        <div className="font-eyebrow text-[#394982]">ACCESSIBILITY SCORECARD</div>
+                        <div className="font-editorial text-[26px] text-[#141b33]">
+                          {a11yScorecard.score}/100 · Grade {a11yScorecard.grade}
+                        </div>
+                      </div>
+                      <span
+                        className={`rounded-full px-3 py-1 font-mono-meta text-[11px] font-semibold ${
+                          a11yScorecard.score >= 85
+                            ? "bg-[#e3f2ec] text-[#245c4b]"
+                            : a11yScorecard.score >= 65
+                              ? "bg-[#fef4d6] text-[#8a5612]"
+                              : "bg-[#fce8e6] text-[#963c29]"
+                        }`}
+                      >
+                        {a11yScorecard.axeViolationsCount} rule(s) flagged
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-[12px] font-mono-meta">
+                      <div className="rounded-[8px] border border-[#dce1ee] bg-[#faf9f4] p-2.5">
+                        <div className="text-[10px] text-[#4a5572]">MISSING ALT</div>
+                        <div className="font-semibold text-[#141b33]">{a11yScorecard.missingAltImages}</div>
+                      </div>
+                      <div className="rounded-[8px] border border-[#dce1ee] bg-[#faf9f4] p-2.5">
+                        <div className="text-[10px] text-[#4a5572]">UNLABELED UI</div>
+                        <div className="font-semibold text-[#141b33]">{a11yScorecard.unlabeledButtonsCount}</div>
+                      </div>
+                      <div className="rounded-[8px] border border-[#dce1ee] bg-[#faf9f4] p-2.5">
+                        <div className="text-[10px] text-[#4a5572]">SMALL TAPS</div>
+                        <div className="font-semibold text-[#141b33]">{a11yScorecard.smallTapTargetCount}</div>
+                      </div>
+                      <div className="rounded-[8px] border border-[#dce1ee] bg-[#faf9f4] p-2.5">
+                        <div className="text-[10px] text-[#4a5572]">TAB STOPS</div>
+                        <div className="font-semibold text-[#141b33]">{a11yScorecard.keyboardTabStops}</div>
+                      </div>
+                    </div>
+
+                    {a11yScorecard.topIssues.length > 0 && (
+                      <ul className="space-y-1.5 text-[12.5px] text-[#4a5572]">
+                        {a11yScorecard.topIssues.map((iss) => (
+                          <li key={iss.id} className="rounded-[8px] border border-[#e5e8f1] bg-[#faf9f4] px-3 py-2">
+                            <span className="font-mono-meta text-[11px] font-semibold text-[#141b33]">
+                              [{iss.impact.toUpperCase()}] {iss.id}
+                            </span>{" "}
+                            · {iss.description} ({iss.nodes} node{iss.nodes === 1 ? "" : "s"})
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <p className="text-[11.5px] text-[#4a5572]">{a11yScorecard.coverageNote}</p>
+                  </div>
+                )}
+
+                {/* LCP Root-Cause Performance Advisor */}
+                {lcpAnalysis && (
+                  <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-6 space-y-4">
+                    <div className="flex items-center justify-between gap-3 border-b border-[#e5e8f1] pb-3">
+                      <div>
+                        <div className="font-eyebrow text-[#394982]">LCP PERFORMANCE ADVISOR</div>
+                        <div className="font-editorial text-[26px] text-[#141b33]">
+                          {(lcpAnalysis.lcpMs / 1000).toFixed(2)}s Largest Contentful Paint
+                        </div>
+                      </div>
+                      <span
+                        className={`rounded-full px-3 py-1 font-mono-meta text-[11px] uppercase font-semibold ${
+                          lcpAnalysis.verdict === "good"
+                            ? "bg-[#e3f2ec] text-[#245c4b]"
+                            : lcpAnalysis.verdict === "needs_improvement"
+                              ? "bg-[#fef4d6] text-[#8a5612]"
+                              : "bg-[#fce8e6] text-[#963c29]"
+                        }`}
+                      >
+                        {lcpAnalysis.verdict.replace("_", " ")}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11.5px] font-mono-meta">
+                      <div className="rounded-[8px] border border-[#dce1ee] bg-[#faf9f4] p-2.5">
+                        <div className="text-[10px] text-[#4a5572]">LCP ELEMENT</div>
+                        <div className="font-semibold text-[#141b33]">{lcpAnalysis.elementTag || "Viewport block"}</div>
+                      </div>
+                      <div className="rounded-[8px] border border-[#dce1ee] bg-[#faf9f4] p-2.5">
+                        <div className="text-[10px] text-[#4a5572]">RENDERED / NATURAL</div>
+                        <div className="font-semibold text-[#141b33]">
+                          {lcpAnalysis.renderedSize
+                            ? `${lcpAnalysis.renderedSize.width}×${lcpAnalysis.renderedSize.height}`
+                            : "—"}
+                          {lcpAnalysis.naturalSize
+                            ? ` / ${lcpAnalysis.naturalSize.width}×${lcpAnalysis.naturalSize.height}`
+                            : ""}
+                        </div>
+                      </div>
+                      <div className="rounded-[8px] border border-[#dce1ee] bg-[#faf9f4] p-2.5">
+                        <div className="text-[10px] text-[#4a5572]">BLOCKING HEAD TAGS</div>
+                        <div className="font-semibold text-[#141b33]">{lcpAnalysis.renderBlockingCount}</div>
+                      </div>
+                    </div>
+
+                    {lcpAnalysis.reasons.length > 0 && (
+                      <div className="space-y-1 text-[12.5px]">
+                        <div className="font-mono-meta text-[10px] uppercase text-[#963c29] font-semibold">
+                          Root causes observed
+                        </div>
+                        <ul className="list-disc pl-4 text-[#4a5572] space-y-1">
+                          {lcpAnalysis.reasons.map((r, i) => (
+                            <li key={i}>{r}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    <div className="space-y-1 text-[12.5px]">
+                      <div className="font-mono-meta text-[10px] uppercase text-[#245c4b] font-semibold">
+                        Recommended optimizations
+                      </div>
+                      <ul className="list-disc pl-4 text-[#141b33] space-y-1">
+                        {lcpAnalysis.recommendations.map((rec, i) => (
+                          <li key={i}>{rec}</li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    {lcpAnalysis.suggestedSnippet && (
+                      <pre className="rounded-[8px] bg-[#141b33] text-[#dce3f5] p-3 font-mono-meta text-[10.5px] whitespace-pre-wrap break-all">
+                        {lcpAnalysis.suggestedSnippet}
+                      </pre>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Security & Privacy Header Audit */}
+              {securityAudit && (
+                <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e5e8f1] pb-3">
+                    <div>
+                      <div className="font-eyebrow text-[#394982]">
+                        WEBSITE SECURITY &amp; PRIVACY HYGIENE AUDIT
+                      </div>
+                      <div className="font-editorial text-[26px] text-[#141b33]">
+                        Score {securityAudit.score}/100 · Grade {securityAudit.grade}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2 font-mono-meta text-[11px]">
+                      <span className="rounded-full bg-[#eef1f8] px-3 py-1 text-[#394982]">
+                        {securityAudit.thirdPartyHosts.length} third-party hosts
+                      </span>
+                      <span className="rounded-full bg-[#eef1f8] px-3 py-1 text-[#394982]">
+                        {securityAudit.mixedContentCount} mixed-content URL(s)
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {securityAudit.checks.map((chk) => (
+                      <div
+                        key={chk.key}
+                        className="rounded-[10px] border border-[#dce1ee] bg-[#faf9f4] p-3 space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-[13px] text-[#141b33]">{chk.label}</span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 font-mono-meta text-[10px] uppercase font-semibold ${
+                              chk.status === "pass"
+                                ? "bg-[#e3f2ec] text-[#245c4b]"
+                                : chk.status === "warn"
+                                  ? "bg-[#fef4d6] text-[#8a5612]"
+                                  : "bg-[#fce8e6] text-[#963c29]"
+                            }`}
+                          >
+                            {chk.status}
+                          </span>
+                        </div>
+                        <p className="text-[12px] text-[#4a5572]">{chk.whyItMatters}</p>
+                        {chk.recommendedFix && chk.status !== "pass" && (
+                          <div className="font-mono-meta text-[11px] text-[#394982]">
+                            Suggested: {chk.recommendedFix}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  {securityAudit.cookieIssues.length > 0 && (
+                    <div className="rounded-[10px] border border-[#ebd28a] bg-[#fdf9ea] p-3 text-[12px] text-[#78530b] space-y-1">
+                      <div className="font-mono-meta text-[10.5px] uppercase font-semibold">
+                        Response Set-Cookie Flags Review
+                      </div>
+                      <ul className="list-disc pl-4 space-y-0.5">
+                        {securityAudit.cookieIssues.map((ci, i) => (
+                          <li key={i}>{ci}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  <details className="rounded-[10px] border border-[#cbd0de] bg-[#faf9f4] p-3.5">
+                    <summary className="cursor-pointer font-mono-meta text-[11.5px] font-semibold text-[#394982]">
+                      View tailored security headers snippet (next.config.ts) ▾
+                    </summary>
+                    <pre className="mt-3 rounded-[8px] bg-[#141b33] text-[#dce3f5] p-3 font-mono-meta text-[11px] whitespace-pre-wrap overflow-x-auto">
+                      {securityAudit.suggestedNextConfig}
+                    </pre>
+                  </details>
+
+                  <p className="text-[11.5px] text-[#4a5572]">{securityAudit.disclaimer}</p>
+                </div>
+              )}
+            </div>
+          </section>
         )}
 
         {/* 3.5 / A-TO-Z INTERACTIVE COVERAGE EXPLORER */}

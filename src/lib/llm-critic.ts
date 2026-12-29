@@ -4,6 +4,11 @@ import type { AuditArtifacts } from "@/lib/auditor";
 import { buildBaselineResumeReview } from "@/lib/resume-analyzer";
 import { wrapUntrustedPromptContent } from "@/lib/security";
 import { buildAnimationSuggestions } from "@/lib/animation-advisor";
+import {
+  buildAccessibilityScorecard,
+  buildLcpAdvisor,
+  buildSecurityAudit,
+} from "@/lib/technical-audits";
 import type {
   DesignNote,
   GradeLevel,
@@ -1338,6 +1343,21 @@ export async function generateReportFromAudit(params: {
       loadingScreenReview,
       projectReview,
       resumeReview,
+      securityAudit: buildSecurityAudit(artifacts.securityProbe),
+      lcpAnalysis: buildLcpAdvisor({
+        lcpMs: artifacts.webVitals.lcpMs || artifacts.loadTimeMs,
+        detail: artifacts.lcpDetail,
+      }),
+      a11yScorecard: buildAccessibilityScorecard({
+        axeDesktop: artifacts.axeSummary,
+        axeMobile: artifacts.mobileAxeSummary ?? [],
+        missingAltImages: artifacts.linkHealth.missingAltImages,
+        unlabeledButtonsCount: artifacts.aToZAudit?.missingA11yLabelsCount ?? 0,
+        smallTapTargetCount: artifacts.mobileMetrics.smallTapTargetCount,
+        headingHierarchyValid: artifacts.aiDiscovery.headingHierarchyValid,
+        keyboardTabStops: artifacts.keyboardSummary.tabStops,
+        isLightweightScan: artifacts.axeSummary.length === 0 && artifacts.axeDesktopViolations > 0,
+      }),
     },
   };
   reportDraft.diagnostics.animationSuggestions = buildAnimationSuggestions(reportDraft);

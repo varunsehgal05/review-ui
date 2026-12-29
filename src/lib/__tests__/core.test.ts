@@ -39,6 +39,11 @@ import { DEFAULT_USER_SETTINGS } from "@/lib/settings-defaults";
 import { signUserWebhookPayload } from "@/lib/user-webhooks";
 import { generateReportFromAudit } from "@/lib/llm-critic";
 import {
+  buildAccessibilityScorecard,
+  buildLcpAdvisor,
+  buildSecurityAudit,
+} from "@/lib/technical-audits";
+import {
   buildQueueProgressText,
   classifyRedisMemoryWarning,
   computeDynamicAuditEtaSec,
@@ -1228,5 +1233,61 @@ describe("Point-to-point button, pin & funnel helpers", () => {
     });
     expect(baseline.diagnostics.analysisEngine).toBe("heuristic");
     expect(["enriching", "complete"]).toContain(baseline.diagnostics.enrichmentStatus);
+    expect(baseline.diagnostics.securityAudit?.score).toBeGreaterThanOrEqual(10);
+    expect(baseline.diagnostics.lcpAnalysis?.verdict).toBe("good");
+    expect(baseline.diagnostics.a11yScorecard?.score).toBeGreaterThanOrEqual(15);
+  });
+
+  it("evaluates Security headers, Set-Cookie flags, LCP root cause, and Accessibility scorecard accurately", () => {
+    const sec = buildSecurityAudit({
+      httpsEnabled: true,
+      headers: {
+        "strict-transport-security": "",
+        "content-security-policy": "",
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "SAMEORIGIN",
+        "referrer-policy": "",
+        "permissions-policy": "",
+      },
+      setCookieHeaders: ["sid=abc123; Path=/"],
+      mixedContentUrls: ["http://cdn.example.com/old.js"],
+      thirdPartyHosts: ["cdn.jsdelivr.net", "fonts.googleapis.com"],
+    });
+    expect(sec.cookieIssues.length).toBe(3); // missing HttpOnly, Secure, SameSite
+    expect(sec.mixedContentCount).toBe(1);
+    expect(sec.suggestedNextConfig).toContain("https://cdn.jsdelivr.net");
+    expect(sec.disclaimer).toMatch(/not a full penetration test/i);
+
+    const lcp = buildLcpAdvisor({
+      lcpMs: 4200,
+      detail: {
+        tagName: "IMG",
+        src: "/hero-banner.png",
+        loading: "lazy",
+        width: 680,
+        height: 420,
+        naturalWidth: 2400,
+        naturalHeight: 1500,
+        renderBlockingCount: 4,
+      },
+    });
+    expect(lcp.verdict).toBe("poor");
+    expect(lcp.oversizedRatio).toBeGreaterThan(3);
+    expect(lcp.reasons.some((r) => /loading="lazy"/i.test(r))).toBe(true);
+    expect(lcp.suggestedSnippet).toContain("fetchpriority=\"high\"");
+
+    const a11y = buildAccessibilityScorecard({
+      axeDesktop: [{ id: "button-name", impact: "serious", description: "Buttons need names", nodes: 2 }],
+      axeMobile: [],
+      missingAltImages: 3,
+      unlabeledButtonsCount: 2,
+      smallTapTargetCount: 1,
+      headingHierarchyValid: true,
+      keyboardTabStops: 5,
+      isLightweightScan: true,
+    });
+    expect(a11y.score).toBeLessThan(85);
+    expect(a11y.missingAltImages).toBe(3);
+    expect(a11y.coverageNote).toContain("lightweight DOM accessibility checks");
   });
 });

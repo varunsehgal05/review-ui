@@ -743,6 +743,10 @@ export interface ReportData {
     storageBackend?: "mongodb" | "postgres" | "local";
     auditDurationMs?: number;
     enrichmentStatus?: "enriching" | "complete" | "skipped";
+    securityAudit?: SecurityAuditResult;
+    lcpAnalysis?: LcpAdvisorResult;
+    a11yScorecard?: AccessibilityScorecard;
+    benchmarking?: CategoryBenchmarkSummary;
     iframeBlocked?: boolean;
     iframeBlockReason?: string;
     authenticatedVisit?: boolean;
@@ -947,4 +951,73 @@ export interface UserWebhookRecord {
   lastError?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface SecurityHeaderCheck {
+  key: string;
+  label: string;
+  status: "pass" | "warn" | "missing";
+  valuePreview?: string;
+  whyItMatters: string;
+  recommendedFix?: string;
+}
+
+export interface SecurityAuditResult {
+  score: number; // 0..100
+  grade: "A" | "B" | "C" | "D";
+  httpsEnabled: boolean;
+  mixedContentCount: number;
+  mixedContentUrls: string[];
+  thirdPartyHosts: string[];
+  cookiesCheckedCount: number;
+  cookieIssues: string[];
+  checks: SecurityHeaderCheck[];
+  suggestedNextConfig: string;
+  disclaimer: string;
+}
+
+export interface LcpAdvisorResult {
+  lcpMs: number;
+  verdict: "good" | "needs_improvement" | "poor";
+  elementTag?: string;
+  elementSrc?: string;
+  loadingAttr?: string | null;
+  fetchPriority?: string | null;
+  renderedSize?: { width: number; height: number };
+  naturalSize?: { width: number; height: number };
+  oversizedRatio?: number;
+  transferKb?: number;
+  renderBlockingCount: number;
+  reasons: string[];
+  recommendations: string[];
+  suggestedSnippet?: string;
+}
+
+export interface AccessibilityScorecard {
+  score: number; // 0..100
+  grade: "A" | "B" | "C" | "D";
+  missingAltImages: number;
+  unlabeledButtonsCount: number;
+  smallTapTargetCount: number;
+  headingHierarchyValid: boolean;
+  keyboardTabStops: number;
+  axeViolationsCount: number;
+  topIssues: Array<{ id: string; impact: string; description: string; nodes: number }>;
+  coverageNote: string;
+}
+
+export interface CategoryBenchmarkSummary {
+  category: SiteCategory;
+  sampleSize: number;
+  source: "live_cohort" | "baseline_reference";
+  desktopPercentile: number;
+  mobilePercentile: number;
+  aiPercentile: number;
+  categoryMedians: {
+    desktopScore: number;
+    mobileScore: number;
+    aiScore: number;
+    lcpMs: number;
+  };
+  headline: string;
 }
