@@ -190,6 +190,7 @@ export function AdminClient({
   const [comments, setComments] = useState<NoteComment[]>(initialComments);
   const [bans, setBans] = useState<UserBanRecord[]>(initialBans);
   const [telemetryList, setTelemetryList] = useState<UserTelemetryRecord[]>(initialTelemetry);
+  const [liveCloudStatus, setLiveCloudStatus] = useState<CloudStackStatus | undefined>(cloudStatus);
 
   // Ban Console State
   const [banManualEmail, setBanManualEmail] = useState("");
@@ -331,6 +332,7 @@ export function AdminClient({
         comments?: NoteComment[];
         bans?: UserBanRecord[];
         telemetry?: UserTelemetryRecord[];
+        cloudStatus?: CloudStackStatus;
       };
       setRequests(data.requests);
       setReports(data.reports);
@@ -340,6 +342,7 @@ export function AdminClient({
       if (data.comments) setComments(data.comments);
       if (data.bans) setBans(data.bans);
       if (data.telemetry) setTelemetryList(data.telemetry);
+      if (data.cloudStatus) setLiveCloudStatus(data.cloudStatus);
     } catch {
       // ignore transient poll failures
     }
@@ -1102,8 +1105,8 @@ export function AdminClient({
         )}
 
         {/* Multi-Cloud Stack Health */}
-        {cloudStatus && (
-          <section className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-4 sm:p-5 space-y-3">
+        {liveCloudStatus && (
+          <section className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-4 sm:p-5 space-y-4">
             <div className="font-eyebrow text-[#394982]">
               MULTI-CLOUD INFRASTRUCTURE STACK
             </div>
@@ -1112,7 +1115,7 @@ export function AdminClient({
                 <div>
                   <div className="font-semibold text-[#141b33]">Vercel App &amp; Blob</div>
                   <div className="text-[11px] text-[#4a5572]">
-                    {cloudStatus.vercel.blob ? "Blob storage connected" : "Local images fallback"}
+                    {liveCloudStatus.vercel.blob ? "Blob storage connected" : "Local images fallback"}
                   </div>
                 </div>
                 <span className="rounded-full bg-[#e3f2ec] text-[#245c4b] px-2 py-0.5 text-[10px]">
@@ -1124,21 +1127,21 @@ export function AdminClient({
                 <div>
                   <div className="font-semibold text-[#141b33]">MongoDB Atlas</div>
                   <div className="text-[11px] text-[#4a5572]">
-                    {cloudStatus.mongodb.configured
-                      ? `DB: ${cloudStatus.mongodb.dbName}`
-                      : cloudStatus.postgres.configured
+                    {liveCloudStatus.mongodb.configured
+                      ? `DB: ${liveCloudStatus.mongodb.dbName}`
+                      : liveCloudStatus.postgres.configured
                         ? "Fallback: Neon Postgres"
                         : "Local fallback"}
                   </div>
                 </div>
                 <span
                   className={`rounded-full px-2 py-0.5 text-[10px] ${
-                    cloudStatus.mongodb.configured
+                    liveCloudStatus.mongodb.configured
                       ? "bg-[#e3f2ec] text-[#245c4b]"
                       : "bg-[#fef4d6] text-[#8a5612]"
                   }`}
                 >
-                  {cloudStatus.mongodb.configured ? "CONNECTED" : "STANDBY"}
+                  {liveCloudStatus.mongodb.configured ? "CONNECTED" : "STANDBY"}
                 </span>
               </div>
 
@@ -1146,22 +1149,22 @@ export function AdminClient({
                 <div>
                   <div className="font-semibold text-[#141b33]">Render Audit Worker</div>
                   <div className="text-[11px] text-[#4a5572] truncate max-w-[165px]">
-                    {cloudStatus.render.configured
-                      ? cloudStatus.render.workerUrl
+                    {liveCloudStatus.render.configured
+                      ? liveCloudStatus.render.workerUrl
                       : "Vercel Chromium fallback"}
                   </div>
                 </div>
                 <span
                   className={`rounded-full px-2 py-0.5 text-[10px] ${
-                    cloudStatus.render.configured && cloudStatus.render.healthy
+                    liveCloudStatus.render.configured && liveCloudStatus.render.healthy
                       ? "bg-[#e3f2ec] text-[#245c4b]"
-                      : cloudStatus.render.configured
+                      : liveCloudStatus.render.configured
                         ? "bg-[#fef4d6] text-[#8a5612]"
                         : "bg-[#eef1f8] text-[#4a5572]"
                   }`}
                 >
-                  {cloudStatus.render.configured
-                    ? cloudStatus.render.healthy
+                  {liveCloudStatus.render.configured
+                    ? liveCloudStatus.render.healthy
                       ? "HEALTHY"
                       : "WAKING"
                     : "STANDBY"}
@@ -1172,24 +1175,81 @@ export function AdminClient({
                 <div>
                   <div className="font-semibold text-[#141b33]">Firebase Google Auth</div>
                   <div className="text-[11px] text-[#4a5572]">
-                    {cloudStatus.firebase.configured
-                      ? `Project: ${cloudStatus.firebase.projectId}`
-                      : cloudStatus.googleOAuth.configured
+                    {liveCloudStatus.firebase.configured
+                      ? `Project: ${liveCloudStatus.firebase.projectId}`
+                      : liveCloudStatus.googleOAuth.configured
                         ? "NextAuth Google OAuth"
                         : "Email & Password active"}
                   </div>
                 </div>
                 <span
                   className={`rounded-full px-2 py-0.5 text-[10px] ${
-                    cloudStatus.firebase.configured || cloudStatus.googleOAuth.configured
+                    liveCloudStatus.firebase.configured || liveCloudStatus.googleOAuth.configured
                       ? "bg-[#e3f2ec] text-[#245c4b]"
                       : "bg-[#fef4d6] text-[#8a5612]"
                   }`}
                 >
-                  {cloudStatus.firebase.configured || cloudStatus.googleOAuth.configured
+                  {liveCloudStatus.firebase.configured || liveCloudStatus.googleOAuth.configured
                     ? "ENABLED"
                     : "STANDBY"}
                 </span>
+              </div>
+            </div>
+
+            {/* Distributed Queue & Worker Telemetry Strip */}
+            <div className="border-t border-[#e5e8f1] pt-3 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2.5 text-[11.5px] font-mono-meta">
+              <div className="rounded-[8px] border border-[#dce1ee] bg-[#eef1f8] px-3 py-2">
+                <div className="text-[10px] uppercase text-[#394982]">Queue Backend</div>
+                <div className="font-semibold text-[#141b33] mt-0.5">
+                  {liveCloudStatus.redisQueue?.connected
+                    ? "Redis + BullMQ ✓"
+                    : liveCloudStatus.redisQueue?.configured
+                      ? "Redis connecting…"
+                      : "Dual-Priority Worker"}
+                </div>
+              </div>
+              <div className="rounded-[8px] border border-[#dce1ee] bg-[#faf9f4] px-3 py-2">
+                <div className="text-[10px] uppercase text-[#4a5572]">Worker RAM</div>
+                <div className="font-semibold text-[#141b33] mt-0.5">
+                  {liveCloudStatus.workerMetrics?.rssMb !== undefined
+                    ? `${liveCloudStatus.workerMetrics.rssMb} MB RSS`
+                    : "—"}
+                </div>
+              </div>
+              <div className="rounded-[8px] border border-[#dce1ee] bg-[#faf9f4] px-3 py-2">
+                <div className="text-[10px] uppercase text-[#4a5572]">Active / Concurrency</div>
+                <div className="font-semibold text-[#141b33] mt-0.5">
+                  {liveCloudStatus.workerMetrics?.activeJobs ?? 0} /{" "}
+                  {liveCloudStatus.workerMetrics?.concurrency ?? 1}
+                </div>
+              </div>
+              <div className="rounded-[8px] border border-[#dce1ee] bg-[#faf9f4] px-3 py-2">
+                <div className="text-[10px] uppercase text-[#4a5572]">Quick / Full Queue</div>
+                <div className="font-semibold text-[#141b33] mt-0.5">
+                  {(liveCloudStatus.redisQueue?.connected
+                    ? liveCloudStatus.redisQueue.waitingQuick
+                    : liveCloudStatus.workerMetrics?.queuedQuick) ?? 0}{" "}
+                  quick ·{" "}
+                  {(liveCloudStatus.redisQueue?.connected
+                    ? liveCloudStatus.redisQueue.waitingFull
+                    : liveCloudStatus.workerMetrics?.queuedFull) ?? 0}{" "}
+                  full
+                </div>
+              </div>
+              <div className="rounded-[8px] border border-[#dce1ee] bg-[#faf9f4] px-3 py-2">
+                <div className="text-[10px] uppercase text-[#4a5572]">Avg / P95 Audit</div>
+                <div className="font-semibold text-[#141b33] mt-0.5">
+                  {liveCloudStatus.workerMetrics?.avgDurationSec
+                    ? `${liveCloudStatus.workerMetrics.avgDurationSec}s / ${liveCloudStatus.workerMetrics.p95DurationSec ?? liveCloudStatus.workerMetrics.avgDurationSec}s`
+                    : "—"}
+                </div>
+              </div>
+              <div className="rounded-[8px] border border-[#dce1ee] bg-[#faf9f4] px-3 py-2">
+                <div className="text-[10px] uppercase text-[#4a5572]">WS Live Clients</div>
+                <div className="font-semibold text-[#141b33] mt-0.5">
+                  {liveCloudStatus.workerMetrics?.wsConnections ?? 0} open ·{" "}
+                  {liveCloudStatus.workerMetrics?.wsDisconnects ?? 0} closed
+                </div>
               </div>
             </div>
           </section>

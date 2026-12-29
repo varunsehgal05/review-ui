@@ -2,9 +2,11 @@ import { after, NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { isAdminEmail } from "@/lib/admin";
 import { validateTargetUrl } from "@/lib/auditor";
+import { getCloudStackStatus } from "@/lib/cloud-status";
 import { runReviewPipeline } from "@/lib/pipeline";
 import {
   generateId,
+  getQueueMetricsSummary,
   listAllBans,
   listAllComments,
   listAllFeedback,
@@ -31,7 +33,7 @@ export async function GET() {
     return NextResponse.json({ error: "Admin access required." }, { status: 403 });
   }
 
-  const [requests, reports, users, monitors, feedback, comments, bans, telemetry] =
+  const [requests, reports, users, monitors, feedback, comments, bans, telemetry, cloudStatus, queueMetrics] =
     await Promise.all([
       listAllRequests(250),
       listAllReports(250),
@@ -41,6 +43,8 @@ export async function GET() {
       listAllComments(200),
       listAllBans(300),
       listAllTelemetry(400),
+      getCloudStackStatus(true),
+      getQueueMetricsSummary(),
     ]);
 
   return NextResponse.json({
@@ -53,6 +57,8 @@ export async function GET() {
     comments,
     bans,
     telemetry,
+    cloudStatus,
+    queueMetrics,
   });
 }
 

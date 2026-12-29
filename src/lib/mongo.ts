@@ -25,7 +25,13 @@ export async function getMongoDb(): Promise<Db | null> {
   try {
     if (!globalThis.__sitescopeMongoPromise) {
       const connectWithDnsFallback = async () => {
-        const opts = { maxPoolSize: 10, serverSelectionTimeoutMS: 4500 };
+        const opts = {
+          maxPoolSize: Number(process.env.MONGODB_MAX_POOL_SIZE || (process.env.VERCEL ? 12 : 10)),
+          minPoolSize: 1,
+          waitQueueTimeoutMS: 5000,
+          maxIdleTimeMS: 30000,
+          serverSelectionTimeoutMS: 4500,
+        };
         try {
           return await new MongoClient(uri, opts).connect();
         } catch (err) {
@@ -54,7 +60,11 @@ export async function getMongoDb(): Promise<Db | null> {
         db.collection("sitescope_users").createIndex({ email: 1 }, { unique: true }),
         db.collection("sitescope_requests").createIndex({ id: 1 }, { unique: true }),
         db.collection("sitescope_requests").createIndex({ ownerEmail: 1, createdAt: -1 }),
+        db.collection("sitescope_requests").createIndex({ status: 1, updatedAt: -1 }),
+        db.collection("sitescope_requests").createIndex({ ownerEmail: 1, status: 1, createdAt: -1 }),
+        db.collection("sitescope_requests").createIndex({ url: 1, status: 1 }),
         db.collection("sitescope_reports").createIndex({ slug: 1 }, { unique: true }),
+        db.collection("sitescope_reports").createIndex({ id: 1 }, { unique: true }),
         db.collection("sitescope_reports").createIndex({ ownerEmail: 1, createdAt: -1 }),
         db.collection("sitescope_reports").createIndex({ visibility: 1, createdAt: -1 }),
         db.collection("sitescope_api_keys").createIndex({ id: 1 }, { unique: true }),

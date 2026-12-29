@@ -1524,6 +1524,134 @@ export async function countRecentRequestsByEmail(
   return all.filter((r) => new Date(r.createdAt).getTime() >= cutoffMs).length;
 }
 
+export async function countActiveRequestsByEmail(email: string): Promise<number> {
+  const normalized = email.trim().toLowerCase();
+  const staleCutoffIso = new Date(Date.now() - STALE_AUDIT_MS).toISOString();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    return mongo.collection("sitescope_requests").countDocuments({
+      ownerEmail: normalized,
+      status: { $in: ["New", "Reviewing"] },
+      updatedAt: { $gte: staleCutoffIso },
+    });
+  }
+  const all = await listRequestsByEmail(normalized);
+  return all.filter((r) => r.status === "New" || r.status === "Reviewing").length;
+}
+
+export async function findActiveDuplicateRequest(
+  email: string,
+  normalizedUrl: string,
+  auditDepth: "standard" | "full"
+): Promise<ReviewRequestRecord | null> {
+  const normalized = email.trim().toLowerCase();
+  const cleanUrl = normalizedUrl.trim().replace(/\/$/, "");
+  const staleCutoffIso = new Date(Date.now() - STALE_AUDIT_MS).toISOString();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const candidates = await mongo
+      .collection<ReviewRequestRecord>("sitescope_requests")
+      .find(
+        {
+          ownerEmail: normalized,
+          status: { $in: ["New", "Reviewing"] },
+          updatedAt: { $gte: staleCutoffIso },
+        },
+        { projection: { _id: 0 } }
+      )
+      .sort({ createdAt: -1 })
+      .limit(10)
+      .toArray();
+    const match = candidates.find(
+      (r) =>
+        r.url.trim().replace(/\/$/, "") === cleanUrl &&
+        (r.auditDepth ?? "full") === auditDepth
+    );
+    return match ? await reconcileStaleRequest(match) : null;
+  }
+
+  const all = await listRequestsByEmail(normalized);
+  const hit = all.find(
+    (r) =>
+      (r.status === "New" || r.status === "Reviewing") &&
+      r.url.trim().replace(/\/$/, "") === cleanUrl &&
+      (r.auditDepth ?? "full") === auditDepth
+  );
+  return hit ?? null;
+}
+
+export async function getQueueMetricsSummary(): Promise<{
+  activeCount: number;
+  queuedCount: number;
+  quickWaitingCount: number;
+  fullWaitingCount: number;
+  avgDurationSec: number | null;
+  p95DurationSec: number | null;
+  recentFailedCount: number;
+}> {
+  const mongo = await getMongoDb();
+  let recent: ReviewRequestRecord[] = [];
+  if (mongo) {
+    const staleCutoffIso = new Date(Date.now() - STALE_AUDIT_MS).toISOString();
+    const [activeDocs, completedDocs] = await Promise.all([
+      mongo
+        .collection<ReviewRequestRecord>("sitescope_requests")
+        .find(
+          { status: { $in: ["New", "Reviewing"] }, updatedAt: { $gte: staleCutoffIso } },
+          { projection: { _id: 0 } }
+        )
+        .limit(150)
+        .toArray(),
+      mongo
+        .collection<ReviewRequestRecord>("sitescope_requests")
+        .find(
+          { status: { $in: ["Completed", "Failed"] } },
+          { projection: { _id: 0 } }
+        )
+        .sort({ updatedAt: -1 })
+        .limit(40)
+        .toArray(),
+    ]);
+    recent = [...activeDocs, ...completedDocs];
+  } else {
+    recent = await listAllRequests(120);
+  }
+
+  const active = recent.filter((r) => r.status === "New" || r.status === "Reviewing");
+  const queued = active.filter(
+    (r) => r.status === "New" || /queued/i.test(r.progressStage || "")
+  );
+  const completedDurations = recent
+    .filter((r) => r.status === "Completed")
+    .map((r) => {
+      const ms = new Date(r.updatedAt).getTime() - new Date(r.createdAt).getTime();
+      return ms > 5000 && ms < 300000 ? Math.round(ms / 1000) : null;
+    })
+    .filter((v): v is number => v !== null)
+    .sort((a, b) => a - b);
+
+  const avgDurationSec =
+    completedDurations.length > 0
+      ? Math.round(
+          completedDurations.reduce((sum, s) => sum + s, 0) / completedDurations.length
+        )
+      : null;
+  const p95DurationSec =
+    completedDurations.length > 0
+      ? completedDurations[Math.min(completedDurations.length - 1, Math.floor(completedDurations.length * 0.95))]
+      : null;
+
+  return {
+    activeCount: active.length,
+    queuedCount: queued.length,
+    quickWaitingCount: queued.filter((r) => (r.auditDepth ?? "full") === "standard").length,
+    fullWaitingCount: queued.filter((r) => (r.auditDepth ?? "full") === "full").length,
+    avgDurationSec,
+    p95DurationSec,
+    recentFailedCount: recent.filter((r) => r.status === "Failed").length,
+  };
+}
+
 /* ---------------- Note Comments & Resolution ---------------- */
 
 export async function listCommentsBySlug(slug: string): Promise<NoteComment[]> {

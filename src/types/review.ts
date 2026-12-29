@@ -817,6 +817,9 @@ export interface ReviewRequestRecord {
   reviewLevel?: ReviewLevel;
   auditDepth?: "standard" | "full";
   estimatedDurationSec?: number;
+  queuePosition?: number;
+  queueLane?: "quick" | "full";
+  queueBackend?: "bullmq" | "worker-fifo" | "direct";
   resumeUrl?: string;
   authenticatedVisit?: boolean;
   targetRole: string;
@@ -832,4 +835,24 @@ export interface ReviewRequestRecord {
   previousReportSlug?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface WorkerMetricsSnapshot {
+  reachable: boolean;
+  service?: string;
+  bullmqEnabled?: boolean;
+  concurrency?: number;
+  activeJobs?: number;
+  queuedQuick?: number;
+  queuedFull?: number;
+  maxQueueDepth?: number;
+  rssMb?: number;
+  heapUsedMb?: number;
+  totalCompleted?: number;
+  totalFailed?: number;
+  avgDurationSec?: number | null;
+  p95DurationSec?: number | null;
+  wsConnections?: number;
+  wsDisconnects?: number;
+  uptimeSec?: number;
 }

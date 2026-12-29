@@ -127,13 +127,7 @@ function verifyWsToken(requestId, token) {
   );
 }
 
-function broadcastWsEvent(requestId, payload) {
-  if (!requestId) return;
-  const enriched = {
-    ...payload,
-    id: requestId,
-    updatedAt: new Date().toISOString(),
-  };
+function deliverLocalWsFrame(requestId, enriched) {
   wsStateCache.set(requestId, { event: enriched, ts: Date.now() });
   const now = Date.now();
   if (wsStateCache.size > 200) {
@@ -150,6 +144,24 @@ function broadcastWsEvent(requestId, payload) {
         client.send(frame);
       } catch {}
     }
+  }
+}
+
+let redisPubClient = null;
+let redisSubClient = null;
+
+function broadcastWsEvent(requestId, payload) {
+  if (!requestId) return;
+  const enriched = {
+    ...payload,
+    id: requestId,
+    updatedAt: new Date().toISOString(),
+  };
+  deliverLocalWsFrame(requestId, enriched);
+  if (redisPubClient) {
+    const serialized = JSON.stringify(enriched);
+    redisPubClient.publish(`sitescope:ws:${requestId}`, serialized).catch(() => {});
+    redisPubClient.set(`sitescope:state:${requestId}`, serialized, "EX", 1800).catch(() => {});
   }
 }
 
@@ -943,32 +955,149 @@ async function fetchResumeTextFromUrl(rawUrl) {
   }
 }
 
+const WORKER_CONCURRENCY = Math.max(
+  1,
+  Math.min(4, Number(process.env.WORKER_CONCURRENCY || (process.env.RENDER ? 1 : 2)))
+);
+const MAX_LOCAL_QUEUE = Math.max(5, Number(process.env.WORKER_MAX_QUEUE || 25));
+const WORKER_RSS_LIMIT_MB = Number(process.env.WORKER_RSS_LIMIT_MB || 445);
+const workerStartTime = Date.now();
+
+const quickJobQueue = [];
+const fullJobQueue = [];
+let activeJobsCount = 0;
+let quickStreakCount = 0;
+let bullmqActiveFlag = false;
+
+const workerMetrics = {
+  totalCompleted: 0,
+  totalFailed: 0,
+  wsDisconnects: 0,
+  recentDurationsMs: [],
+};
+
+function recordWorkerDuration(ms, ok) {
+  if (ok) workerMetrics.totalCompleted += 1;
+  else workerMetrics.totalFailed += 1;
+  if (Number.isFinite(ms) && ms > 0) {
+    workerMetrics.recentDurationsMs.push(Math.round(ms));
+    if (workerMetrics.recentDurationsMs.length > 50) {
+      workerMetrics.recentDurationsMs.shift();
+    }
+  }
+}
+
+function getWorkerMetricsPayload() {
+  const mem = process.memoryUsage();
+  const sorted = [...workerMetrics.recentDurationsMs].sort((a, b) => a - b);
+  const avgDurationSec =
+    sorted.length > 0
+      ? Math.round(sorted.reduce((s, v) => s + v, 0) / sorted.length / 1000)
+      : null;
+  const p95DurationSec =
+    sorted.length > 0
+      ? Math.round(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] / 1000)
+      : null;
+  return {
+    ok: true,
+    service: "sitescope-render-worker",
+    wsEnabled: true,
+    bullmqEnabled: bullmqActiveFlag,
+    concurrency: WORKER_CONCURRENCY,
+    activeJobs: activeJobsCount,
+    queuedQuick: quickJobQueue.length,
+    queuedFull: fullJobQueue.length,
+    maxQueueDepth: MAX_LOCAL_QUEUE,
+    rssMb: Math.round(mem.rss / 1024 / 1024),
+    heapUsedMb: Math.round(mem.heapUsed / 1024 / 1024),
+    totalCompleted: workerMetrics.totalCompleted,
+    totalFailed: workerMetrics.totalFailed,
+    avgDurationSec,
+    p95DurationSec,
+    wsConnections: wss?.clients?.size ?? 0,
+    wsDisconnects: workerMetrics.wsDisconnects,
+    uptimeSec: Math.round((Date.now() - workerStartTime) / 1000),
+    timestamp: new Date().toISOString(),
+  };
+}
+
 app.get("/health", (_req, res) => {
   res.json({
     ok: true,
     service: "sitescope-render-worker",
     wsEnabled: true,
+    bullmqEnabled: bullmqActiveFlag,
+    activeJobs: activeJobsCount,
+    queuedJobs: quickJobQueue.length + fullJobQueue.length,
     timestamp: new Date().toISOString(),
   });
 });
 
-let renderAuditLock = Promise.resolve();
-let activeOrQueuedJobs = 0;
+app.get("/metrics", (req, res) => {
+  if (WORKER_SECRET) {
+    const incoming = req.headers["x-worker-secret"];
+    if (incoming !== WORKER_SECRET) {
+      return res.status(401).json({ error: "Unauthorized worker metrics call." });
+    }
+  }
+  res.json(getWorkerMetricsPayload());
+});
 
-function enqueueWorkerJob(taskFn) {
-  activeOrQueuedJobs++;
-  return new Promise((resolve, reject) => {
-    renderAuditLock = renderAuditLock
-      .catch(() => {})
-      .then(async () => {
-        try {
-          resolve(await taskFn());
-        } catch (err) {
-          reject(err);
-        } finally {
-          activeOrQueuedJobs = Math.max(0, activeOrQueuedJobs - 1);
-        }
+function pickNextScheduledJob() {
+  if (quickJobQueue.length > 0 && (fullJobQueue.length === 0 || quickStreakCount < 2)) {
+    quickStreakCount += 1;
+    return quickJobQueue.shift();
+  }
+  if (fullJobQueue.length > 0) {
+    quickStreakCount = 0;
+    return fullJobQueue.shift();
+  }
+  if (quickJobQueue.length > 0) {
+    quickStreakCount += 1;
+    return quickJobQueue.shift();
+  }
+  return null;
+}
+
+function drainScheduledQueue() {
+  while (activeJobsCount < WORKER_CONCURRENCY) {
+    const rssMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
+    if (process.env.RENDER && activeJobsCount > 0 && rssMb >= WORKER_RSS_LIMIT_MB) {
+      break;
+    }
+    const next = pickNextScheduledJob();
+    if (!next) break;
+    activeJobsCount += 1;
+    const t0 = Date.now();
+    Promise.resolve()
+      .then(() => next.taskFn())
+      .then((res) => {
+        recordWorkerDuration(Date.now() - t0, true);
+        next.resolve(res);
+      })
+      .catch((err) => {
+        recordWorkerDuration(Date.now() - t0, false);
+        next.reject(err);
+      })
+      .finally(() => {
+        activeJobsCount = Math.max(0, activeJobsCount - 1);
+        setImmediate(drainScheduledQueue);
       });
+  }
+}
+
+function enqueueWorkerJob(taskFn, priorityLane = "full") {
+  const totalQueued = quickJobQueue.length + fullJobQueue.length;
+  if (totalQueued >= MAX_LOCAL_QUEUE) {
+    const err = new Error("Worker queue at capacity.");
+    err.statusCode = 503;
+    return Promise.reject(err);
+  }
+  return new Promise((resolve, reject) => {
+    const item = { taskFn, resolve, reject };
+    if (priorityLane === "quick") quickJobQueue.push(item);
+    else fullJobQueue.push(item);
+    drainScheduledQueue();
   });
 }
 
@@ -4794,16 +4923,165 @@ app.post("/audit", async (req, res) => {
     return res.status(400).json({ error: err instanceof Error ? err.message : "Invalid URL" });
   }
   try {
-    const result = await enqueueWorkerJob(() =>
-      runHeadlessAudit({ url, category, focusQuestion, auditDepth, authConfig, resumeInput })
+    const lane = auditDepth === "standard" ? "quick" : "full";
+    const result = await enqueueWorkerJob(
+      () => runHeadlessAudit({ url, category, focusQuestion, auditDepth, authConfig, resumeInput }),
+      lane
     );
     res.json(result);
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : "Worker audit error";
-    const statusCode = /blocked by cloudflare|captcha|bot protection/i.test(errMsg) ? 403 : 500;
+    const statusCode =
+      error && typeof error === "object" && error.statusCode === 503
+        ? 503
+        : /blocked by cloudflare|captcha|bot protection/i.test(errMsg)
+          ? 403
+          : 500;
     res.status(statusCode).json({ error: errMsg });
   }
 });
+
+async function executeAndDeliverWebhookAudit({
+  requestId,
+  url,
+  category = "other",
+  focusQuestion = "",
+  auditDepth = "full",
+  authConfig,
+  resumeInput,
+  webhookUrl,
+  callbackMeta,
+}) {
+  const completedStages = [];
+  let currentStage = "Launching headless browser & connecting";
+  let sentEarlyHero = false;
+
+  const emitStage = async (nextStage, earlyHeroBuf) => {
+    if (currentStage && currentStage !== nextStage && !completedStages.includes(currentStage)) {
+      completedStages.push(currentStage);
+    }
+    currentStage = nextStage;
+    broadcastWsEvent(requestId, {
+      type: "progress",
+      status: "Reviewing",
+      progressStage: nextStage,
+      completedStages: [...completedStages],
+    });
+    const includeHero = Boolean(!sentEarlyHero && earlyHeroBuf && Buffer.isBuffer(earlyHeroBuf));
+    if (includeHero) sentEarlyHero = true;
+    await sendSignedWebhook(webhookUrl, {
+      event: "progress",
+      requestId,
+      progressStage: nextStage,
+      completedStages: [...completedStages],
+      ...(includeHero ? { earlyHeroBase64: earlyHeroBuf.toString("base64") } : {}),
+    }).catch(() => {});
+  };
+
+  const heartbeatTimer = setInterval(() => {
+    sendSignedWebhook(webhookUrl, {
+      event: "progress",
+      requestId,
+      progressStage: currentStage,
+      completedStages: [...completedStages],
+    }).catch(() => {});
+  }, 25000);
+
+  try {
+    const result = await Promise.race([
+      runHeadlessAudit({
+        url,
+        category,
+        focusQuestion,
+        auditDepth,
+        authConfig,
+        resumeInput,
+        onStage: emitStage,
+      }),
+      new Promise((_, reject) =>
+        setTimeout(
+          () => reject(new Error("Render worker exceeded 270s audit timeout while loading heavy page assets.")),
+          270000
+        )
+      ),
+    ]);
+
+    // Keep webhook payload cleanly below Vercel's 4.5 MB limit
+    let totalB64 = Object.values(result.imagesBase64).reduce((s, v) => s + String(v || "").length, 0);
+    if (totalB64 > 3400000) {
+      const trimKeys = Object.keys(result.imagesBase64)
+        .filter((k) => /^atoz_\d+$/.test(k))
+        .sort((a, b) => Number(b.slice(5)) - Number(a.slice(5)));
+      for (const k of trimKeys) {
+        if (totalB64 <= 3400000) break;
+        totalB64 -= result.imagesBase64[k].length;
+        delete result.imagesBase64[k];
+      }
+    }
+
+    if (currentStage && !completedStages.includes(currentStage)) {
+      completedStages.push(currentStage);
+    }
+    broadcastWsEvent(requestId, {
+      type: "progress",
+      status: "Reviewing",
+      progressStage: "Uploading screenshots & synthesizing AI critique",
+      completedStages: [...completedStages],
+    });
+
+    const hookRes = await sendSignedWebhook(webhookUrl, {
+      event: "completed_audit",
+      requestId,
+      completedStages,
+      callbackMeta,
+      artifacts: result.artifacts,
+      imagesBase64: result.imagesBase64,
+    });
+
+    if (hookRes && hookRes.reportSlug) {
+      broadcastWsEvent(requestId, {
+        type: "completed",
+        status: "Completed",
+        progressStage: "Review complete",
+        completedStages,
+        reportSlug: hookRes.reportSlug,
+        previewImageUrl: hookRes.previewImageUrl,
+      });
+    } else {
+      await sendSignedWebhook(webhookUrl, {
+        event: "failed",
+        requestId,
+        completedStages,
+        error: hookRes?.error || "Could not finalize report webhook payload on app server.",
+      });
+      broadcastWsEvent(requestId, {
+        type: "failed",
+        status: "Failed",
+        progressStage: "Review failed",
+        completedStages,
+        errorMessage: hookRes?.error || "Could not finalize report webhook payload on app server.",
+      });
+    }
+  } catch (error) {
+    const errMsg = error instanceof Error ? error.message : "Worker audit error";
+    const hookFail = await sendSignedWebhook(webhookUrl, {
+      event: "failed",
+      requestId,
+      completedStages,
+      error: errMsg,
+    });
+    broadcastWsEvent(requestId, {
+      type: "failed",
+      status: "Failed",
+      progressStage: "Review failed",
+      completedStages,
+      errorMessage: hookFail?.errorMessage || errMsg,
+      errorEasySummary: hookFail?.errorEasySummary,
+    });
+  } finally {
+    clearInterval(heartbeatTimer);
+  }
+}
 
 app.post("/audit-async", async (req, res) => {
   if (WORKER_SECRET) {
@@ -4832,149 +5110,44 @@ app.post("/audit-async", async (req, res) => {
     return res.status(400).json({ error: err instanceof Error ? err.message : "Invalid URL" });
   }
 
-  const queuePos = activeOrQueuedJobs + 1;
+  const queueLane = auditDepth === "standard" ? "quick" : "full";
+  const pendingCount = quickJobQueue.length + fullJobQueue.length;
+  if (pendingCount >= MAX_LOCAL_QUEUE) {
+    return res.status(503).json({
+      error: "Worker queue is temporarily at capacity. Please retry shortly.",
+    });
+  }
+
+  const laneDepth = queueLane === "quick" ? quickJobQueue.length : activeJobsCount + fullJobQueue.length;
+  const queuePos = laneDepth + 1;
   broadcastWsEvent(requestId, {
     type: "progress",
     status: "Reviewing",
+    queuePosition: queuePos,
+    queueLane,
     progressStage:
       queuePos > 1
-        ? `Queued on remote browser worker (position #${queuePos})`
+        ? `Queued on remote browser worker (#${queuePos} in ${queueLane} lane)`
         : "Queued on remote browser worker",
     completedStages: [],
   });
-  res.status(202).json({ accepted: true, requestId, queuePosition: queuePos });
+  res.status(202).json({ accepted: true, requestId, queuePosition: queuePos, queueLane });
 
-  enqueueWorkerJob(async () => {
-    const completedStages = [];
-    let currentStage = "Launching headless browser & connecting";
-    let sentEarlyHero = false;
-
-    const emitStage = async (nextStage, earlyHeroBuf) => {
-      if (currentStage && currentStage !== nextStage && !completedStages.includes(currentStage)) {
-        completedStages.push(currentStage);
-      }
-      currentStage = nextStage;
-      broadcastWsEvent(requestId, {
-        type: "progress",
-        status: "Reviewing",
-        progressStage: nextStage,
-        completedStages: [...completedStages],
-      });
-      const includeHero = Boolean(!sentEarlyHero && earlyHeroBuf && Buffer.isBuffer(earlyHeroBuf));
-      if (includeHero) sentEarlyHero = true;
-      await sendSignedWebhook(webhookUrl, {
-        event: "progress",
+  enqueueWorkerJob(
+    () =>
+      executeAndDeliverWebhookAudit({
         requestId,
-        progressStage: nextStage,
-        completedStages: [...completedStages],
-        ...(includeHero ? { earlyHeroBase64: earlyHeroBuf.toString("base64") } : {}),
-      }).catch(() => {});
-    };
-
-    const heartbeatTimer = setInterval(() => {
-      sendSignedWebhook(webhookUrl, {
-        event: "progress",
-        requestId,
-        progressStage: currentStage,
-        completedStages: [...completedStages],
-      }).catch(() => {});
-    }, 25000);
-
-    try {
-      const result = await Promise.race([
-        runHeadlessAudit({
-          url,
-          category,
-          focusQuestion,
-          auditDepth,
-          authConfig,
-          resumeInput,
-          onStage: emitStage,
-        }),
-        new Promise((_, reject) =>
-          setTimeout(
-            () => reject(new Error("Render worker exceeded 270s audit timeout while loading heavy page assets.")),
-            270000
-          )
-        ),
-      ]);
-
-      // Keep webhook payload cleanly below Vercel's 4.5 MB limit
-      let totalB64 = Object.values(result.imagesBase64).reduce((s, v) => s + String(v || "").length, 0);
-      if (totalB64 > 3400000) {
-        const trimKeys = Object.keys(result.imagesBase64)
-          .filter((k) => /^atoz_\d+$/.test(k))
-          .sort((a, b) => Number(b.slice(5)) - Number(a.slice(5)));
-        for (const k of trimKeys) {
-          if (totalB64 <= 3400000) break;
-          totalB64 -= result.imagesBase64[k].length;
-          delete result.imagesBase64[k];
-        }
-      }
-
-      if (currentStage && !completedStages.includes(currentStage)) {
-        completedStages.push(currentStage);
-      }
-      broadcastWsEvent(requestId, {
-        type: "progress",
-        status: "Reviewing",
-        progressStage: "Uploading screenshots & synthesizing AI critique",
-        completedStages: [...completedStages],
-      });
-
-      const hookRes = await sendSignedWebhook(webhookUrl, {
-        event: "completed_audit",
-        requestId,
-        completedStages,
+        url,
+        category,
+        focusQuestion,
+        auditDepth,
+        authConfig,
+        resumeInput,
+        webhookUrl,
         callbackMeta,
-        artifacts: result.artifacts,
-        imagesBase64: result.imagesBase64,
-      });
-
-      if (hookRes && hookRes.reportSlug) {
-        broadcastWsEvent(requestId, {
-          type: "completed",
-          status: "Completed",
-          progressStage: "Review complete",
-          completedStages,
-          reportSlug: hookRes.reportSlug,
-          previewImageUrl: hookRes.previewImageUrl,
-        });
-      } else {
-        await sendSignedWebhook(webhookUrl, {
-          event: "failed",
-          requestId,
-          completedStages,
-          error: hookRes?.error || "Could not finalize report webhook payload on app server.",
-        });
-        broadcastWsEvent(requestId, {
-          type: "failed",
-          status: "Failed",
-          progressStage: "Review failed",
-          completedStages,
-          errorMessage: hookRes?.error || "Could not finalize report webhook payload on app server.",
-        });
-      }
-    } catch (error) {
-      const errMsg = error instanceof Error ? error.message : "Worker audit error";
-      const hookFail = await sendSignedWebhook(webhookUrl, {
-        event: "failed",
-        requestId,
-        completedStages,
-        error: errMsg,
-      });
-      broadcastWsEvent(requestId, {
-        type: "failed",
-        status: "Failed",
-        progressStage: "Review failed",
-        completedStages,
-        errorMessage: hookFail?.errorMessage || errMsg,
-        errorEasySummary: hookFail?.errorEasySummary,
-      });
-    } finally {
-      clearInterval(heartbeatTimer);
-    }
-  }).catch(() => {});
+      }),
+    queueLane
+  ).catch(() => {});
 });
 
 const httpServer = http.createServer(app);
@@ -5019,9 +5192,21 @@ wss.on("connection", (ws, requestId) => {
     try {
       ws.send(JSON.stringify(cached.event));
     } catch {}
+  } else if (redisPubClient) {
+    redisPubClient
+      .get(`sitescope:state:${requestId}`)
+      .then((raw) => {
+        if (raw && ws.readyState === 1) {
+          try {
+            ws.send(raw);
+          } catch {}
+        }
+      })
+      .catch(() => {});
   }
 
   ws.on("close", () => {
+    workerMetrics.wsDisconnects += 1;
     const r = wsRooms.get(requestId);
     if (r) {
       r.delete(ws);
@@ -5045,6 +5230,56 @@ const wsHeartbeat = setInterval(() => {
 
 wss.on("close", () => clearInterval(wsHeartbeat));
 
+async function initDistributedBullMqAndPubSub() {
+  const redisUrl = (process.env.REDIS_URL || process.env.BULLMQ_REDIS_URL || "").trim();
+  if (!/^rediss?:\/\//i.test(redisUrl)) return;
+  try {
+    const [{ default: IORedis }, { Worker }] = await Promise.all([
+      import("ioredis"),
+      import("bullmq"),
+    ]);
+    const tlsOpts = redisUrl.startsWith("rediss://") ? { rejectUnauthorized: false } : undefined;
+    redisPubClient = new IORedis(redisUrl, { maxRetriesPerRequest: null, tls: tlsOpts });
+    redisSubClient = new IORedis(redisUrl, { maxRetriesPerRequest: null, tls: tlsOpts });
+
+    await redisSubClient.psubscribe("sitescope:ws:*");
+    redisSubClient.on("pmessage", (_pattern, channel, message) => {
+      try {
+        const reqId = channel.replace(/^sitescope:ws:/, "");
+        const parsedMsg = JSON.parse(message);
+        deliverLocalWsFrame(reqId, parsedMsg);
+      } catch {}
+    });
+
+    const bullConn = new IORedis(redisUrl, { maxRetriesPerRequest: null, tls: tlsOpts });
+    const runBullJob = async (job, lane) => {
+      const payload = job.data || {};
+      const rssMb = Math.round(process.memoryUsage().rss / 1024 / 1024);
+      if (process.env.RENDER && activeJobsCount > 0 && rssMb >= WORKER_RSS_LIMIT_MB) {
+        await new Promise((r) => setTimeout(r, 4000));
+      }
+      await enqueueWorkerJob(() => executeAndDeliverWebhookAudit(payload), lane);
+    };
+
+    new Worker("sitescope-quick-audits", (job) => runBullJob(job, "quick"), {
+      connection: bullConn,
+      concurrency: WORKER_CONCURRENCY,
+    });
+    new Worker("sitescope-full-audits", (job) => runBullJob(job, "full"), {
+      connection: bullConn,
+      concurrency: Math.max(1, WORKER_CONCURRENCY),
+    });
+
+    bullmqActiveFlag = true;
+    console.log(
+      `SiteScope BullMQ distributed workers + Redis Pub/Sub active (concurrency=${WORKER_CONCURRENCY})`
+    );
+  } catch (err) {
+    console.error("Distributed Redis/BullMQ init skipped cleanly:", err instanceof Error ? err.message : err);
+  }
+}
+
 httpServer.listen(PORT, () => {
   console.log(`SiteScope Render Playwright & WebSocket Worker listening on port ${PORT}`);
+  void initDistributedBullMqAndPubSub();
 });

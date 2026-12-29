@@ -7,6 +7,8 @@ const nextConfig: NextConfig = {
     "@sparticuz/chromium",
     "axe-core",
     "@axe-core/playwright",
+    "bullmq",
+    "ioredis",
   ],
   outputFileTracingIncludes: {
     "/api/reviews": [

@@ -423,6 +423,8 @@ export function SubmitClient({
               status?: ReviewRequestRecord["status"];
               progressStage?: string;
               completedStages?: string[];
+              queuePosition?: number;
+              queueLane?: "quick" | "full";
               previewImageUrl?: string;
               reportSlug?: string;
               errorMessage?: string;
@@ -1577,7 +1579,13 @@ export function SubmitClient({
                           <ButtonSpinner className="w-3.5 h-3.5 text-[#394982]" />
                           <span>LIVE AUDIT · {activeJob.status}</span>
                         </span>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {activeJob.queuePosition && activeJob.queuePosition > 1 && (
+                            <span className="rounded-full bg-[#394982] text-[#faf9f4] px-2.5 py-0.5 font-mono-meta text-[10px]">
+                              Queue #{activeJob.queuePosition} ·{" "}
+                              {activeJob.queueLane === "quick" ? "Quick lane" : "Full lane"}
+                            </span>
+                          )}
                           <span
                             className={`rounded-full border px-2 py-0.5 font-mono-meta text-[10px] ${
                               wsConnectionState === "error"

@@ -37,6 +37,13 @@ import {
 } from "@/lib/point-to-point";
 import { DEFAULT_USER_SETTINGS } from "@/lib/settings-defaults";
 import {
+  buildQueueProgressText,
+  computeDynamicAuditEtaSec,
+  getAuditQueueLane,
+  isDistributedQueueConfigured,
+  MAX_CONCURRENT_AUDITS_PER_USER,
+} from "@/lib/queue";
+import {
   getWorkerWsUrl,
   signWebhookBody,
   signWsToken,
@@ -1010,5 +1017,34 @@ describe("Point-to-point button, pin & funnel helpers", () => {
     expect(summary.fixedCount).toBeGreaterThanOrEqual(1);
     expect(summary.regressionCount).toBeGreaterThanOrEqual(1);
     expect(summary.inconclusiveCount).toBeGreaterThanOrEqual(1);
+  });
+
+  it("computes distributed queue lanes, dynamic ETA, and fallback state accurately", () => {
+    expect(MAX_CONCURRENT_AUDITS_PER_USER).toBe(2);
+    expect(getAuditQueueLane("standard")).toBe("quick");
+    expect(getAuditQueueLane("full")).toBe("full");
+    expect(
+      buildQueueProgressText({
+        status: "Reviewing",
+        queuePosition: 4,
+        queueLane: "full",
+      })
+    ).toBe("Queued (#4 in Full A–Z lane)");
+    expect(
+      computeDynamicAuditEtaSec({
+        auditDepth: "standard",
+        queuePosition: 1,
+        workerCount: 1,
+      })
+    ).toBe(34);
+    expect(
+      computeDynamicAuditEtaSec({
+        auditDepth: "full",
+        queuePosition: 5,
+        avgFullSec: 90,
+        workerCount: 4,
+      })
+    ).toBe(160);
+    expect(typeof isDistributedQueueConfigured()).toBe("boolean");
   });
 });

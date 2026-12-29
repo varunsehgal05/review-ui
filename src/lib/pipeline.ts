@@ -105,17 +105,25 @@ export async function dispatchAsyncWorkerAudit(
   resumeInput?: { resumeUrl?: string; resumeText?: string; jobDescription?: string },
   timeoutMs = 8500,
   requestOrigin?: string | null
-): Promise<{ dispatched: boolean; fatalError?: string }> {
+): Promise<{
+  dispatched: boolean;
+  fatalError?: string;
+  queuePosition?: number;
+  queueLane?: "quick" | "full";
+  queueBackend?: "bullmq" | "worker-fifo";
+  overloaded?: boolean;
+}> {
   const workerUrl = process.env.RENDER_WORKER_URL?.trim().replace(/\/$/, "");
-  if (!workerUrl) return { dispatched: false };
-
   const secret = process.env.RENDER_WORKER_SECRET?.trim() || "";
   const webhookUrl = `${getPublicAppUrl(requestOrigin)}/api/webhooks/worker`;
-  const workerIsRemote = !/^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(workerUrl);
+  const workerIsRemote = workerUrl
+    ? !/^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(workerUrl)
+    : false;
   const webhookIsLocal = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?/i.test(webhookUrl);
   if (workerIsRemote && webhookIsLocal) {
     return { dispatched: false };
   }
+
   const payload = {
     requestId: record.id,
     url: record.url,
@@ -138,6 +146,28 @@ export async function dispatchAsyncWorkerAudit(
       : {}),
   };
 
+  // Prefer shared Redis + BullMQ distributed queue when configured
+  try {
+    const { isDistributedQueueConfigured, enqueueDistributedAuditJob } = await import(
+      "@/lib/queue"
+    );
+    if (isDistributedQueueConfigured()) {
+      const bullRes = await enqueueDistributedAuditJob(payload);
+      if (bullRes.enqueued) {
+        return {
+          dispatched: true,
+          queuePosition: bullRes.queuePosition,
+          queueLane: bullRes.lane,
+          queueBackend: "bullmq",
+        };
+      }
+    }
+  } catch {
+    // Fall through cleanly to direct HTTP worker dispatch if Redis temporarily unreachable
+  }
+
+  if (!workerUrl) return { dispatched: false };
+
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
       const res = await fetch(`${workerUrl}/audit-async`, {
@@ -150,7 +180,19 @@ export async function dispatchAsyncWorkerAudit(
         signal: AbortSignal.timeout(timeoutMs),
       });
       if (res.status === 202 || res.ok) {
-        return { dispatched: true };
+        const body = (await res.json().catch(() => ({}))) as {
+          queuePosition?: number;
+          queueLane?: "quick" | "full";
+        };
+        return {
+          dispatched: true,
+          queuePosition: body.queuePosition,
+          queueLane: body.queueLane,
+          queueBackend: "worker-fifo",
+        };
+      }
+      if (res.status === 503) {
+        return { dispatched: false, overloaded: true };
       }
       if (res.status >= 400 && res.status < 500 && res.status !== 404) {
         const errJson = (await res.json().catch(() => ({}))) as { error?: string };

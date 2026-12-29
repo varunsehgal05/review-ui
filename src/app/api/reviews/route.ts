@@ -11,8 +11,11 @@ import {
   verifySameOrigin,
 } from "@/lib/security";
 import {
+  countActiveRequestsByEmail,
   countRecentRequestsByEmail,
+  findActiveDuplicateRequest,
   generateId,
+  getQueueMetricsSummary,
   getReportBySlug,
   listReportsByEmail,
   listRequestsByEmail,
@@ -20,6 +23,13 @@ import {
   saveRequest,
   updateRequest,
 } from "@/lib/storage";
+import {
+  buildQueueProgressText,
+  computeDynamicAuditEtaSec,
+  getAuditQueueLane,
+  isDistributedQueueConfigured,
+  MAX_CONCURRENT_AUDITS_PER_USER,
+} from "@/lib/queue";
 import { getWorkerWsUrl } from "@/lib/worker-auth";
 import type {
   AuditAuthConfig,
@@ -118,6 +128,37 @@ export async function POST(request: Request) {
       ? (body.reviewLevel as ReviewLevel)
       : "intermediate";
     const auditDepth: "standard" | "full" = body.auditDepth === "standard" ? "standard" : "full";
+
+    // Prevent duplicate concurrent submissions for the exact same site/depth by the same user
+    const existingActive = await findActiveDuplicateRequest(email, normalizedUrl, auditDepth);
+    if (existingActive) {
+      const wsUrlExisting = getWorkerWsUrl(existingActive.id);
+      return NextResponse.json(
+        {
+          request: existingActive,
+          deduplicated: true,
+          liveTransport: {
+            mode: wsUrlExisting ? "websocket" : "sse",
+            wsUrl: wsUrlExisting,
+            streamUrl: `/api/reviews/${existingActive.id}/stream`,
+          },
+        },
+        { status: 200 }
+      );
+    }
+
+    // Per-user concurrent audit quota prevents one user from monopolizing all workers
+    if (!isAdminEmail(email)) {
+      const activeByUser = await countActiveRequestsByEmail(email);
+      if (activeByUser >= MAX_CONCURRENT_AUDITS_PER_USER) {
+        return NextResponse.json(
+          {
+            error: `You already have ${activeByUser} active audits running (max ${MAX_CONCURRENT_AUDITS_PER_USER} simultaneous audits per account). Wait for one to finish first.`,
+          },
+          { status: 429 }
+        );
+      }
+    }
     const targetRole = (body.targetRole || "").trim().slice(0, 80);
     const focusQuestion = (body.focusQuestion || "").trim().slice(0, 500);
     const modCheck = checkSafeFields([
@@ -192,6 +233,29 @@ export async function POST(request: Request) {
       }
     }
 
+    const queueMetrics = await getQueueMetricsSummary().catch(() => ({
+      activeCount: 0,
+      queuedCount: 0,
+      quickWaitingCount: 0,
+      fullWaitingCount: 0,
+      avgDurationSec: null,
+      p95DurationSec: null,
+      recentFailedCount: 0,
+    }));
+    const queueLane = getAuditQueueLane(auditDepth);
+    const initialQueuePosition = Math.max(
+      1,
+      (queueLane === "quick"
+        ? queueMetrics.quickWaitingCount
+        : queueMetrics.activeCount) + 1
+    );
+    const estimatedDurationSec = computeDynamicAuditEtaSec({
+      auditDepth,
+      queuePosition: initialQueuePosition,
+      avgFullSec: queueMetrics.avgDurationSec,
+      workerCount: Number(process.env.WORKER_INSTANCE_COUNT || 1),
+    });
+
     const now = new Date().toISOString();
     const record: ReviewRequestRecord = {
       id: generateId(4),
@@ -200,13 +264,24 @@ export async function POST(request: Request) {
       siteCategory,
       reviewLevel,
       auditDepth,
-      estimatedDurationSec: auditDepth === "full" ? 110 : 34,
+      estimatedDurationSec,
+      queuePosition: initialQueuePosition,
+      queueLane,
+      queueBackend: isDistributedQueueConfigured()
+        ? "bullmq"
+        : process.env.RENDER_WORKER_URL?.trim()
+          ? "worker-fifo"
+          : "direct",
       resumeUrl,
       authenticatedVisit: Boolean(sanitizedAuth),
       targetRole: targetRole || "General visitor",
       focusQuestion,
       status: "New",
-      progressStage: "Queued for browser audit",
+      progressStage: buildQueueProgressText({
+        status: "New",
+        queuePosition: initialQueuePosition,
+        queueLane,
+      }),
       version,
       previousReportSlug,
       createdAt: now,
@@ -215,7 +290,8 @@ export async function POST(request: Request) {
 
     await saveRequest(record);
 
-    const hasRemoteWorker = Boolean(process.env.RENDER_WORKER_URL?.trim());
+    const hasRemoteWorker =
+      Boolean(process.env.RENDER_WORKER_URL?.trim()) || isDistributedQueueConfigured();
     const resumePayload = {
       ...(resumeUrl ? { resumeUrl } : {}),
       ...(resumeText ? { resumeText } : {}),
@@ -260,12 +336,38 @@ export async function POST(request: Request) {
         );
       }
 
+      if (quickDispatch.overloaded) {
+        await updateRequest(record.id, {
+          status: "Failed",
+          progressStage: "Worker capacity full",
+          errorMessage:
+            "Browser workers are currently at maximum capacity. Please retry in 30 seconds.",
+        });
+        return NextResponse.json(
+          { error: "Workers are at capacity right now. Please retry in 30 seconds." },
+          { status: 503, headers: { "Retry-After": "30" } }
+        );
+      }
+
       if (quickDispatch.dispatched) {
+        const nextPos = quickDispatch.queuePosition ?? record.queuePosition;
+        const nextStage =
+          quickDispatch.queueBackend === "bullmq"
+            ? buildQueueProgressText({
+                status: "Reviewing",
+                queuePosition: nextPos,
+                queueLane: quickDispatch.queueLane ?? record.queueLane,
+              })
+            : "Queued on remote browser worker";
         record.status = "Reviewing";
-        record.progressStage = "Queued on remote browser worker";
+        record.progressStage = nextStage;
+        record.queuePosition = nextPos;
+        if (quickDispatch.queueBackend) record.queueBackend = quickDispatch.queueBackend;
         await updateRequest(record.id, {
           status: "Reviewing",
-          progressStage: "Queued on remote browser worker",
+          progressStage: nextStage,
+          queuePosition: nextPos,
+          queueBackend: record.queueBackend,
         });
       } else {
         // Cold Render wake-up: finish webhook dispatch cleanly inside after() so client opens WebSocket/SSE immediately
