@@ -6,6 +6,7 @@ import {
   MAX_CONCURRENT_AUDITS_PER_DOMAIN,
   MAX_CONCURRENT_AUDITS_PER_USER,
 } from "@/lib/queue";
+import { evaluateSiteReviewQuota, MAX_SITE_REVIEWS_PER_USER } from "@/lib/quotas";
 import {
   countActiveRequestsByEmail,
   countRecentRequestsByEmail,
@@ -64,6 +65,11 @@ export default async function UsagePage() {
     listApiKeysByEmail(email),
   ]);
 
+  const quota = evaluateSiteReviewQuota({ email, existingRequests: requests });
+  const reviewLimit = quota.maxReviews;
+  const reviewPct = reviewLimit
+    ? Math.min(100, Math.round((quota.usedReviews / reviewLimit) * 100))
+    : 0;
   const hourlyLimit = admin ? null : 12;
   const hourlyPct = hourlyLimit ? Math.min(100, Math.round((usedLastHour / hourlyLimit) * 100)) : 0;
 
@@ -99,7 +105,10 @@ export default async function UsagePage() {
               Usage &amp; <em className="editorial-em">quotas.</em>
             </h1>
             <p className="font-mono-meta text-[12px] text-[#4a5572]">
-              Account: {email} · Plan: {admin ? "Co-Admin (Exempt from hourly caps)" : "Free Tier (12 audits/hr · 2 concurrent)"}
+              Account: {email} · Plan:{" "}
+              {admin
+                ? "Co-Admin (∞ Unlimited site reviews)"
+                : `Free Tier (${MAX_SITE_REVIEWS_PER_USER} site reviews max · 2 concurrent)`}
             </p>
           </div>
           <Link
@@ -111,7 +120,29 @@ export default async function UsagePage() {
         </div>
 
         {/* Live Quota Meters */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-5 space-y-3">
+            <div className="font-eyebrow text-[#394982]">SITE REVIEWS QUOTA</div>
+            <div className="font-editorial text-[32px] text-[#141b33]">
+              {quota.usedReviews} / {reviewLimit ?? "∞"}
+            </div>
+            <div className="h-2 w-full rounded-full bg-[#e5e8f1] overflow-hidden">
+              <div
+                className={`h-full rounded-full ${
+                  reviewLimit && quota.usedReviews >= reviewLimit
+                    ? "bg-[#963c29]"
+                    : "bg-[#141b33]"
+                }`}
+                style={{ width: `${admin ? 12 : Math.max(4, reviewPct)}%` }}
+              />
+            </div>
+            <div className="font-mono-meta text-[11px] text-[#4a5572]">
+              {admin
+                ? "Unlimited admin allowance"
+                : `${quota.remainingReviews} slot(s) remaining (delete old reviews to free slots)`}
+            </div>
+          </div>
+
           <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-5 space-y-3">
             <div className="font-eyebrow text-[#394982]">HOURLY AUDIT RATE</div>
             <div className="font-editorial text-[32px] text-[#141b33]">

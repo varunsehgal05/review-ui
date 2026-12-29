@@ -5,6 +5,7 @@ import { validateTargetUrl } from "@/lib/auditor";
 import { enforceRequestNotBanned } from "@/lib/bans";
 import { checkSafeFields } from "@/lib/moderation";
 import { dispatchAsyncWorkerAudit, runReviewPipeline } from "@/lib/pipeline";
+import { checkUserReviewQuota } from "@/lib/quotas";
 import {
   buildQueueProgressText,
   computeDynamicAuditEtaSec,
@@ -116,6 +117,14 @@ export async function POST(request: Request) {
     );
   }
   const cappedUrls = uniqueNormalized.slice(0, isAdminEmail(email) ? 10 : MAX_URLS_PER_BATCH);
+
+  const quota = await checkUserReviewQuota(email, cappedUrls.length);
+  if (!quota.allowed) {
+    return NextResponse.json(
+      { error: quota.error || "Free account limit reached (max 5 site reviews)." },
+      { status: 429 }
+    );
+  }
 
   // Verify live reachability cleanly before queuing
   const reachResults = await Promise.all(

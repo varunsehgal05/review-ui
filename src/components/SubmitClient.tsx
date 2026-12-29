@@ -9,6 +9,7 @@ import { BrandMark } from "@/components/BrandMark";
 import { useSitePreferences } from "@/components/SitePreferencesProvider";
 import { ButtonSpinner } from "@/components/Spinner";
 import { explainAuditFailure } from "@/lib/error-explainer";
+import { MAX_SITE_REVIEWS_PER_USER } from "@/lib/quotas";
 import { SCENARIO_PRESETS } from "@/lib/scenarios";
 import {
   signInWithFirebaseGoogle,
@@ -1950,7 +1951,8 @@ export function SubmitClient({
                   <div className="space-y-3 pt-2 border-t border-[#d4d8e4]">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h2 className="font-eyebrow text-[#394982]">
-                        Your reviews ({requests.length})
+                        Your reviews ({requests.length}
+                        {isAdmin ? " · ∞" : ` / ${MAX_SITE_REVIEWS_PER_USER}`})
                       </h2>
                       {requests.length > 1 && (
                         <div className="flex items-center gap-1 text-[11px] font-mono-meta">
@@ -2581,11 +2583,27 @@ jobs:
                           <span>Inputs locked</span>
                         </span>
                       )}
+                      <span className="rounded-full border border-[#cbd0de] bg-[#eef1f8] px-2.5 py-0.5 font-mono-meta text-[11px] text-[#394982]">
+                        {isAdmin
+                          ? "Admin · ∞ reviews"
+                          : `${requests.filter((r) => r.status !== "Declined").length}/${MAX_SITE_REVIEWS_PER_USER} reviews`}
+                      </span>
                       <span className="font-mono-meta text-[12px] text-[#4a5572]">
                         Signed in as {userEmail}
                       </span>
                     </div>
                   </div>
+
+                  {!isAdmin &&
+                    requests.filter((r) => r.status !== "Declined").length >=
+                      MAX_SITE_REVIEWS_PER_USER && (
+                      <div
+                        role="status"
+                        className="rounded-[10px] border border-[#f0c78a] bg-[#fef4d6] px-4 py-3 text-[13px] text-[#78530b]"
+                      >
+                        Free account limit reached ({MAX_SITE_REVIEWS_PER_USER}/{MAX_SITE_REVIEWS_PER_USER} site reviews). Delete an older review under <strong>Your reviews</strong> on the left to free a slot.
+                      </div>
+                    )}
 
                   {formError && (
                     <div

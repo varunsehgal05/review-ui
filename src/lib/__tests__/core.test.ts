@@ -40,6 +40,7 @@ import { signUserWebhookPayload } from "@/lib/user-webhooks";
 import { generateReportFromAudit } from "@/lib/llm-critic";
 import { evaluateMonitorRegression } from "@/lib/monitor-alerts";
 import { sanitizeCustomScenarios } from "@/lib/scenarios";
+import { evaluateSiteReviewQuota, MAX_SITE_REVIEWS_PER_USER } from "@/lib/quotas";
 import {
   buildAccessibilityScorecard,
   buildLcpAdvisor,
@@ -1338,5 +1339,58 @@ describe("Point-to-point button, pin & funnel helpers", () => {
       "navigate:/pricing",
       "verify_text:Monthly",
     ]);
+  });
+
+  it("caps normal users at 5 site reviews while granting admins infinite allowance", () => {
+    const fiveCompleted = Array.from({ length: 5 }, () => ({
+      status: "Completed" as const,
+    }));
+
+    const normalAtLimit = evaluateSiteReviewQuota({
+      email: "user@example.com",
+      existingRequests: fiveCompleted,
+    });
+    expect(normalAtLimit.allowed).toBe(false);
+    expect(normalAtLimit.maxReviews).toBe(MAX_SITE_REVIEWS_PER_USER);
+    expect(normalAtLimit.remainingReviews).toBe(0);
+
+    // Cancelled ("Declined") requests do not consume one of the 5 slots
+    const fourPlusDeclined = [
+      ...Array.from({ length: 4 }, () => ({ status: "Completed" as const })),
+      { status: "Declined" as const },
+    ];
+    const normalAvailable = evaluateSiteReviewQuota({
+      email: "user@example.com",
+      existingRequests: fourPlusDeclined,
+    });
+    expect(normalAvailable.allowed).toBe(true);
+    expect(normalAvailable.remainingReviews).toBe(1);
+
+    // Batch requests exceeding remaining slots are rejected cleanly
+    const batchTooLarge = evaluateSiteReviewQuota({
+      email: "user@example.com",
+      existingRequests: fourPlusDeclined,
+      requestedCount: 2,
+    });
+    expect(batchTooLarge.allowed).toBe(false);
+
+    // Admins have infinite allowance
+    const manyReviews = Array.from({ length: 50 }, () => ({
+      status: "Completed" as const,
+    }));
+    const adminPrimary = evaluateSiteReviewQuota({
+      email: "varun.sehgal02@gmail.com",
+      existingRequests: manyReviews,
+      requestedCount: 10,
+    });
+    const adminSecondary = evaluateSiteReviewQuota({
+      email: "sitescope.review@gmail.com",
+      existingRequests: manyReviews,
+      requestedCount: 10,
+    });
+    expect(adminPrimary.allowed).toBe(true);
+    expect(adminPrimary.maxReviews).toBeNull();
+    expect(adminSecondary.allowed).toBe(true);
+    expect(adminSecondary.maxReviews).toBeNull();
   });
 });

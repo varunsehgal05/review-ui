@@ -1,6 +1,8 @@
 import { after, NextResponse } from "next/server";
+import { isAdminEmail } from "@/lib/admin";
 import { validateTargetUrl } from "@/lib/auditor";
 import { runReviewPipeline } from "@/lib/pipeline";
+import { checkUserReviewQuota } from "@/lib/quotas";
 import {
   countRecentRequestsByEmail,
   generateId,
@@ -98,8 +100,18 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Invalid or missing API key." }, { status: 401 });
   }
 
+  if (!isAdminEmail(keyRecord.ownerEmail)) {
+    const quota = await checkUserReviewQuota(keyRecord.ownerEmail, 1);
+    if (!quota.allowed) {
+      return NextResponse.json(
+        { error: quota.error || "Free account limit reached (max 5 site reviews)." },
+        { status: 429 }
+      );
+    }
+  }
+
   const recentCount = await countRecentRequestsByEmail(keyRecord.ownerEmail, 60);
-  if (recentCount >= 20) {
+  if (!isAdminEmail(keyRecord.ownerEmail) && recentCount >= 20) {
     return NextResponse.json(
       { error: "API rate limit reached (20 audits/hour)." },
       { status: 429 }

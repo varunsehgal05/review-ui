@@ -5,6 +5,7 @@ import {
   MAX_CONCURRENT_AUDITS_PER_DOMAIN,
   MAX_CONCURRENT_AUDITS_PER_USER,
 } from "@/lib/queue";
+import { evaluateSiteReviewQuota } from "@/lib/quotas";
 import {
   countActiveRequestsByEmail,
   countRecentRequestsByEmail,
@@ -47,10 +48,15 @@ export async function GET() {
     listApiKeysByEmail(email),
   ]);
 
+  const quota = evaluateSiteReviewQuota({ email, existingRequests: requests });
+
   return NextResponse.json({
     email,
-    tier: admin ? "Admin (Unlimited)" : "Standard Free Tier",
+    tier: admin ? "Admin (∞ Unlimited)" : "Free Tier (5 Site Reviews Max)",
     quotas: {
+      maxReviewsLimit: quota.maxReviews,
+      usedReviews: quota.usedReviews,
+      remainingReviews: quota.remainingReviews,
       hourlyLimit: admin ? null : 12,
       usedLastHour,
       concurrentLimit: admin ? null : MAX_CONCURRENT_AUDITS_PER_USER,
