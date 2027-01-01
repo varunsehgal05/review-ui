@@ -1,4 +1,8 @@
 import crypto from "node:crypto";
+import {
+  formatChannelWebhookPayload,
+  inferIntegrationChannel,
+} from "@/lib/integrations";
 import { safeServerFetch } from "@/lib/security";
 import { listUserWebhooksByEmail, saveUserWebhook } from "@/lib/storage";
 import type { UserWebhookRecord, WebhookEventType } from "@/types/review";
@@ -13,12 +17,16 @@ export async function deliverSingleUserWebhook(
   payload: Record<string, unknown>
 ): Promise<{ ok: boolean; status: number | null; error?: string }> {
   const deliveryId = `del_${crypto.randomBytes(6).toString("hex")}`;
-  const rawBody = JSON.stringify({
+  const timestamp = new Date().toISOString();
+  const channel = hook.channel ?? inferIntegrationChannel(hook.targetUrl);
+  const formattedBody = formatChannelWebhookPayload({
+    channel,
     event,
     deliveryId,
-    timestamp: new Date().toISOString(),
-    ...payload,
+    timestamp,
+    payload,
   });
+  const rawBody = JSON.stringify(formattedBody);
 
   const secret = hook.signingSecret || hook.secretHash || hook.id;
   const sig = signUserWebhookPayload(secret, rawBody);

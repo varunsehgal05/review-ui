@@ -910,6 +910,10 @@ export interface ReviewRequestRecord {
   reportSlug?: string;
   version: number;
   previousReportSlug?: string;
+  guardianRunId?: string;
+  journeyMonitorId?: string;
+  guestTrialId?: string;
+  recipeId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -1006,6 +1010,7 @@ export interface UserWebhookRecord {
   id: string;
   ownerEmail: string;
   label: string;
+  channel?: IntegrationChannel;
   targetUrl: string;
   secretPreview: string;
   secretHash?: string;
@@ -1278,4 +1283,122 @@ export interface RumSummary {
   p75Cls?: number;
   p75InpMs?: number;
   lastSampleAt?: string;
+}
+
+export type IntegrationChannel =
+  | "webhook"
+  | "slack"
+  | "discord"
+  | "teams"
+  | "linear";
+
+export interface AuditRecipeRecord {
+  id: string;
+  ownerEmail: string; // "system" for built-in recipes
+  name: string;
+  description: string;
+  siteCategory: SiteCategory;
+  reviewLevel: ReviewLevel;
+  auditDepth: "standard" | "full";
+  auditMode: AuditMode;
+  simulationOptions?: AuditSimulationOptions;
+  focusQuestion: string;
+  targetRole: string;
+  customScenarios?: CustomTestScenarioInput[];
+  tags: string[];
+  isPublic: boolean;
+  createdAt: string;
+}
+
+export interface JourneyMonitorRecord {
+  id: string;
+  ownerEmail: string;
+  name: string;
+  url: string;
+  siteCategory: SiteCategory;
+  clientName?: string;
+  frequency: "every_6h" | "daily" | "weekly";
+  enabled: boolean;
+  steps: CustomTestStepInput[];
+  lastRunAt?: string;
+  lastReportSlug?: string;
+  lastPassed?: boolean;
+  lastFailedStepIndex?: number;
+  lastFailedStepLabel?: string;
+  lastSummary?: string;
+  createdAt: string;
+}
+
+export interface ChangeInboxItem {
+  id: string;
+  ownerEmail: string;
+  host: string;
+  url: string;
+  reportSlug: string;
+  previousReportSlug?: string;
+  severity: "high" | "medium" | "info";
+  category: "visual" | "dom" | "links" | "regression" | "journey";
+  title: string;
+  summary: string;
+  beforeImage?: string;
+  afterImage?: string;
+  acknowledged: boolean;
+  createdAt: string;
+}
+
+export interface ReleaseGuardianRun {
+  id: string;
+  ownerEmail: string;
+  repo: string;
+  branch: string;
+  prNumber?: number;
+  commitSha?: string;
+  previewUrl: string;
+  requestId?: string;
+  baselineReportSlug?: string;
+  reportSlug?: string;
+  status: "running" | "passed" | "review_required" | "failed";
+  mobileStatus: "passed" | "regression" | "pending";
+  navStatus: "passed" | "regression" | "pending";
+  a11yStatus: "passed" | "warning" | "pending";
+  visualChanged: boolean;
+  summary: string;
+  markdownComment: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FleetClientAssignment {
+  host: string;
+  ownerEmail: string;
+  clientName: string;
+  updatedAt: string;
+}
+
+export interface GuestTrialRecord {
+  id: string;
+  ipHash: string;
+  url: string;
+  requestId: string;
+  reportSlug?: string;
+  claimedByEmail?: string;
+  createdAt: string;
+}
+
+export interface ProductAnalyticsSnapshot {
+  totalUsers: number;
+  usersWithOneAudit: number;
+  usersWithTwoPlusAudits: number;
+  firstAuditCompletionPct: number;
+  secondAuditRatePct: number;
+  medianTimeToResultSec: number;
+  weeklyActiveUsers: number;
+  totalCompletedAudits: number;
+  activeMonitorsCount: number;
+  journeyMonitorsCount: number;
+  guardianRunsCount: number;
+  sharedOrPublicReportsCount: number;
+  retention7dPct: number;
+  retention30dPct: number;
+  topCategories: Array<{ category: string; count: number }>;
 }

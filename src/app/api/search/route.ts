@@ -11,7 +11,8 @@ import {
 const QUICK_PAGES = [
   { title: "Home · SiteScope", subtitle: "Landing & quick audit", href: "/" },
   { title: "Priority Dashboard", subtitle: "What should I fix next? Issues, monitors & RUM", href: "/dashboard" },
-  { title: "Review Desk · Submit a Site", subtitle: "Launch a full A–Z, Safe Mode, or Batch audit", href: "/submit" },
+  { title: "Fleet & Continuous Guardian", subtitle: "Website Fleet, Journey Monitors, Change Inbox, Release Guardian & Chrome Companion", href: "/fleet" },
+  { title: "Review Desk · Submit a Site", subtitle: "Launch a full A–Z, Audit Recipe, Safe Mode, or Batch audit", href: "/submit" },
   { title: "Audit Projects & Batches", subtitle: "Group page audits & monitor batch progress", href: "/projects" },
   { title: "Usage & Quotas", subtitle: "Rate limits, concurrent slots & Redis status", href: "/usage" },
   { title: "Domain Leaderboard 🏆", subtitle: "Ranked portfolios & 1,000-pt leaderboard", href: "/leaderboard" },

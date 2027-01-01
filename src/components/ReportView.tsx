@@ -750,6 +750,16 @@ export function ReportView({
     questionToConfirm: string;
     engine?: string;
   } | null>(null);
+  const [trialClaimId, setTrialClaimId] = useState<string | null>(null);
+  const [claimStatusMsg, setClaimStatusMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      const tc = sp.get("trialClaim");
+      if (tc) setTrialClaimId(tc);
+    } catch {}
+  }, []);
 
   useEffect(() => {
     fetch(`/api/rum?host=${encodeURIComponent(report.siteHost)}`)
@@ -1285,6 +1295,14 @@ export function ReportView({
 
           <div className="flex items-center gap-2 shrink-0 text-[13px] relative">
             <Link
+              href={`/card/${report.slug}`}
+              className="hidden sm:inline-flex items-center gap-1 rounded-full border border-[#cbd0de] bg-[#fffefa] px-3 py-1.5 text-[12px] font-medium text-[#394982] hover:bg-[#eef1f8] transition-colors whitespace-nowrap"
+              title="Open public Shareable Quality Card & embed badge"
+            >
+              Quality Card ↗
+            </Link>
+
+            <Link
               href={`/submit?rereviewUrl=${encodeURIComponent(report.targetUrl)}&previousSlug=${encodeURIComponent(report.slug)}&auditDepth=full`}
               className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-[#cbd0de] bg-[#fffefa] px-3.5 py-1.5 text-[12px] font-medium text-[#141b33] hover:bg-[#eef1f8] transition-colors whitespace-nowrap"
               title="Run a fresh Full A–Z interactive re-audit across all apps, tabs & buttons"
@@ -1469,6 +1487,13 @@ export function ReportView({
                     </Link>
                   )}
                   <Link
+                    href={`/card/${report.slug}`}
+                    onClick={() => setMoreOpen(false)}
+                    className="sm:hidden block px-4 py-2 text-[#394982] hover:bg-[#eef1f8] no-underline"
+                  >
+                    Quality Card ↗
+                  </Link>
+                  <Link
                     href={`/submit?rereviewUrl=${encodeURIComponent(report.targetUrl)}&previousSlug=${encodeURIComponent(report.slug)}&auditDepth=full`}
                     onClick={() => setMoreOpen(false)}
                     className="sm:hidden block px-4 py-2 text-[#394982] hover:bg-[#eef1f8] no-underline"
@@ -1539,6 +1564,45 @@ export function ReportView({
       <main>
         {/* 0. HERO / OVERVIEW */}
         <section id="overview" className="wrap-editorial py-10 sm:py-12 lg:py-14 space-y-10">
+          {(trialClaimId || report.ownerEmail === "guest@sitescope.local") && (
+            <div className="no-print rounded-[12px] border border-[#394982] bg-[#eef1f8] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-[13px]">
+              <div>
+                <strong>Guest Quick Preview:</strong> Create a free account or sign in to save this report, enable continuous monitoring, and unlock A–Z deep audits.
+                {claimStatusMsg && (
+                  <span className="ml-2 font-mono-meta text-[12px] text-[#245c4b]">
+                    {claimStatusMsg}
+                  </span>
+                )}
+              </div>
+              {userEmail && trialClaimId ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await fetch("/api/trial/claim", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ requestId: trialClaimId }),
+                    });
+                    const d = (await res.json().catch(() => ({}))) as { claimed?: boolean };
+                    setClaimStatusMsg(
+                      d.claimed ? "Saved to your account ✓" : "Already saved or unavailable."
+                    );
+                  }}
+                  className="rounded-full bg-[#141b33] text-[#f5d565] px-4 py-1.5 text-[12px] font-medium cursor-pointer"
+                >
+                  Save to My Account ✓
+                </button>
+              ) : (
+                <Link
+                  href={`/submit?callbackUrl=${encodeURIComponent(`/r/${report.slug}${trialClaimId ? `?trialClaim=${trialClaimId}` : ""}`)}`}
+                  className="rounded-full bg-[#141b33] text-[#f5d565] px-4 py-1.5 text-[12px] font-medium"
+                >
+                  Sign in to Save ↗
+                </Link>
+              )}
+            </div>
+          )}
+
           {report.diagnostics.enrichmentStatus === "enriching" && (
             <div
               role="status"
@@ -4419,6 +4483,60 @@ export function ReportView({
                   Accessibility, LCP root cause &amp; security headers
                 </h2>
               </div>
+
+              {/* Journey / Custom Scenario Step Results */}
+              {report.diagnostics.customScenarioResults && report.diagnostics.customScenarioResults.length > 0 && (
+                <div className="rounded-[14px] border border-[#cbd0de] bg-[#fffefa] p-6 space-y-4">
+                  <div className="font-eyebrow text-[#394982]">
+                    VISITOR JOURNEY &amp; SCENARIO VERIFICATION ({report.diagnostics.customScenarioResults.length})
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {report.diagnostics.customScenarioResults.map((sc, sIdx) => (
+                      <div
+                        key={sIdx}
+                        className="rounded-[12px] border border-[#dce1ee] bg-[#faf9f4] p-4 space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-editorial text-[20px] text-[#141b33]">
+                            {sc.name}
+                          </span>
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 font-mono-meta text-[10.5px] uppercase ${
+                              sc.passed
+                                ? "bg-[#e3f2ec] text-[#245c4b]"
+                                : "bg-[#fce8e6] text-[#963c29]"
+                            }`}
+                          >
+                            {sc.passed ? "Passed ✓" : "Failed Step"}
+                          </span>
+                        </div>
+                        <p className="text-[12.5px] text-[#4a5572]">
+                          {sc.passed
+                            ? `All ${sc.steps.length} step(s) passed cleanly.`
+                            : `Failed at step ${(sc.steps.find((s) => !s.passed)?.index ?? 0) + 1} of ${sc.steps.length}.`}
+                        </p>
+                        <div className="space-y-1.5">
+                          {sc.steps.map((st) => (
+                            <div
+                              key={st.index}
+                              className={`flex items-center justify-between gap-2 rounded px-2.5 py-1.5 text-[11.5px] font-mono-meta border ${
+                                st.passed
+                                  ? "border-[#b9decb] bg-[#eef7f3]/70 text-[#245c4b]"
+                                  : "border-[#e6beb7] bg-[#fce8e6] text-[#963c29]"
+                              }`}
+                            >
+                              <span className="truncate">
+                                {st.index + 1}. {st.action} ({st.target}) — {st.detail}
+                              </span>
+                              <span className="shrink-0">{st.durationMs}ms</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Benchmarking Strip */}
               {benchmarking && (

@@ -13,11 +13,21 @@ import {
 } from "@/lib/mailer";
 import { isMongoConfigured } from "@/lib/mongo";
 import { computeCategoryBenchmark } from "@/lib/benchmarking";
+import {
+  buildChangeInboxEntriesFromRun,
+  evaluateReleaseGuardianRun,
+} from "@/lib/guardian";
 import { detectWebsiteChangeDelta } from "@/lib/intelligence";
 import { verifyIssuesAcrossVersions } from "@/lib/point-to-point";
 import {
+  generateId,
+  getJourneyMonitorById,
+  getReleaseGuardianRunByRequestId,
   getReportBySlug,
   getRequest,
+  saveChangeInboxItem,
+  saveJourneyMonitor,
+  saveReleaseGuardianRun,
   saveReport,
   saveReportImage,
   slugifyReportName,
@@ -258,8 +268,9 @@ export async function sendReportCompletionNotifications(
 ): Promise<void> {
   const latest = await getRequest(record.id).catch(() => null);
   const alreadyEmailed = Boolean(latest?.completionEmailSentAt);
+  const isGuestTrial = record.ownerEmail === "guest@sitescope.local";
 
-  if (hasEmailDelivery() && !alreadyEmailed) {
+  if (hasEmailDelivery() && !alreadyEmailed && !isGuestTrial) {
     const baseUrl = getPublicAppUrl();
     const reportUrl = `${baseUrl}/r/${report.slug}`;
     const s = report.diagnostics.scores;
@@ -324,24 +335,96 @@ export async function sendReportCompletionNotifications(
     scores: s,
   }).catch(() => {});
 
-  if (report.previousReportSlug) {
-    const prev = await getReportBySlug(report.previousReportSlug).catch(() => null);
-    if (prev) {
-      const diff = verifyIssuesAcrossVersions(prev, report);
-      if (diff.regressionCount > 0) {
-        await dispatchUserWebhooksForEvent(record.ownerEmail, "audit.regression", {
-          requestId: record.id,
-          reportSlug: report.slug,
-          reportUrl: `${baseUrl}/r/${report.slug}`,
-          targetUrl: report.targetUrl,
-          previousVersion: prev.version,
-          currentVersion: report.version,
-          regressionCount: diff.regressionCount,
-          fixedCount: diff.fixedCount,
-          unresolvedCount: diff.unresolvedCount,
-        }).catch(() => {});
-      }
+  const prevReport = report.previousReportSlug
+    ? await getReportBySlug(report.previousReportSlug).catch(() => null)
+    : null;
+
+  if (prevReport) {
+    const diff = verifyIssuesAcrossVersions(prevReport, report);
+    if (diff.regressionCount > 0) {
+      await dispatchUserWebhooksForEvent(record.ownerEmail, "audit.regression", {
+        requestId: record.id,
+        reportSlug: report.slug,
+        reportUrl: `${baseUrl}/r/${report.slug}`,
+        targetUrl: report.targetUrl,
+        previousVersion: prevReport.version,
+        currentVersion: report.version,
+        regressionCount: diff.regressionCount,
+        fixedCount: diff.fixedCount,
+        unresolvedCount: diff.unresolvedCount,
+      }).catch(() => {});
     }
+  }
+
+  // Evaluate Journey Monitor step status & Change Inbox items cleanly
+  let journeyFailedStep:
+    | { index: number; label: string; name: string }
+    | undefined;
+  if (record.journeyMonitorId) {
+    const journey = await getJourneyMonitorById(record.journeyMonitorId).catch(
+      () => null
+    );
+    if (journey) {
+      const scenarioRes = report.diagnostics.customScenarioResults?.[0];
+      const failedStep = scenarioRes?.steps.find((st) => !st.passed);
+      const passed = Boolean(scenarioRes?.passed && !failedStep);
+      if (failedStep) {
+        journeyFailedStep = {
+          index: failedStep.index,
+          label: failedStep.target || failedStep.action,
+          name: journey.name,
+        };
+      }
+      await saveJourneyMonitor({
+        ...journey,
+        lastRunAt: new Date().toISOString(),
+        lastReportSlug: report.slug,
+        lastPassed: passed,
+        lastFailedStepIndex: failedStep ? failedStep.index : undefined,
+        lastFailedStepLabel: failedStep
+          ? `${failedStep.action}: ${failedStep.target}`
+          : undefined,
+        lastSummary: failedStep
+          ? `Failed Step ${failedStep.index + 1}: ${failedStep.detail}`
+          : `All ${scenarioRes?.steps.length ?? journey.steps.length} steps passed (${report.diagnostics.scores?.grade ?? "B"})`,
+      }).catch(() => {});
+    }
+  }
+
+  if (!isGuestTrial) {
+    const inboxEntries = buildChangeInboxEntriesFromRun({
+      idFactory: () => generateId(5),
+      ownerEmail: record.ownerEmail,
+      previousReport: prevReport,
+      currentReport: report,
+      journeyFailedStep,
+    });
+    for (const entry of inboxEntries) {
+      await saveChangeInboxItem(entry).catch(() => {});
+    }
+  }
+
+  // Finalize linked Release Guardian run if initiated from PR / Deployment webhook
+  const existingGuardian =
+    record.guardianRunId
+      ? await getReleaseGuardianRunByRequestId(record.id).catch(() => null)
+      : null;
+  if (existingGuardian) {
+    const evaluated = evaluateReleaseGuardianRun({
+      id: existingGuardian.id,
+      ownerEmail: existingGuardian.ownerEmail,
+      repo: existingGuardian.repo,
+      branch: existingGuardian.branch,
+      prNumber: existingGuardian.prNumber,
+      commitSha: existingGuardian.commitSha,
+      previewUrl: existingGuardian.previewUrl,
+      requestId: record.id,
+      previousReport: prevReport,
+      currentReport: report,
+      appOrigin: baseUrl,
+      createdAt: existingGuardian.createdAt,
+    });
+    await saveReleaseGuardianRun(evaluated).catch(() => {});
   }
 }
 

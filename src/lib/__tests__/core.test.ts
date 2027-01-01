@@ -84,6 +84,17 @@ import {
   diagnoseResumeParsing,
   extractStructuredJd,
 } from "@/lib/ats-scoring";
+import { BUILTIN_AUDIT_RECIPES } from "@/lib/recipes";
+import {
+  buildChangeInboxEntriesFromRun,
+  evaluateReleaseGuardianRun,
+} from "@/lib/guardian";
+import {
+  formatChannelWebhookPayload,
+  inferIntegrationChannel,
+} from "@/lib/integrations";
+import { computeProductAnalyticsSnapshot } from "@/lib/analytics";
+import { buildStoredZipArchive } from "@/lib/zip";
 import { reconcileStaleRequest } from "@/lib/storage";
 import { checkSafeFilename, checkSafeText } from "@/lib/moderation";
 import {
@@ -1659,5 +1670,97 @@ describe("Point-to-point button, pin & funnel helpers", () => {
     });
     expect(card.overall).toBeGreaterThanOrEqual(80);
     expect(card.atsParsing).toBe(90);
+  });
+
+  it("evaluates Release Guardian PR checks, Change Inbox alerts, Recipes, Integration Hub & Analytics", () => {
+    expect(BUILTIN_AUDIT_RECIPES.length).toBeGreaterThanOrEqual(6);
+
+    const prev = structuredClone(SAMPLE_REPORT);
+    prev.diagnostics.scores = { desktopScore: 8, mobileScore: 9, aiScore: 8, grade: "A" };
+    const curr = structuredClone(SAMPLE_REPORT);
+    curr.diagnostics.scores = { desktopScore: 7, mobileScore: 5, aiScore: 7, grade: "C" };
+
+    const gr = evaluateReleaseGuardianRun({
+      id: "grd_1",
+      ownerEmail: "dev@example.com",
+      repo: "varun/site",
+      branch: "feat/nav",
+      prNumber: 128,
+      previewUrl: "https://pr-128.vercel.app",
+      previousReport: prev,
+      currentReport: curr,
+      appOrigin: "https://sitescope.runs-on.dev",
+    });
+    expect(gr.status).toBe("review_required");
+    expect(gr.mobileStatus).toBe("regression");
+    expect(gr.markdownComment).toContain("Pull Request #128");
+
+    const inbox = buildChangeInboxEntriesFromRun({
+      idFactory: () => "chg_test",
+      ownerEmail: "dev@example.com",
+      previousReport: prev,
+      currentReport: curr,
+      regressionReasons: ["Mobile UX score dropped"],
+      journeyFailedStep: { index: 2, label: "Add to cart", name: "Checkout Flow" },
+    });
+    expect(inbox.length).toBeGreaterThanOrEqual(2);
+    expect(inbox.some((i) => i.category === "journey" && i.severity === "high")).toBe(true);
+
+    expect(inferIntegrationChannel("https://hooks.slack.com/services/A/B/C")).toBe("slack");
+    expect(inferIntegrationChannel("https://discord.com/api/webhooks/123/abc")).toBe("discord");
+    const slackBody = formatChannelWebhookPayload({
+      channel: "slack",
+      event: "audit.regression",
+      deliveryId: "d1",
+      timestamp: "2026-01-01T00:00:00.000Z",
+      payload: { url: "https://example.com", summary: "Dropped" },
+    });
+    expect(Array.isArray(slackBody.blocks)).toBe(true);
+
+    const analytics = computeProductAnalyticsSnapshot({
+      totalUsers: 2,
+      requests: [
+        {
+          id: "r1",
+          ownerEmail: "a@example.com",
+          url: "https://a.com",
+          siteCategory: "saas",
+          targetRole: "CTO",
+          focusQuestion: "Check",
+          status: "Completed",
+          progressStage: "Done",
+          version: 1,
+          createdAt: "2026-12-28T00:00:00.000Z",
+          updatedAt: "2026-12-28T00:01:00.000Z",
+        },
+        {
+          id: "r2",
+          ownerEmail: "a@example.com",
+          url: "https://a.com",
+          siteCategory: "saas",
+          targetRole: "CTO",
+          focusQuestion: "Check",
+          status: "Completed",
+          progressStage: "Done",
+          version: 2,
+          createdAt: "2026-12-29T00:00:00.000Z",
+          updatedAt: "2026-12-29T00:00:40.000Z",
+        },
+      ],
+      reports: [curr],
+      monitors: [],
+      journeys: [],
+      guardianRuns: [gr],
+    });
+    expect(analytics.secondAuditRatePct).toBe(100);
+    expect(analytics.medianTimeToResultSec).toBe(60);
+    expect(analytics.guardianRunsCount).toBe(1);
+
+    const zipBytes = buildStoredZipArchive([
+      { name: "manifest.json", content: '{"name":"SiteScope"}' },
+    ]);
+    // Standard ZIP Local File Header starts with PK (0x50, 0x4b, 0x03, 0x04)
+    expect(zipBytes[0]).toBe(0x50);
+    expect(zipBytes[1]).toBe(0x4b);
   });
 });

@@ -3,7 +3,8 @@ import {
   renderSiteScopeEmailHtml,
   sendNotificationEmail,
 } from "@/lib/mailer";
-import { ensureUserProfile } from "@/lib/storage";
+import { buildChangeInboxEntriesFromRun } from "@/lib/guardian";
+import { ensureUserProfile, generateId, saveChangeInboxItem } from "@/lib/storage";
 import { dispatchUserWebhooksForEvent } from "@/lib/user-webhooks";
 import type { ReportData, ScheduledMonitor } from "@/types/review";
 
@@ -110,6 +111,17 @@ export async function notifyMonitorRegressionIfDetected(params: {
   const compareUrl = params.previousReport
     ? `${appUrl}/compare?a=${encodeURIComponent(params.previousReport.slug)}&b=${encodeURIComponent(params.currentReport.slug)}`
     : reportUrl;
+
+  const inboxItems = buildChangeInboxEntriesFromRun({
+    idFactory: () => `chg_${generateId(5)}`,
+    ownerEmail: params.monitor.ownerEmail,
+    previousReport: params.previousReport,
+    currentReport: params.currentReport,
+    regressionReasons: result.reasons,
+  });
+  for (const item of inboxItems) {
+    await saveChangeInboxItem(item).catch(() => {});
+  }
 
   await dispatchUserWebhooksForEvent(params.monitor.ownerEmail, "audit.regression", {
     monitorId: params.monitor.id,

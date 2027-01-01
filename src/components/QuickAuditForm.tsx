@@ -9,6 +9,9 @@ export function QuickAuditForm() {
   const [url, setUrl] = useState("");
   const [fullAtoZ, setFullAtoZ] = useState(true);
   const [isPending, startTransition] = useTransition();
+  const [guestBusy, setGuestBusy] = useState(false);
+  const [guestStage, setGuestStage] = useState<string | null>(null);
+  const [guestError, setGuestError] = useState<string | null>(null);
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -23,8 +26,64 @@ export function QuickAuditForm() {
     });
   }
 
+  async function handleGuestPreview() {
+    const trimmed = url.trim();
+    if (!trimmed) {
+      setGuestError("Enter a website URL first to run an instant guest preview.");
+      return;
+    }
+    setGuestBusy(true);
+    setGuestError(null);
+    setGuestStage("Starting instant browser preview...");
+    try {
+      const res = await fetch("/api/trial", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: trimmed }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        request?: { id: string; progressStage?: string };
+        error?: string;
+      };
+      if (!res.ok || !data.request?.id) {
+        setGuestError(data.error || "Could not start guest preview.");
+        setGuestBusy(false);
+        return;
+      }
+      const reqId = data.request.id;
+      for (let attempt = 0; attempt < 45; attempt++) {
+        await new Promise((r) => setTimeout(r, 3000));
+        const stRes = await fetch(`/api/trial/claim?id=${encodeURIComponent(reqId)}`);
+        if (!stRes.ok) continue;
+        const st = (await stRes.json()) as {
+          status: string;
+          progressStage?: string;
+          reportSlug?: string;
+          errorEasySummary?: string;
+        };
+        if (st.progressStage) setGuestStage(st.progressStage);
+        if (st.status === "Completed" && st.reportSlug) {
+          router.push(`/r/${st.reportSlug}?trialClaim=${encodeURIComponent(reqId)}`);
+          return;
+        }
+        if (st.status === "Declined") {
+          setGuestError(
+            st.errorEasySummary || "Preview audit could not finish cleanly. Try opening Desk ↗."
+          );
+          setGuestBusy(false);
+          return;
+        }
+      }
+      setGuestError("Preview took longer than expected — sign in on Submit Desk to track in background.");
+    } catch {
+      setGuestError("Network error running guest preview.");
+    } finally {
+      setGuestBusy(false);
+    }
+  }
+
   return (
-    <div className="space-y-2.5 max-w-[560px] pt-1">
+    <div className="space-y-2.5 max-w-[580px] pt-1">
       <form
         onSubmit={handleSubmit}
         className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
@@ -37,13 +96,16 @@ export function QuickAuditForm() {
           name="quickUrl"
           type="text"
           value={url}
-          onChange={(e) => setUrl(e.target.value)}
+          onChange={(e) => {
+            setUrl(e.target.value);
+            if (guestError) setGuestError(null);
+          }}
           placeholder="Paste any website URL (e.g. yoursite.com)"
           className="flex-1 rounded-full border border-[#9aa4bf] bg-[#fffefa] px-5 py-3.5 text-[14px] text-[#141b33] placeholder:text-[#6d7690] focus:outline-none focus:border-[#141b33] transition-colors"
         />
         <button
           type="submit"
-          disabled={isPending}
+          disabled={isPending || guestBusy}
           className="btn-interactive inline-flex items-center justify-center gap-2 rounded-full bg-[#141b33] text-[#faf9f4] px-6 py-3.5 text-[15px] font-medium hover:bg-[#1f2a4d] cursor-pointer disabled:opacity-75 shrink-0"
         >
           {isPending ? (
@@ -74,10 +136,27 @@ export function QuickAuditForm() {
         >
           <span>{fullAtoZ ? "A–Z Full Crawl: ON ✓" : "A–Z Full Crawl: OFF"}</span>
         </button>
-        <span className="text-[#6d7690]">
-          Opens internal apps, sidebar tabs, modals &amp; interactive buttons
-        </span>
+        <button
+          type="button"
+          disabled={guestBusy}
+          onClick={() => void handleGuestPreview()}
+          className="btn-interactive inline-flex items-center gap-1.5 rounded-full border border-[#394982] bg-[#fffefa] text-[#394982] px-3 py-1 font-mono-meta text-[11px] hover:bg-[#eef1f8] cursor-pointer disabled:opacity-60"
+        >
+          {guestBusy && <ButtonSpinner className="w-3 h-3" />}
+          <span>{guestBusy ? "Running preview…" : "Instant preview (no sign-in) ⚡"}</span>
+        </button>
       </div>
+
+      {guestStage && guestBusy && (
+        <div className="rounded-[10px] border border-[#cbd0de] bg-[#eef1f8] px-3.5 py-2 font-mono-meta text-[11.5px] text-[#394982]">
+          {guestStage}
+        </div>
+      )}
+      {guestError && (
+        <div role="alert" className="rounded-[10px] border border-[#e6beb7] bg-[#fce8e6] px-3.5 py-2 text-[12px] text-[#963c29]">
+          {guestError}
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px]">
         <span className="font-mono-meta uppercase tracking-wider text-[#6d7690] mr-1">

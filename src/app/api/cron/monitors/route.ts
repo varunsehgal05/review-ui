@@ -6,6 +6,7 @@ import { timingSafeCompare } from "@/lib/security";
 import {
   generateId,
   getReportBySlug,
+  listAllJourneyMonitors,
   listAllMonitors,
   saveMonitor,
   saveRequest,
@@ -97,6 +98,65 @@ export async function GET(request: Request) {
     }
   }
 
+  // Also execute up to 2 due Journey Monitors safely within serverless timeout
+  const allJourneys = await listAllJourneyMonitors();
+  const dueJourneys = allJourneys.filter((j) => {
+    if (!j.enabled) return false;
+    if (!j.lastRunAt) return true;
+    const elapsedMs = nowMs - new Date(j.lastRunAt).getTime();
+    const intervalMs =
+      j.frequency === "every_6h"
+        ? 1000 * 60 * 60 * 5.5
+        : j.frequency === "daily"
+          ? 1000 * 60 * 60 * 22
+          : 1000 * 60 * 60 * 24 * 6.5;
+    return elapsedMs >= intervalMs;
+  });
+
+  const executedJourneys: Array<{
+    id: string;
+    name: string;
+    reportSlug?: string;
+    passed?: boolean;
+  }> = [];
+
+  for (const j of dueJourneys.slice(0, 2)) {
+    const prevRep = j.lastReportSlug
+      ? await getReportBySlug(j.lastReportSlug).catch(() => null)
+      : null;
+    const now = new Date().toISOString();
+    const rec: ReviewRequestRecord = {
+      id: generateId(4),
+      ownerEmail: j.ownerEmail,
+      url: j.url,
+      siteCategory: j.siteCategory,
+      reviewLevel: "senior",
+      auditDepth: "standard",
+      auditMode: "interactive",
+      customScenarios: [{ name: j.name, steps: j.steps }],
+      journeyMonitorId: j.id,
+      targetRole: "Customer Journey Monitor",
+      focusQuestion: `Scheduled journey verification: ${j.name}`,
+      status: "New",
+      progressStage: `Scheduled journey: ${j.name}`,
+      version: prevRep ? 2 : 1,
+      previousReportSlug: prevRep?.slug,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await saveRequest(rec);
+    const rep = await runReviewPipeline(rec);
+    if (rep) {
+      const scRes = rep.diagnostics.customScenarioResults?.[0];
+      executedJourneys.push({
+        id: j.id,
+        name: j.name,
+        reportSlug: rep.slug,
+        passed: scRes?.passed,
+      });
+    }
+  }
+
   let digestSummary: { checkedCreators: number; sentCount: number } | null = null;
   try {
     const digest = await runWeeklyLeaderboardRankDigest();
@@ -113,6 +173,9 @@ export async function GET(request: Request) {
     checked: monitors.length,
     due: due.length,
     executed,
+    journeysChecked: allJourneys.length,
+    journeysDue: dueJourneys.length,
+    executedJourneys,
     digestSummary,
   });
 }

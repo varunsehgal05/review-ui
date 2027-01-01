@@ -26,6 +26,7 @@ import type {
   FeedbackCategory,
   FeedbackStatus,
   NoteComment,
+  ProductAnalyticsSnapshot,
   ReportData,
   ReportVisibility,
   ReviewRequestRecord,
@@ -51,9 +52,10 @@ interface AdminClientProps {
   initialBans?: UserBanRecord[];
   initialTelemetry?: UserTelemetryRecord[];
   cloudStatus?: CloudStackStatus;
+  productAnalytics?: ProductAnalyticsSnapshot;
 }
 
-type DeskTab = "queue" | "control" | "reports" | "users" | "feedback" | "monitors" | "bans";
+type DeskTab = "queue" | "control" | "reports" | "users" | "feedback" | "monitors" | "bans" | "analytics";
 
 interface EnrichedUserSummary {
   email: string;
@@ -182,6 +184,7 @@ export function AdminClient({
   initialBans = [],
   initialTelemetry = [],
   cloudStatus,
+  productAnalytics,
 }: AdminClientProps) {
   const [tab, setTab] = useState<DeskTab>("queue");
   const [requests, setRequests] = useState<ReviewRequestRecord[]>(initialRequests);
@@ -1653,6 +1656,10 @@ export function AdminClient({
                   {
                     key: "bans",
                     label: `Security & Bans (${bans.filter((b) => b.active).length})`,
+                  },
+                  {
+                    key: "analytics",
+                    label: "Analytics & Retention",
                   },
                 ] as Array<{ key: DeskTab; label: string; badge?: number }>
               ).map((item) => {
@@ -3201,6 +3208,105 @@ export function AdminClient({
                       </div>
                     </div>
                   ))
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 8: PRODUCT ANALYTICS & RETENTION */}
+          {tab === "analytics" && productAnalytics && (
+            <div className="space-y-5">
+              <div className="rounded-[16px] border border-[#cbd0de] bg-[#fffefa] p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-eyebrow text-[#394982]">
+                      SITESCOPE PRODUCT ANALYTICS &amp; RETENTION COHORTS
+                    </div>
+                    <p className="text-[13px] text-[#4a5572]">
+                      Measures first-value completion, repeat usage, recurring workflows, and sharing distribution.
+                    </p>
+                  </div>
+                  <span className="font-mono-meta text-[11px] text-[#245c4b]">
+                    Live DB Snapshot
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+                  {[
+                    {
+                      label: "First Audit Completion",
+                      val: `${productAnalytics.firstAuditCompletionPct}%`,
+                      sub: `${productAnalytics.usersWithOneAudit} / ${productAnalytics.totalUsers} users`,
+                    },
+                    {
+                      label: "Median Time to Result",
+                      val: `${productAnalytics.medianTimeToResultSec}s`,
+                      sub: `${productAnalytics.totalCompletedAudits} completed audits`,
+                    },
+                    {
+                      label: "Second Audit Rate",
+                      val: `${productAnalytics.secondAuditRatePct}%`,
+                      sub: `${productAnalytics.usersWithTwoPlusAudits} repeat users`,
+                    },
+                    {
+                      label: "Weekly Active Users",
+                      val: String(productAnalytics.weeklyActiveUsers),
+                      sub: "Active in last 7 days",
+                    },
+                    {
+                      label: "Scheduled Monitors + Journeys",
+                      val: `${productAnalytics.activeMonitorsCount} + ${productAnalytics.journeyMonitorsCount}`,
+                      sub: "Recurring workflow checks",
+                    },
+                    {
+                      label: "Release Guardian Runs",
+                      val: String(productAnalytics.guardianRunsCount),
+                      sub: "PR / preview gate checks",
+                    },
+                    {
+                      label: "Shared / Public Reports & Cards",
+                      val: String(productAnalytics.sharedOrPublicReportsCount),
+                      sub: "Organic distribution",
+                    },
+                    {
+                      label: "Cohort Retention (7d / 30d)",
+                      val: `${productAnalytics.retention7dPct}% / ${productAnalytics.retention30dPct}%`,
+                      sub: "Returning active users",
+                    },
+                  ].map((m) => (
+                    <div
+                      key={m.label}
+                      className="rounded-[12px] border border-[#dce1ee] bg-[#faf9f4] p-4 space-y-1"
+                    >
+                      <div className="font-mono-meta text-[10px] uppercase text-[#4a5572]">
+                        {m.label}
+                      </div>
+                      <div className="font-editorial text-[26px] text-[#141b33]">
+                        {m.val}
+                      </div>
+                      <div className="font-mono-meta text-[10.5px] text-[#8690a9]">
+                        {m.sub}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {productAnalytics.topCategories.length > 0 && (
+                  <div className="pt-2 border-t border-[#e5e8f1]">
+                    <div className="font-mono-meta text-[10.5px] uppercase text-[#394982] mb-2">
+                      Audits by Site Category
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {productAnalytics.topCategories.map((c) => (
+                        <span
+                          key={c.category}
+                          className="rounded-full border border-[#cbd0de] bg-[#faf9f4] px-3 py-1 font-mono-meta text-[11px]"
+                        >
+                          {c.category}: <strong>{c.count}</strong>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
                 )}
               </div>
             </div>

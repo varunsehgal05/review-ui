@@ -1,12 +1,15 @@
 import Link from "next/link";
 import { auth } from "@/lib/auth";
 import { isAdminEmail } from "@/lib/admin";
+import { computeProductAnalyticsSnapshot } from "@/lib/analytics";
 import { getCloudStackStatus } from "@/lib/cloud-status";
 import {
   listAllBans,
   listAllComments,
   listAllFeedback,
+  listAllJourneyMonitors,
   listAllMonitors,
+  listAllReleaseGuardianRuns,
   listAllReports,
   listAllRequests,
   listAllTelemetry,
@@ -52,18 +55,29 @@ export default async function AdminPage() {
     );
   }
 
-  const [requests, reports, users, monitors, feedback, comments, cloudStatus, bans, telemetry] =
+  const [requests, reports, users, monitors, journeys, guardianRuns, feedback, comments, cloudStatus, bans, telemetry] =
     await Promise.all([
       listAllRequests(250),
       listAllReports(250),
       listAllUsers(250),
       listAllMonitors(),
+      listAllJourneyMonitors(),
+      listAllReleaseGuardianRuns(),
       listAllFeedback(200),
       listAllComments(200),
       getCloudStackStatus(true),
       listAllBans(300),
       listAllTelemetry(400),
     ]);
+
+  const productAnalytics = computeProductAnalyticsSnapshot({
+    totalUsers: users.length,
+    requests,
+    reports,
+    monitors,
+    journeys,
+    guardianRuns,
+  });
 
   return (
     <AdminClient
@@ -77,6 +91,7 @@ export default async function AdminPage() {
       initialBans={bans}
       initialTelemetry={telemetry}
       cloudStatus={cloudStatus}
+      productAnalytics={productAnalytics}
     />
   );
 }

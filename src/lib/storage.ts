@@ -9,13 +9,19 @@ import { getMongoDb } from "@/lib/mongo";
 import type {
   ApiKeyRecord,
   AuditProjectRecord,
+  AuditRecipeRecord,
   BatchAuditRecord,
+  ChangeInboxItem,
   FeedbackStatus,
   FindingFeedbackRecord,
+  FleetClientAssignment,
+  GuestTrialRecord,
+  JourneyMonitorRecord,
   LeaderboardDomain,
   LeaderboardEntry,
   NoteComment,
   PublicUserProfile,
+  ReleaseGuardianRun,
   ReportData,
   ReportVisibility,
   ReviewRequestRecord,
@@ -53,6 +59,12 @@ const USER_WEBHOOKS_DIR = path.join(DATA_ROOT, "user-webhooks");
 const VERIFIED_DOMAINS_DIR = path.join(DATA_ROOT, "verified-domains");
 const FINDING_FEEDBACK_DIR = path.join(DATA_ROOT, "finding-feedback");
 const RUM_DIR = path.join(DATA_ROOT, "rum");
+const RECIPES_DIR = path.join(DATA_ROOT, "recipes");
+const JOURNEYS_DIR = path.join(DATA_ROOT, "journeys");
+const CHANGE_INBOX_DIR = path.join(DATA_ROOT, "change-inbox");
+const GUARDIAN_DIR = path.join(DATA_ROOT, "release-guardian");
+const FLEET_CLIENTS_DIR = path.join(DATA_ROOT, "fleet-clients");
+const GUEST_TRIALS_DIR = path.join(DATA_ROOT, "guest-trials");
 
 let schemaReadyPromise: Promise<void> | null = null;
 
@@ -3930,4 +3942,561 @@ export async function getRumSummaryByHost(rawHost: string): Promise<RumSummary> 
     p75InpMs: percentile75(inps),
     lastSampleAt: samples[0]?.createdAt,
   };
+}
+
+// =========================================================================
+// AUDIT RECIPES LIBRARY
+// =========================================================================
+
+export async function saveAuditRecipe(recipe: AuditRecipeRecord): Promise<void> {
+  const safeId = sanitizeId(recipe.id);
+  const clean: AuditRecipeRecord = {
+    ...recipe,
+    id: safeId,
+    ownerEmail: recipe.ownerEmail.trim().toLowerCase(),
+  };
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo
+      .collection("sitescope_recipes")
+      .updateOne({ id: safeId }, { $set: clean }, { upsert: true });
+    return;
+  }
+  await ensureDir(RECIPES_DIR);
+  await fs.writeFile(
+    path.join(RECIPES_DIR, `${safeId}.json`),
+    JSON.stringify(clean, null, 2),
+    "utf-8"
+  );
+}
+
+export async function listAuditRecipesForUser(
+  email?: string | null
+): Promise<AuditRecipeRecord[]> {
+  const norm = email?.trim().toLowerCase() ?? null;
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const query = norm
+      ? { $or: [{ isPublic: true }, { ownerEmail: norm }] }
+      : { isPublic: true };
+    return mongo
+      .collection<AuditRecipeRecord>("sitescope_recipes")
+      .find(query, { projection: { _id: 0 } })
+      .sort({ createdAt: -1 })
+      .limit(80)
+      .toArray();
+  }
+  try {
+    await ensureDir(RECIPES_DIR);
+    const files = await fs.readdir(RECIPES_DIR);
+    const out: AuditRecipeRecord[] = [];
+    for (const f of files) {
+      if (!f.endsWith(".json")) continue;
+      try {
+        const rec = JSON.parse(
+          await fs.readFile(path.join(RECIPES_DIR, f), "utf-8")
+        ) as AuditRecipeRecord;
+        if (rec.isPublic || (norm && rec.ownerEmail.toLowerCase() === norm)) {
+          out.push(rec);
+        }
+      } catch {}
+    }
+    return out.sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  } catch {
+    return [];
+  }
+}
+
+export async function deleteAuditRecipeById(
+  id: string,
+  ownerEmail: string
+): Promise<boolean> {
+  const safeId = sanitizeId(id);
+  const norm = ownerEmail.trim().toLowerCase();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const res = await mongo
+      .collection("sitescope_recipes")
+      .deleteOne({ id: safeId, ownerEmail: norm });
+    return res.deletedCount > 0;
+  }
+  try {
+    const fp = path.join(RECIPES_DIR, `${safeId}.json`);
+    const rec = JSON.parse(await fs.readFile(fp, "utf-8")) as AuditRecipeRecord;
+    if (rec.ownerEmail.toLowerCase() !== norm) return false;
+    await fs.unlink(fp);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// =========================================================================
+// JOURNEY MONITORS
+// =========================================================================
+
+export async function saveJourneyMonitor(j: JourneyMonitorRecord): Promise<void> {
+  const safeId = sanitizeId(j.id);
+  const clean: JourneyMonitorRecord = {
+    ...j,
+    id: safeId,
+    ownerEmail: j.ownerEmail.trim().toLowerCase(),
+  };
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo
+      .collection("sitescope_journeys")
+      .updateOne({ id: safeId }, { $set: clean }, { upsert: true });
+    return;
+  }
+  await ensureDir(JOURNEYS_DIR);
+  await fs.writeFile(
+    path.join(JOURNEYS_DIR, `${safeId}.json`),
+    JSON.stringify(clean, null, 2),
+    "utf-8"
+  );
+}
+
+export async function getJourneyMonitorById(
+  id: string
+): Promise<JourneyMonitorRecord | null> {
+  const safeId = sanitizeId(id);
+  const mongo = await getMongoDb();
+  if (mongo) {
+    return mongo
+      .collection<JourneyMonitorRecord>("sitescope_journeys")
+      .findOne({ id: safeId }, { projection: { _id: 0 } });
+  }
+  try {
+    return JSON.parse(
+      await fs.readFile(path.join(JOURNEYS_DIR, `${safeId}.json`), "utf-8")
+    ) as JourneyMonitorRecord;
+  } catch {
+    return null;
+  }
+}
+
+export async function listJourneyMonitorsByEmail(
+  email: string
+): Promise<JourneyMonitorRecord[]> {
+  const norm = email.trim().toLowerCase();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    return mongo
+      .collection<JourneyMonitorRecord>("sitescope_journeys")
+      .find({ ownerEmail: norm }, { projection: { _id: 0 } })
+      .sort({ createdAt: -1 })
+      .limit(60)
+      .toArray();
+  }
+  try {
+    await ensureDir(JOURNEYS_DIR);
+    const files = await fs.readdir(JOURNEYS_DIR);
+    const out: JourneyMonitorRecord[] = [];
+    for (const f of files) {
+      if (!f.endsWith(".json")) continue;
+      try {
+        const rec = JSON.parse(
+          await fs.readFile(path.join(JOURNEYS_DIR, f), "utf-8")
+        ) as JourneyMonitorRecord;
+        if (rec.ownerEmail.toLowerCase() === norm) out.push(rec);
+      } catch {}
+    }
+    return out.sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  } catch {
+    return [];
+  }
+}
+
+export async function listAllJourneyMonitors(): Promise<JourneyMonitorRecord[]> {
+  const mongo = await getMongoDb();
+  if (mongo) {
+    return mongo
+      .collection<JourneyMonitorRecord>("sitescope_journeys")
+      .find({}, { projection: { _id: 0 } })
+      .sort({ createdAt: -1 })
+      .limit(200)
+      .toArray();
+  }
+  try {
+    await ensureDir(JOURNEYS_DIR);
+    const files = await fs.readdir(JOURNEYS_DIR);
+    const out: JourneyMonitorRecord[] = [];
+    for (const f of files.slice(0, 200)) {
+      if (!f.endsWith(".json")) continue;
+      try {
+        out.push(
+          JSON.parse(
+            await fs.readFile(path.join(JOURNEYS_DIR, f), "utf-8")
+          ) as JourneyMonitorRecord
+        );
+      } catch {}
+    }
+    return out.sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  } catch {
+    return [];
+  }
+}
+
+export async function deleteJourneyMonitorById(
+  id: string,
+  ownerEmail: string
+): Promise<boolean> {
+  const safeId = sanitizeId(id);
+  const norm = ownerEmail.trim().toLowerCase();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    const res = await mongo
+      .collection("sitescope_journeys")
+      .deleteOne({ id: safeId, ownerEmail: norm });
+    return res.deletedCount > 0;
+  }
+  try {
+    const fp = path.join(JOURNEYS_DIR, `${safeId}.json`);
+    const rec = JSON.parse(await fs.readFile(fp, "utf-8")) as JourneyMonitorRecord;
+    if (rec.ownerEmail.toLowerCase() !== norm) return false;
+    await fs.unlink(fp);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// =========================================================================
+// WEBSITE CHANGE INBOX
+// =========================================================================
+
+export async function saveChangeInboxItem(item: ChangeInboxItem): Promise<void> {
+  const safeId = sanitizeId(item.id);
+  const clean: ChangeInboxItem = {
+    ...item,
+    id: safeId,
+    ownerEmail: item.ownerEmail.trim().toLowerCase(),
+  };
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo
+      .collection("sitescope_change_inbox")
+      .updateOne({ id: safeId }, { $set: clean }, { upsert: true });
+    return;
+  }
+  await ensureDir(CHANGE_INBOX_DIR);
+  await fs.writeFile(
+    path.join(CHANGE_INBOX_DIR, `${safeId}.json`),
+    JSON.stringify(clean, null, 2),
+    "utf-8"
+  );
+}
+
+export async function listChangeInboxByEmail(
+  email: string,
+  limitCount = 80
+): Promise<ChangeInboxItem[]> {
+  const norm = email.trim().toLowerCase();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    return mongo
+      .collection<ChangeInboxItem>("sitescope_change_inbox")
+      .find({ ownerEmail: norm }, { projection: { _id: 0 } })
+      .sort({ createdAt: -1 })
+      .limit(limitCount)
+      .toArray();
+  }
+  try {
+    await ensureDir(CHANGE_INBOX_DIR);
+    const files = await fs.readdir(CHANGE_INBOX_DIR);
+    const out: ChangeInboxItem[] = [];
+    for (const f of files.slice(0, 250)) {
+      if (!f.endsWith(".json")) continue;
+      try {
+        const rec = JSON.parse(
+          await fs.readFile(path.join(CHANGE_INBOX_DIR, f), "utf-8")
+        ) as ChangeInboxItem;
+        if (rec.ownerEmail.toLowerCase() === norm) out.push(rec);
+      } catch {}
+    }
+    return out
+      .sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      )
+      .slice(0, limitCount);
+  } catch {
+    return [];
+  }
+}
+
+export async function acknowledgeChangeInboxItem(
+  id: string,
+  ownerEmail: string,
+  acknowledged = true
+): Promise<ChangeInboxItem | null> {
+  const safeId = sanitizeId(id);
+  const norm = ownerEmail.trim().toLowerCase();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo
+      .collection("sitescope_change_inbox")
+      .updateOne({ id: safeId, ownerEmail: norm }, { $set: { acknowledged } });
+    return mongo
+      .collection<ChangeInboxItem>("sitescope_change_inbox")
+      .findOne({ id: safeId, ownerEmail: norm }, { projection: { _id: 0 } });
+  }
+  try {
+    const fp = path.join(CHANGE_INBOX_DIR, `${safeId}.json`);
+    const rec = JSON.parse(await fs.readFile(fp, "utf-8")) as ChangeInboxItem;
+    if (rec.ownerEmail.toLowerCase() !== norm) return null;
+    const updated: ChangeInboxItem = { ...rec, acknowledged };
+    await fs.writeFile(fp, JSON.stringify(updated, null, 2), "utf-8");
+    return updated;
+  } catch {
+    return null;
+  }
+}
+
+// =========================================================================
+// RELEASE GUARDIAN RUNS
+// =========================================================================
+
+export async function saveReleaseGuardianRun(run: ReleaseGuardianRun): Promise<void> {
+  const safeId = sanitizeId(run.id);
+  const clean: ReleaseGuardianRun = {
+    ...run,
+    id: safeId,
+    ownerEmail: run.ownerEmail.trim().toLowerCase(),
+  };
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo
+      .collection("sitescope_release_guardian")
+      .updateOne({ id: safeId }, { $set: clean }, { upsert: true });
+    return;
+  }
+  await ensureDir(GUARDIAN_DIR);
+  await fs.writeFile(
+    path.join(GUARDIAN_DIR, `${safeId}.json`),
+    JSON.stringify(clean, null, 2),
+    "utf-8"
+  );
+}
+
+export async function getReleaseGuardianRunByRequestId(
+  requestId: string
+): Promise<ReleaseGuardianRun | null> {
+  const mongo = await getMongoDb();
+  if (mongo) {
+    return mongo
+      .collection<ReleaseGuardianRun>("sitescope_release_guardian")
+      .findOne({ requestId }, { projection: { _id: 0 } });
+  }
+  try {
+    await ensureDir(GUARDIAN_DIR);
+    const files = await fs.readdir(GUARDIAN_DIR);
+    for (const f of files) {
+      if (!f.endsWith(".json")) continue;
+      try {
+        const rec = JSON.parse(
+          await fs.readFile(path.join(GUARDIAN_DIR, f), "utf-8")
+        ) as ReleaseGuardianRun;
+        if (rec.requestId === requestId) return rec;
+      } catch {}
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function listReleaseGuardianRunsByEmail(
+  email: string
+): Promise<ReleaseGuardianRun[]> {
+  const norm = email.trim().toLowerCase();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    return mongo
+      .collection<ReleaseGuardianRun>("sitescope_release_guardian")
+      .find({ ownerEmail: norm }, { projection: { _id: 0 } })
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .toArray();
+  }
+  try {
+    await ensureDir(GUARDIAN_DIR);
+    const files = await fs.readdir(GUARDIAN_DIR);
+    const out: ReleaseGuardianRun[] = [];
+    for (const f of files.slice(0, 150)) {
+      if (!f.endsWith(".json")) continue;
+      try {
+        const rec = JSON.parse(
+          await fs.readFile(path.join(GUARDIAN_DIR, f), "utf-8")
+        ) as ReleaseGuardianRun;
+        if (rec.ownerEmail.toLowerCase() === norm) out.push(rec);
+      } catch {}
+    }
+    return out.sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  } catch {
+    return [];
+  }
+}
+
+export async function listAllReleaseGuardianRuns(): Promise<ReleaseGuardianRun[]> {
+  const mongo = await getMongoDb();
+  if (mongo) {
+    return mongo
+      .collection<ReleaseGuardianRun>("sitescope_release_guardian")
+      .find({}, { projection: { _id: 0 } })
+      .sort({ createdAt: -1 })
+      .limit(200)
+      .toArray();
+  }
+  try {
+    await ensureDir(GUARDIAN_DIR);
+    const files = await fs.readdir(GUARDIAN_DIR);
+    const out: ReleaseGuardianRun[] = [];
+    for (const f of files.slice(0, 200)) {
+      if (!f.endsWith(".json")) continue;
+      try {
+        out.push(
+          JSON.parse(
+            await fs.readFile(path.join(GUARDIAN_DIR, f), "utf-8")
+          ) as ReleaseGuardianRun
+        );
+      } catch {}
+    }
+    return out.sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  } catch {
+    return [];
+  }
+}
+
+// =========================================================================
+// AGENCY FLEET CLIENT ASSIGNMENTS & GUEST TRIALS
+// =========================================================================
+
+export async function saveFleetClientAssignment(
+  entry: FleetClientAssignment
+): Promise<void> {
+  const norm = entry.ownerEmail.trim().toLowerCase();
+  const host = entry.host.trim().toLowerCase().replace(/^www\./, "");
+  const clean: FleetClientAssignment = { ...entry, ownerEmail: norm, host };
+  const key = `${sanitizeId(norm.replace(/[^a-z0-9]/g, "_"))}__${sanitizeId(host.replace(/[^a-z0-9.-]/g, "_"))}`;
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo
+      .collection("sitescope_fleet_clients")
+      .updateOne({ ownerEmail: norm, host }, { $set: clean }, { upsert: true });
+    return;
+  }
+  await ensureDir(FLEET_CLIENTS_DIR);
+  await fs.writeFile(
+    path.join(FLEET_CLIENTS_DIR, `${key}.json`),
+    JSON.stringify(clean, null, 2),
+    "utf-8"
+  );
+}
+
+export async function listFleetClientAssignmentsByEmail(
+  email: string
+): Promise<FleetClientAssignment[]> {
+  const norm = email.trim().toLowerCase();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    return mongo
+      .collection<FleetClientAssignment>("sitescope_fleet_clients")
+      .find({ ownerEmail: norm }, { projection: { _id: 0 } })
+      .limit(150)
+      .toArray();
+  }
+  try {
+    await ensureDir(FLEET_CLIENTS_DIR);
+    const files = await fs.readdir(FLEET_CLIENTS_DIR);
+    const out: FleetClientAssignment[] = [];
+    for (const f of files) {
+      if (!f.endsWith(".json")) continue;
+      try {
+        const rec = JSON.parse(
+          await fs.readFile(path.join(FLEET_CLIENTS_DIR, f), "utf-8")
+        ) as FleetClientAssignment;
+        if (rec.ownerEmail.toLowerCase() === norm) out.push(rec);
+      } catch {}
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export async function saveGuestTrial(trial: GuestTrialRecord): Promise<void> {
+  const safeId = sanitizeId(trial.id);
+  const mongo = await getMongoDb();
+  if (mongo) {
+    await mongo
+      .collection("sitescope_guest_trials")
+      .updateOne({ id: safeId }, { $set: trial }, { upsert: true });
+    return;
+  }
+  await ensureDir(GUEST_TRIALS_DIR);
+  await fs.writeFile(
+    path.join(GUEST_TRIALS_DIR, `${safeId}.json`),
+    JSON.stringify(trial, null, 2),
+    "utf-8"
+  );
+}
+
+export async function countRecentGuestTrialsByIpHash(
+  ipHash: string,
+  windowHours = 24
+): Promise<number> {
+  const cutoffIso = new Date(Date.now() - windowHours * 3600 * 1000).toISOString();
+  const mongo = await getMongoDb();
+  if (mongo) {
+    return mongo
+      .collection("sitescope_guest_trials")
+      .countDocuments({ ipHash, createdAt: { $gte: cutoffIso } });
+  }
+  try {
+    await ensureDir(GUEST_TRIALS_DIR);
+    const files = await fs.readdir(GUEST_TRIALS_DIR);
+    let count = 0;
+    for (const f of files) {
+      if (!f.endsWith(".json")) continue;
+      try {
+        const rec = JSON.parse(
+          await fs.readFile(path.join(GUEST_TRIALS_DIR, f), "utf-8")
+        ) as GuestTrialRecord;
+        if (rec.ipHash === ipHash && rec.createdAt >= cutoffIso) count += 1;
+      } catch {}
+    }
+    return count;
+  } catch {
+    return 0;
+  }
+}
+
+export async function claimGuestTrialByRequestId(params: {
+  requestId: string;
+  userEmail: string;
+}): Promise<{ claimed: boolean; reportSlug?: string }> {
+  const norm = params.userEmail.trim().toLowerCase();
+  const req = await getRequest(params.requestId);
+  if (!req || !req.guestTrialId || req.ownerEmail !== "guest@sitescope.local") {
+    return { claimed: false };
+  }
+  await updateRequest(req.id, { ownerEmail: norm });
+  if (req.reportSlug) {
+    const rep = await getReportBySlug(req.reportSlug);
+    if (rep) {
+      await saveReport({ ...rep, ownerEmail: norm });
+    }
+  }
+  return { claimed: true, reportSlug: req.reportSlug };
 }

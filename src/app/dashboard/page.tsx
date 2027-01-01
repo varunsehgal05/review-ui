@@ -83,6 +83,9 @@ export default async function DashboardPage() {
           <Link href="/submit" className="px-2 py-1 hover:underline underline-offset-4">
             New Audit
           </Link>
+          <Link href="/fleet" className="px-2 py-1 hover:underline underline-offset-4 font-medium text-[#394982]">
+            Fleet &amp; Guardian
+          </Link>
           <Link href="/projects" className="px-2 py-1 hover:underline underline-offset-4">
             Projects ({projects.length})
           </Link>

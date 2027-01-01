@@ -10,6 +10,7 @@ import { useSitePreferences } from "@/components/SitePreferencesProvider";
 import { ButtonSpinner } from "@/components/Spinner";
 import { explainAuditFailure } from "@/lib/error-explainer";
 import { MAX_SITE_REVIEWS_PER_USER } from "@/lib/quota-constants";
+import { BUILTIN_AUDIT_RECIPES } from "@/lib/recipes";
 import { SCENARIO_PRESETS } from "@/lib/scenarios";
 import {
   signInWithFirebaseGoogle,
@@ -20,9 +21,11 @@ import type {
   AuditAuthConfig,
   AuditMode,
   AuditProjectRecord,
+  AuditRecipeRecord,
   AuditSimulationOptions,
   BatchAuditRecord,
   CustomTestStepInput,
+  IntegrationChannel,
   ReportData,
   ReviewLevel,
   ReviewRequestRecord,
@@ -163,6 +166,7 @@ export function SubmitClient({
   const [webhooks, setWebhooks] = useState<UserWebhookRecord[]>(initialWebhooks);
   const [showWebhookForm, setShowWebhookForm] = useState(false);
   const [whLabel, setWhLabel] = useState("");
+  const [whChannel, setWhChannel] = useState<IntegrationChannel>("slack");
   const [whUrl, setWhUrl] = useState("");
   const [whEvents, setWhEvents] = useState<WebhookEventType[]>([
     "audit.completed",
@@ -228,6 +232,44 @@ export function SubmitClient({
   const [useEnvSimulator, setUseEnvSimulator] = useState(false);
   const [simOptions, setSimOptions] = useState<AuditSimulationOptions>({});
   const [showRumEmbed, setShowRumEmbed] = useState(false);
+  const [activeRecipeId, setActiveRecipeId] = useState<string | null>(null);
+  const [recipesCatalog, setRecipesCatalog] = useState<AuditRecipeRecord[]>(BUILTIN_AUDIT_RECIPES);
+
+  function applyAuditRecipeConfig(rec: AuditRecipeRecord) {
+    setActiveRecipeId(rec.id);
+    setSiteCategory(rec.siteCategory);
+    setReviewLevel(rec.reviewLevel);
+    setAuditDepth(rec.auditDepth);
+    setAuditMode(rec.auditMode);
+    if (rec.targetRole) setTargetRole(rec.targetRole);
+    if (rec.focusQuestion) setFocusQuestion(rec.focusQuestion);
+    if (rec.simulationOptions) {
+      setUseEnvSimulator(true);
+      setSimOptions(rec.simulationOptions);
+    }
+    if (rec.customScenarios && rec.customScenarios.length > 0) {
+      setUseCustomScenarios(true);
+      setScenarioName(rec.customScenarios[0].name);
+      setScenarioSteps(rec.customScenarios[0].steps);
+    }
+  }
+
+  useEffect(() => {
+    fetch("/api/recipes")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { recipes?: AuditRecipeRecord[] } | null) => {
+        if (!d?.recipes) return;
+        setRecipesCatalog(d.recipes);
+        try {
+          const rid = new URLSearchParams(window.location.search).get("recipe");
+          if (rid) {
+            const match = d.recipes.find((x) => x.id === rid);
+            if (match) applyAuditRecipeConfig(match);
+          }
+        } catch {}
+      })
+      .catch(() => {});
+  }, []);
   const [rumSnippetCopied, setRumSnippetCopied] = useState(false);
 
   useEffect(() => {
@@ -980,7 +1022,8 @@ export function SubmitClient({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          label: whLabel || "Custom Alert Webhook",
+          label: whLabel || `${whChannel.toUpperCase()} Alert Integration`,
+          channel: whChannel,
           targetUrl: whUrl,
           events: whEvents,
         }),
@@ -1505,6 +1548,12 @@ export function SubmitClient({
                 className="px-1.5 py-1 hover:underline underline-offset-4 whitespace-nowrap"
               >
                 Dashboard
+              </Link>
+              <Link
+                href="/fleet"
+                className="px-1.5 py-1 hover:underline underline-offset-4 whitespace-nowrap font-medium text-[#394982]"
+              >
+                Fleet &amp; Guardian
               </Link>
               <Link
                 href="/usage"
@@ -2572,11 +2621,23 @@ addEventListener('pagehide',function(){if(m.lcpMs||m.cls!==undefined)navigator.s
                       onSubmit={handleCreateWebhook}
                       className="rounded-[12px] border border-[#cbd0de] bg-[#fffefa] p-3.5 space-y-2.5"
                     >
+                      <select
+                        aria-label="Integration channel"
+                        value={whChannel}
+                        onChange={(e) => setWhChannel(e.target.value as IntegrationChannel)}
+                        className="w-full rounded-[8px] border border-[#cbd0de] bg-[#faf9f4] px-3 py-2 text-[12.5px]"
+                      >
+                        <option value="slack">Slack Incoming Webhook</option>
+                        <option value="discord">Discord Channel Webhook</option>
+                        <option value="teams">Microsoft Teams Webhook</option>
+                        <option value="linear">Linear Webhook / Task Trigger</option>
+                        <option value="webhook">Custom JSON Webhook (HMAC-SHA256)</option>
+                      </select>
                       <input
                         type="text"
                         value={whLabel}
                         onChange={(e) => setWhLabel(e.target.value)}
-                        placeholder="Label (e.g. Deploy Alerts)"
+                        placeholder="Label (e.g. #website-alerts)"
                         className="w-full rounded-[8px] border border-[#cbd0de] bg-[#faf9f4] px-3 py-2 text-[12.5px]"
                       />
                       <input
@@ -2873,6 +2934,40 @@ addEventListener('pagehide',function(){if(m.lcpMs||m.cls!==undefined)navigator.s
                         : "space-y-6"
                     }
                   >
+
+                  <div className="space-y-2 rounded-[12px] border border-[#cbd0de] bg-[#faf9f4] p-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-eyebrow text-[#394982]">
+                        ONE-CLICK AUDIT RECIPES
+                      </span>
+                      <Link
+                        href="/fleet?tab=recipes"
+                        className="font-mono-meta text-[11px] text-[#394982] underline underline-offset-4"
+                      >
+                        Browse &amp; create recipes ↗
+                      </Link>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {recipesCatalog.slice(0, 8).map((rec) => {
+                        const active = activeRecipeId === rec.id;
+                        return (
+                          <button
+                            key={rec.id}
+                            type="button"
+                            onClick={() => applyAuditRecipeConfig(rec)}
+                            title={rec.description}
+                            className={`rounded-full px-3 py-1 font-mono-meta text-[11px] border cursor-pointer transition-colors ${
+                              active
+                                ? "bg-[#141b33] text-[#f5d565] border-[#141b33]"
+                                : "bg-[#fffefa] text-[#141b33] border-[#cbd0de] hover:bg-[#eef1f8]"
+                            }`}
+                          >
+                            {rec.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
 
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">

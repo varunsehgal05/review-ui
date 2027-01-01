@@ -14,8 +14,17 @@ import {
   listUserWebhooksByEmail,
   saveUserWebhook,
 } from "@/lib/storage";
+import { inferIntegrationChannel } from "@/lib/integrations";
 import { deliverSingleUserWebhook } from "@/lib/user-webhooks";
-import type { UserWebhookRecord, WebhookEventType } from "@/types/review";
+import type { IntegrationChannel, UserWebhookRecord, WebhookEventType } from "@/types/review";
+
+const ALLOWED_CHANNELS = new Set<IntegrationChannel>([
+  "webhook",
+  "slack",
+  "discord",
+  "teams",
+  "linear",
+]);
 
 const ALLOWED_EVENTS = new Set<WebhookEventType>([
   "audit.completed",
@@ -28,6 +37,7 @@ function maskWebhookForClient(hook: UserWebhookRecord) {
     id: hook.id,
     ownerEmail: hook.ownerEmail,
     label: hook.label,
+    channel: hook.channel ?? inferIntegrationChannel(hook.targetUrl),
     targetUrl: hook.targetUrl,
     secretPreview: hook.secretPreview,
     events: hook.events,
@@ -62,6 +72,7 @@ export async function POST(request: Request) {
 
   let body: {
     label?: string;
+    channel?: IntegrationChannel;
     targetUrl?: string;
     events?: WebhookEventType[];
   };
@@ -113,10 +124,15 @@ export async function POST(request: Request) {
 
   const rawSecret = `whsec_${crypto.randomBytes(20).toString("hex")}`;
   const now = new Date().toISOString();
+  const channel: IntegrationChannel =
+    body.channel && ALLOWED_CHANNELS.has(body.channel)
+      ? body.channel
+      : inferIntegrationChannel(validatedUrl);
   const hook: UserWebhookRecord = {
     id: `wh_${generateId(5)}`,
     ownerEmail: email.toLowerCase(),
     label,
+    channel,
     targetUrl: validatedUrl,
     secretPreview: `${rawSecret.slice(0, 10)}…${rawSecret.slice(-4)}`,
     secretHash: crypto.createHash("sha256").update(rawSecret).digest("hex"),
