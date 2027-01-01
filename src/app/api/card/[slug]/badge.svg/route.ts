@@ -1,4 +1,7 @@
 import { NextResponse } from "next/server";
+import { auth } from "@/lib/auth";
+import { isAdminEmail } from "@/lib/admin";
+import { SAMPLE_REPORT, SAMPLE_REPORT_SLUG } from "@/lib/seed-sample";
 import { getReportBySlug } from "@/lib/storage";
 
 function escapeXml(str: string): string {
@@ -14,9 +17,32 @@ export async function GET(
   context: { params: Promise<{ slug: string }> }
 ) {
   const { slug } = await context.params;
-  const report = await getReportBySlug(slug);
-  if (!report || (report.visibility && report.visibility !== "public")) {
+  const report =
+    slug === SAMPLE_REPORT_SLUG ? SAMPLE_REPORT : await getReportBySlug(slug);
+  if (!report) {
     return new NextResponse("Not found", { status: 404 });
+  }
+
+  const visibility = report.visibility ?? "private";
+  const isPublic = slug === SAMPLE_REPORT_SLUG || visibility === "public";
+  if (!isPublic) {
+    const session = await auth();
+    const userEmail = session?.user?.email?.trim().toLowerCase() ?? null;
+    const isOwner = Boolean(
+      userEmail && userEmail === report.ownerEmail.toLowerCase()
+    );
+    const isInvited = Boolean(
+      userEmail &&
+        (report.sharedWith ?? []).map((e) => e.toLowerCase()).includes(userEmail)
+    );
+    const allowed =
+      (visibility === "authenticated" && Boolean(userEmail)) ||
+      isOwner ||
+      isInvited ||
+      isAdminEmail(userEmail);
+    if (!allowed) {
+      return new NextResponse("Not found", { status: 404 });
+    }
   }
 
   const d = report.diagnostics.scores?.desktopScore ?? 7;
@@ -52,7 +78,7 @@ export async function GET(
     status: 200,
     headers: {
       "Content-Type": "image/svg+xml; charset=utf-8",
-      "Cache-Control": "public, max-age=300",
+      "Cache-Control": isPublic ? "public, max-age=300" : "private, no-store",
     },
   });
 }

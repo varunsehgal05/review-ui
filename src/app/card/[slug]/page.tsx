@@ -1,8 +1,11 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { auth } from "@/lib/auth";
+import { isAdminEmail } from "@/lib/admin";
 import { BrandMark } from "@/components/BrandMark";
 import { QualityCardCopy } from "@/components/QualityCardCopy";
 import { getPublicAppUrl } from "@/lib/mailer";
+import { SAMPLE_REPORT, SAMPLE_REPORT_SLUG } from "@/lib/seed-sample";
 import { getReportBySlug } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
@@ -13,8 +16,34 @@ export default async function QualityCardPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  const report = await getReportBySlug(slug);
-  if (!report || (report.visibility && report.visibility !== "public")) {
+  const session = await auth();
+  const userEmail = session?.user?.email?.trim().toLowerCase() ?? null;
+
+  const report =
+    slug === SAMPLE_REPORT_SLUG ? SAMPLE_REPORT : await getReportBySlug(slug);
+  if (!report) {
+    notFound();
+  }
+
+  const visibility = report.visibility ?? "private";
+  const isOwner = Boolean(
+    userEmail && userEmail === report.ownerEmail.toLowerCase()
+  );
+  const isInvited = Boolean(
+    userEmail &&
+      (report.sharedWith ?? [])
+        .map((e) => e.toLowerCase())
+        .includes(userEmail)
+  );
+  const authorized =
+    slug === SAMPLE_REPORT_SLUG ||
+    visibility === "public" ||
+    (visibility === "authenticated" && Boolean(userEmail)) ||
+    isOwner ||
+    isInvited ||
+    isAdminEmail(userEmail);
+
+  if (!authorized) {
     notFound();
   }
 
@@ -60,6 +89,15 @@ export default async function QualityCardPage({
 
       <main className="flex-1 wrap-landing py-10 sm:py-14">
         <div className="max-w-2xl mx-auto space-y-6">
+          {slug !== SAMPLE_REPORT_SLUG && visibility !== "public" && (
+            <div className="rounded-[12px] border border-[#cbd0de] bg-[#eef1f8] px-4 py-2.5 text-[12.5px] text-[#394982]">
+              <strong>Private preview:</strong> This report is currently <code>{visibility}</code>. Open the{" "}
+              <Link href={`/r/${report.slug}`} className="underline font-medium">
+                full report → Share ↗
+              </Link>{" "}
+              and set visibility to <strong>Public</strong> before embedding this Quality Card on GitHub or LinkedIn.
+            </div>
+          )}
           <div className="rounded-[20px] border-2 border-[#141b33] bg-[#fffefa] overflow-hidden shadow-sm">
             <div className="bg-[#141b33] text-[#faf9f4] p-6 sm:p-7 flex flex-wrap items-center justify-between gap-4">
               <div className="space-y-1">
