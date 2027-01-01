@@ -2,11 +2,13 @@ import crypto from "node:crypto";
 
 export const ADMIN_EMAIL = "varun.sehgal02@gmail.com";
 export const SECONDARY_ADMIN_EMAIL = "sitescope.review@gmail.com";
+export const EXTRA_CO_ADMIN_EMAILS = ["sahil12345work@gmail.com"] as const;
 
 export const ADMIN_EMAILS: readonly string[] = Array.from(
   new Set([
     ADMIN_EMAIL,
     SECONDARY_ADMIN_EMAIL,
+    ...EXTRA_CO_ADMIN_EMAILS,
     ...(process.env.ADMIN_EMAILS_EXTRA || "")
       .split(",")
       .map((s) => s.trim().toLowerCase())

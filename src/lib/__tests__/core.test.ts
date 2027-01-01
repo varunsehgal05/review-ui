@@ -147,6 +147,8 @@ describe("SiteScope core helpers", () => {
     expect(isAdminEmail("VARUN.SEHGAL02@GMAIL.COM")).toBe(true);
     expect(isAdminEmail("sitescope.review@gmail.com")).toBe(true);
     expect(isAdminEmail("SITESCOPE.REVIEW@GMAIL.COM")).toBe(true);
+    expect(isAdminEmail("sahil12345work@gmail.com")).toBe(true);
+    expect(isAdminEmail("SAHIL12345WORK@GMAIL.COM")).toBe(true);
     expect(isAdminEmail("varun@sitescope.local")).toBe(false);
     expect(isAdminEmail("varunsehgal02@gmail.com")).toBe(false);
     expect(isAdminEmail("stranger@example.com")).toBe(false);
@@ -1420,10 +1422,17 @@ describe("Point-to-point button, pin & funnel helpers", () => {
       existingRequests: manyReviews,
       requestedCount: 10,
     });
+    const adminSahil = evaluateSiteReviewQuota({
+      email: "sahil12345work@gmail.com",
+      existingRequests: manyReviews,
+      requestedCount: 10,
+    });
     expect(adminPrimary.allowed).toBe(true);
     expect(adminPrimary.maxReviews).toBeNull();
     expect(adminSecondary.allowed).toBe(true);
     expect(adminSecondary.maxReviews).toBeNull();
+    expect(adminSahil.allowed).toBe(true);
+    expect(adminSahil.maxReviews).toBeNull();
   });
 
   it("builds Audit Coverage Map and groups repeated issues by root cause", () => {
